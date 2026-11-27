@@ -229,7 +229,7 @@ test('🔴 sendStructuredMessage: a missing "@name" posts nothing; fallback_text
   assert.deepEqual(posts[0].body.mentions, [member(LUNA)]);
 });
 
-test('OPENM-1396: [STRUCTURED] records the turn\'s first delivered reply; the body is unchanged', async () => {
+test('[STRUCTURED] records the turn\'s first delivered reply; the body is unchanged', async () => {
   const settled = [];
   const asked = [];
   const planFirstReply = (args) => { asked.push(args); return { settle: (o, id) => settled.push([o, id]) }; };
