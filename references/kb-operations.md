@@ -160,7 +160,7 @@ A page's `format` is set by `kb.page_create` and never changes: `markdown` (the 
 
 - Scripts run, but they cannot call any network API: `fetch`, XHR and WebSocket are blocked, so put the data in the page (a JS object, or `<script type="application/json">` read at load).
 - Nothing external is loaded: no CDN scripts or stylesheets, no external images or fonts. Inline everything: `<style>` and `<script>` in the page (a chart library pasted in, not linked), images and fonts as `data:` URIs.
-- Cookies and `localStorage` are not available (a script that touches them throws, so leave them out), `alert` / `confirm` dialogs and form submission do nothing. Give links `target="_blank"` so they open in a new tab.
+- Cookies and `localStorage` are not available (a script that touches them throws, so leave them out), `alert` / `confirm` dialogs and form submission do nothing. Links open in a new tab on their own (the viewer adds that), so no `target` is needed.
 
 **Pass the body as a file.** One command-line argument holds at most 128 KiB, and HTML is awkward to escape inside JSON, so write the HTML (or any long body) to a local UTF-8 file and pass `bodyFile` (a path; `-` reads stdin) instead of `body`. Never pass both.
 
