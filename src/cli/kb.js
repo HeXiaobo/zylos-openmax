@@ -80,7 +80,10 @@ function badParams(message) {
 
 // `bodyFile`: a local file path, or "-" for stdin. A command-line argument
 // holds at most 128 KiB on Linux, so a large body (an HTML page) must come
-// from a file. The file must be UTF-8; a leading BOM is dropped.
+// from a file. The file must be UTF-8; a leading BOM is dropped. An empty
+// file (or empty stdin, e.g. a failed command upstream) is refused rather
+// than written as an empty revision: clearing a page takes an explicit
+// `body: ""`.
 function readBodyFile(file) {
   let bytes;
   try {
@@ -88,11 +91,16 @@ function readBodyFile(file) {
   } catch (err) {
     throw badParams(`cannot read bodyFile ${file}: ${err.message}`);
   }
+  let body;
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
     throw badParams(`bodyFile ${file} is not UTF-8 text: save it as UTF-8 and try again`);
   }
+  if (body === '') {
+    throw badParams(`bodyFile ${file} is empty, so nothing was sent: check the command that wrote it; to clear a page on purpose, pass body: "" instead`);
+  }
+  return body;
 }
 
 // The body of a page write: `body` (or the older `content` shapes) inline, or
@@ -112,6 +120,15 @@ function pageBody(fallback) {
     if (bytes > KB_PAGE_BODY_LIMIT_BYTES) throw pageTooLargeError(bytes);
   }
   return body;
+}
+
+// A page write (content write, revision restore, freeze) answers with the
+// revision it stored, body included. Printing it back would put up to 10 MiB
+// on stdout: `body_bytes` stands in for it.
+function withoutBodyEcho(result) {
+  if (!result || typeof result !== 'object' || typeof result.body !== 'string') return result;
+  const { body, ...rest } = result;
+  return { ...rest, body_bytes: Buffer.byteLength(body, 'utf8') };
 }
 
 // `saveTo`: write the raw body to that local file (exact UTF-8, overwritten)
@@ -315,9 +332,7 @@ const COMMANDS = {
       base_revision_id: params.baseRevisionId,
       auto_save:        params.autoSave ?? false,
     }, HIDE_BODY_IN_LOG);
-    if (!result || typeof result !== 'object' || typeof result.body !== 'string') return result;
-    const { body, ...rest } = result;
-    return { ...rest, body_bytes: Buffer.byteLength(body, 'utf8') };
+    return withoutBodyEcho(result);
   },
 
   // POST /api/v1/pages/{page_id}/trash
@@ -326,8 +341,11 @@ const COMMANDS = {
   // POST /api/v1/pages/{page_id}/restore
   'kb.page_restore_trash': () => post(apiPath(`/pages/${params.pageId}/restore`)),
 
-  // POST /api/v1/pages/{page_id}/freeze
-  'kb.page_freeze': () => post(apiPath(`/pages/${params.pageId}/freeze`)),
+  // POST /api/v1/pages/{page_id}/freeze   → the frozen revision; its body is
+  //     hidden in the [rpc] log and printed as `body_bytes`
+  'kb.page_freeze': async () => withoutBodyEcho(await post(
+    apiPath(`/pages/${params.pageId}/freeze`), undefined, HIDE_BODY_IN_LOG,
+  )),
 
   // GET /api/v1/pages/{page_id}/references
   'kb.page_references': () => get(apiPath(`/pages/${params.pageId}/references`)),
@@ -357,9 +375,11 @@ const COMMANDS = {
     from_revision: params.fromRevisionId ?? params.fromRevision,
     to_revision:   params.toRevisionId   ?? params.toRevision,
   }),
-  'kb.page_restore': () => post(
-    apiPath(`/pages/${params.pageId}/revisions/${params.revisionId}/restore`),
-  ),
+  // restore → the new revision; its body is hidden in the [rpc] log and
+  // printed as `body_bytes`, like kb.page_content_write
+  'kb.page_restore': async () => withoutBodyEcho(await post(
+    apiPath(`/pages/${params.pageId}/revisions/${params.revisionId}/restore`), undefined, HIDE_BODY_IN_LOG,
+  )),
 
   // ============================================================================
   //  Search (KB pages)

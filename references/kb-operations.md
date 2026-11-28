@@ -108,11 +108,11 @@ Node ID form: `tn-{uuid}`. A Page indirectly creates its corresponding tree node
 | ✅ | `kb.page_revisions` | List all revisions of a page | `{pageId, limit?, offset?}` | `GET /api/v1/pages/{page_id}/revisions` |
 | ✅ | `kb.page_revision` | Get the snapshot content of a specified revision; `saveTo` writes its body to a local file | `{pageId, revisionId, saveTo?}` | `GET /api/v1/pages/{page_id}/revisions/{rev_id}` |
 | ✅ | `kb.page_diff` | The diff between two revisions (unified format) | `{pageId, fromRevisionId, toRevisionId}` | `GET /api/v1/pages/{page_id}/diff` |
-| ✅ | `kb.page_restore` | Roll back page content to an old revision (status unchanged, **not** trash-restore) | `{pageId, revisionId}` | `POST /api/v1/pages/{page_id}/restore-version` |
+| ✅ | `kb.page_restore` | Roll back page content to an old revision (status unchanged, **not** trash-restore); prints the new revision with `body_bytes`, not the body | `{pageId, revisionId}` | `POST /api/v1/pages/{page_id}/restore-version` |
 | ✅ | `kb.page_trash` | Soft delete (status → `trashed`, goes to the recycle bin) | `{pageId}` | `POST /api/v1/pages/{page_id}/trash` |
 | ✅ | `kb.page_restore_trash` | Restore from the recycle bin (status → `active`, **not** a revision restore) | `{pageId}` | `POST /api/v1/pages/{page_id}/restore` |
 | ✅ | `kb.pages_trashed` | List the current org's pages in the recycle bin | `{limit?, offset?}` | `GET /api/v1/pages/trashed` |
-| ✅ | `kb.page_freeze` | Mark a page read-only (subsequent writes are rejected) | `{pageId}` | `POST /api/v1/pages/{page_id}/freeze` |
+| ✅ | `kb.page_freeze` | Mark a page read-only (subsequent writes are rejected); prints the revision with `body_bytes`, not the body | `{pageId}` | `POST /api/v1/pages/{page_id}/freeze` |
 | ✅ | `kb.page_references` | List the locations referencing this page (other pages / context_page_ids, etc.) | `{pageId}` | `GET /api/v1/pages/{page_id}/references` |
 
 Page ID form: `pg-{uuid}`. A Revision is a per-page auto-incrementing integer starting from 1.
@@ -162,7 +162,7 @@ A page's `format` is set by `kb.page_create` and never changes: `markdown` (the 
 - Nothing external is loaded: no CDN scripts or stylesheets, no external images or fonts. Inline everything: `<style>` and `<script>` in the page (a chart library pasted in, not linked), images and fonts as `data:` URIs.
 - Cookies and `localStorage` are not available (a script that touches them throws, so leave them out), `alert` / `confirm` dialogs and form submission do nothing. Links open in a new tab on their own (the viewer adds that), so no `target` is needed.
 
-**Pass the body as a file.** One command-line argument holds at most 128 KiB, and HTML is awkward to escape inside JSON, so write the HTML (or any long body) to a local UTF-8 file and pass `bodyFile` (a path; `-` reads stdin) instead of `body`. Never pass both.
+**Pass the body as a file.** One command-line argument holds at most 128 KiB, and HTML is awkward to escape inside JSON, so write the HTML (or any long body) to a local UTF-8 file and pass `bodyFile` (a path; `-` reads stdin) instead of `body`. Never pass both. An empty file (or empty stdin) is refused with 400 and nothing is sent, since it usually means the command that wrote it failed; to clear a page on purpose, pass `body: ""`.
 
 **Share `read_url`.** `kb.page_create` and `kb.page_content_write` return `read_url`, the page's reading link: it opens the page full-window in its own tab, without the knowledge base tree. That is the link to send people (for every format); use it as returned, do not build it yourself. If a response has no `read_url` (an older server), fall back to the node link in [Frontend Link Assembly](#frontend-link-assembly-agent-error-prone-must-read).
 

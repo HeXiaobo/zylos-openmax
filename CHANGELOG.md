@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **KB page bodies stay out of the `[rpc]` log and stdout echoes.** Page create, content write, content read and revision read hide the `body` field in the `[rpc]` request / response lines (stdout and `COCO_RPC_LOG_FILE`), and `kb.page_content_write` no longer prints back the body it just wrote: `body_bytes` stands in for it. `putForOrg` passes `logRedactKeys` through like `getForOrg` / `postForOrg`.
+- **KB page bodies stay out of the `[rpc]` log and stdout echoes.** Page create, content write, content read, revision read, revision restore (`kb.page_restore`) and freeze (`kb.page_freeze`) hide the `body` field in the `[rpc]` request / response lines (stdout and `COCO_RPC_LOG_FILE`); content write, revision restore and freeze no longer print back the stored body: `body_bytes` stands in for it. `kb.page_get` / `kb.page_content` / `kb.page_revision` still print the body unless `saveTo` is given (that is what they are for).
+- **An empty `bodyFile` is refused.** An empty file or empty stdin (e.g. a failed command upstream) answers 400 and sends nothing, instead of writing an empty revision; clearing a page takes an explicit `body: ""`. `putForOrg` passes `logRedactKeys` through like `getForOrg` / `postForOrg`.
 
 ## [2.39.0] - 2026-11-28
 

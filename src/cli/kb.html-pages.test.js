@@ -287,5 +287,48 @@ test('bad bodyFile input fails before sending', async t => {
   const notUtf8 = errorPayload((await run('kb.page_create', { kbId: KB, title: 'T', format: 'html', bodyFile: latin1 })).stderr);
   assert.deepEqual(notUtf8, { error: `bodyFile ${latin1} is not UTF-8 text: save it as UTF-8 and try again`, status: 400 });
 
+  const empty = path.join(home, 'empty.html');
+  fs.writeFileSync(empty, '');
+  const emptyFile = errorPayload((await run('kb.page_content_write', { pageId: PAGE, bodyFile: empty })).stderr);
+  assert.equal(emptyFile.status, 400);
+  assert.match(emptyFile.error, new RegExp(`^bodyFile ${empty} is empty, so nothing was sent`));
+  assert.match(emptyFile.error, /pass body: "" instead$/);
+
+  const bomOnly = path.join(home, 'bom-only.md');
+  fs.writeFileSync(bomOnly, Buffer.from([0xef, 0xbb, 0xbf]));
+  assert.equal(errorPayload((await run('kb.page_create', { kbId: KB, title: 'T', bodyFile: bomOnly })).stderr).status, 400);
+
+  const emptyStdin = errorPayload((await run('kb.page_content_write', { pageId: PAGE, bodyFile: '-' }, { stdin: '' })).stderr);
+  assert.equal(emptyStdin.status, 400);
+  assert.match(emptyStdin.error, /^bodyFile - is empty, so nothing was sent/);
+
   assert.equal(requests.length, 0);
+});
+
+test('an explicit empty inline body is still sent (clearing a page on purpose)', async t => {
+  const { run, requests } = await withServer(t, (req, body) => [200, envelope({ page_id: PAGE, revision_id: 5, body: body.body, read_url: READ_URL })]);
+  const out = await run('kb.page_content_write', { pageId: PAGE, body: '' });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(requests[0].body.body, '');
+  assert.equal(result(out.stdout).body_bytes, 0);
+});
+
+test('kb.page_restore and kb.page_freeze hide the body in the [rpc] log and print body_bytes', async t => {
+  const { run, requests } = await withServer(t, () => [200, envelope({
+    page_id: PAGE, revision_id: 6, body: HTML, author_id: 'a1', author_type: 'agent' })]);
+  for (const [command, params, url] of [
+    ['kb.page_restore', { pageId: PAGE, revisionId: 2 }, `/api/v1/pages/${PAGE}/revisions/2/restore`],
+    ['kb.page_freeze', { pageId: PAGE }, `/api/v1/pages/${PAGE}/freeze`],
+  ]) {
+    const out = await run(command, params, { rpcLog: true });
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(requests[requests.length - 1].method, 'POST');
+    assert.equal(requests[requests.length - 1].url, url);
+    assert.doesNotMatch(out.stdout, /季度报告/, `${command}: neither the [rpc] lines nor the result carry the body`);
+    assert.equal(out.stdout.split('\n').filter(line => line.startsWith('[rpc]')).length, 2);
+    const printed = result(out.stdout);
+    assert.equal(printed.revision_id, 6);
+    assert.equal(printed.body_bytes, Buffer.byteLength(HTML));
+    assert.equal('body' in printed, false);
+  }
 });
