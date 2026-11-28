@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { KB_NOT_FOUND, kbErrorDetails, kbGoneHint } from './kb-errors.js';
+import {
+  KB_NOT_FOUND, KB_PAGE_CONTENT_TOO_LARGE, KB_HTML_DISABLED, KB_PAGE_BODY_LIMIT_BYTES,
+  kbErrorDetails, kbGoneHint, pageTooLargeError,
+} from './kb-errors.js';
 
 const KB = '55555555-5555-5555-5555-555555555555';
 const PARENT = '33333333-3333-3333-3333-333333333333';
@@ -95,4 +98,45 @@ test('other failures only gain the code; other commands keep their plain 404', (
   assert.deepEqual(kbErrorDetails('kb.page_create', { kbId: KB }, httpError(403, { status: 403, detail: 'forbidden' })), {});
   assert.deepEqual(kbErrorDetails('kb.page_get', { pageId: 'p1' }, httpError(404, { status: 404, code: 'KB_ERROR', detail: 'not found' })), { code: 'KB_ERROR' });
   assert.deepEqual(kbErrorDetails('kb.page_create', { kbId: KB }, new Error('kbId is required')), {});
+});
+
+test('the page body limit is 10 MiB', () => {
+  assert.equal(KB_PAGE_BODY_LIMIT_BYTES, 10485760);
+});
+
+test('KB_PAGE_CONTENT_TOO_LARGE carries both sizes and the same hint whether cws-core or the CLI refused it', () => {
+  const server = httpError(413, { status: 413, code: KB_PAGE_CONTENT_TOO_LARGE, detail: 'too large',
+    meta: { limit_bytes: '10485760', actual_bytes: '10485761' } });
+  const fromServer = kbErrorDetails('kb.page_create', { kbId: KB }, server);
+  const fromCli = kbErrorDetails('kb.page_create', { kbId: KB }, pageTooLargeError(10485761));
+  assert.deepEqual(fromServer, fromCli);
+  assert.equal(fromServer.code, KB_PAGE_CONTENT_TOO_LARGE);
+  assert.equal(fromServer.limitBytes, 10485760);
+  assert.equal(fromServer.actualBytes, 10485761);
+  assert.equal('kbId' in fromServer, false);
+  assert.match(fromServer.hint, /The page body is 10485761 bytes \(UTF-8\) and a knowledge base page holds at most 10485760 bytes \(10 MiB\), so nothing was written/);
+  assert.equal(pageTooLargeError(10485761).status, 413);
+});
+
+test('KB_PAGE_CONTENT_TOO_LARGE without sizes falls back to the known limit', () => {
+  const out = kbErrorDetails('kb.page_content_write', { pageId: 'p1' },
+    httpError(413, { status: 413, code: KB_PAGE_CONTENT_TOO_LARGE, detail: 'too large' }));
+  assert.equal(out.limitBytes, KB_PAGE_BODY_LIMIT_BYTES);
+  assert.equal('actualBytes' in out, false);
+  assert.match(out.hint, /^The page body is over the limit: a knowledge base page holds at most 10485760 bytes \(10 MiB\)/);
+});
+
+test('KB_HTML_DISABLED gets the switched-off hint on any write', () => {
+  for (const command of ['kb.page_create', 'kb.page_content_write']) {
+    const out = kbErrorDetails(command, { kbId: KB }, httpError(403, { status: 403, code: KB_HTML_DISABLED, detail: 'off' }));
+    assert.equal(out.code, KB_HTML_DISABLED);
+    assert.match(out.hint, /HTML pages are not switched on in this workspace/);
+    assert.equal('kbId' in out, false);
+  }
+});
+
+test('a 413 without the KB code gets the request-size hint on page writes only', () => {
+  const plain = Object.assign(new Error('413 Request Entity Too Large'), { status: 413, body: '<html>413</html>' });
+  assert.match(kbErrorDetails('kb.page_content_write', {}, plain).hint, /refused the request as too large before it checked the page size/);
+  assert.deepEqual(kbErrorDetails('kb.upload', {}, plain), {});
 });
