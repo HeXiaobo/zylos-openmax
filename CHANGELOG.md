@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **HTML knowledge base pages: publish, update and read back in one call.** `kb.page_create` accepts `format: "html"` (next to `markdown` / `plain_text`; cws-core validates) and prints the server's `read_url`, the page's reading link; so does `kb.page_content_write`. Both take the body from a local UTF-8 file with `bodyFile` (`-` reads stdin; a leading BOM is dropped; not together with `body`), since one command-line argument holds at most 128 KiB. `kb.page_get` takes `includeBody: true` (adds the current body exactly as stored and its `revision_id`, next to `format`) and `saveTo` (writes that body to a local file and prints `body_file` / `body_bytes`); `kb.page_content` and `kb.page_revision` take `saveTo` too. A body over 10 MiB (10,485,760 UTF-8 bytes, every format) is refused before sending; that and cws-core's 413 `KB_PAGE_CONTENT_TOO_LARGE` print `code`, `limitBytes`, `actualBytes` and a `hint`; 403 `KB_HTML_DISABLED` and a 413 without that code on a page write get a `hint` as well. `references/kb-operations.md` gains "Page formats and HTML pages" (HTML for exact layout, charts or interactivity, Markdown for pages people edit together, search and quote; the 10 MB limit; the sandbox: scripts run without network access and nothing external loads, so inline everything; share `read_url`; read back with `saveTo`), corrects the stale format values and the `kb.page_update` / `kb.page_content_write` rows (rename vs body write, `PUT`); SKILL.md points to `read_url` when sharing a page. Needs the matching cws-core and cws-kb releases for `html` and `read_url`. Tests: `src/cli/kb.html-pages.test.js`, `src/lib/kb-errors.test.js`, `src/lib/kb-html-pages-reference.test.js`.
+
+### Changed
+
+- **KB page bodies stay out of the `[rpc]` log and stdout echoes.** Page create, content write, content read and revision read hide the `body` field in the `[rpc]` request / response lines (stdout and `COCO_RPC_LOG_FILE`), and `kb.page_content_write` no longer prints back the body it just wrote: `body_bytes` stands in for it. `putForOrg` passes `logRedactKeys` through like `getForOrg` / `postForOrg`.
+
 ## [2.39.0] - 2026-11-28
 
 ### Summary
