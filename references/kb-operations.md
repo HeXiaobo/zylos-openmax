@@ -6,8 +6,9 @@
 
 - Lead context assembly, searching the KB for reference material (`kb.search` + `kb.page_content`)
 - Distilling experience / writing decision documents / taking notes into the KB (`kb.page_create` / `kb.page_content_write`)
+- Publishing a report, dashboard or other rich page as HTML, updating it, or reading a page back (`format: "html"`, `bodyFile`, `kb.page_get` with `includeBody` / `saveTo`; see [Page formats and HTML pages](#page-formats-and-html-pages))
 - Organizing the KB directory (`kb.folder_create` / `kb.node_move` / `kb.node_rename`)
-- Editing page content / rolling back to an old revision (`kb.page_update` / `kb.page_restore`)
+- Editing page content / renaming a page / rolling back to an old revision (`kb.page_content_write` / `kb.page_update` / `kb.page_restore`)
 - Soft-deleting a page / permanently deleting (the `kb.page_trash` → `kb.page_delete` three-state chain)
 - Registering a file attachment into the KB tree (`kb.upload` or `as.upload` without conversationId)
 - Batch-downloading project deliverables via pre-signed links (`kb.file_batch_download`)
@@ -23,7 +24,7 @@
 
 - For any command that takes `kbId`, first run `kb.list` to confirm the KB exists (an org has one default KB, `is_default=true`, and can have many more). **KB names are not unique**: when a human names a knowledge base, resolve it as described in "Same-named knowledge bases" below
 - `kb.page_create` needs `parentId` (folder node id); get it from `kb.tree_roots` / `kb.node_children`
-- `kb.page_update` / `kb.page_content_write` need `baseRevisionId`; first run `kb.page_get` to get the current `revision_id`
+- `kb.page_content_write` takes an optional `baseRevisionId` (optimistic concurrency): the `current_revision_id` from `kb.page_get` (or the `revision_id` it read the body at)
 - For the full parameter dependency tree, see [`SKILL.md` Efficiency Shortcuts > Parameter Resolution](../SKILL.md)
 
 ---
@@ -55,7 +56,7 @@ Org (organization, the scope unit)
        │    ├─ kind="folder"  → folder, has only child nodes
        │    └─ kind="page"    → page shell, linked to one Page
        │
-       └─ Page (the content body, 1:1 with a tree node)
+       └─ Page (the content body, 1:1 with a tree node; format markdown | plain_text | html)
             └─ Revision (version, auto-incrementing from 1)
 ```
 
@@ -98,30 +99,30 @@ Node ID form: `tn-{uuid}`. A Page indirectly creates its corresponding tree node
 | Status | Command | Description | Input | Real Endpoint |
 | --- | --- | --- | --- | --- |
 | ✅ | `kb.pages` | List pages (can filter by parent, paginated) | `{kbId, parentId?, cursor?, limit?, offset?}` | `GET /api/v1/pages` |
-| ✅ | `kb.page_get` | Get page metadata (including the current revision_id) | `{pageId}` | `GET /api/v1/pages/{page_id}` |
-| ✅ | `kb.page_create` | Create a page and return both its page metadata and `node_id` | `{kbId, title, parentId?, format?, body, message?}` | `POST /api/v1/kbs/{kb_id}/pages` |
-| ✅ | `kb.page_update` | Edit any page attribute (title / parent / content are all allowed); optimistic concurrency, requires baseRevisionId | `{pageId, title?, path?, content?, baseRevisionId, commitMessage?}` | `PATCH /api/v1/pages/{page_id}` |
+| ✅ | `kb.page_get` | Get page metadata (`format`, title, `current_revision_id`, …). With `includeBody: true` it also returns the current body exactly as stored (`body`) and the `revision_id` it belongs to; `saveTo` writes that body to a local file instead and prints `body_file` / `body_bytes` | `{pageId, includeBody?, saveTo?}` | `GET /api/v1/pages/{page_id}` (+ `GET /api/v1/pages/{page_id}/content` for the body) |
+| ✅ | `kb.page_create` | Create a page and return its page metadata, `node_id` and `read_url` (the page's reading link). `format`: `markdown` (default) / `plain_text` / `html`. Body inline (`body`) or from a local UTF-8 file (`bodyFile`; `-` reads stdin) | `{kbId, title, parentId?, format?, body? \| bodyFile?, message?}` | `POST /api/v1/kbs/{kb_id}/pages` |
+| ✅ | `kb.page_update` | Rename a page (title only; the body is written with `kb.page_content_write`, the parent is changed with `kb.node_move`) | `{pageId, title}` | `PATCH /api/v1/pages/{page_id}` |
 | ✅ | `kb.page_delete` | Permanent delete (physical delete); the page must first be in the `trashed` state, otherwise 404 | `{pageId}` | `DELETE /api/v1/pages/{page_id}` |
-| ✅ | `kb.page_content` | Get the page's current body content | `{pageId}` | `GET /api/v1/pages/{page_id}/content` |
-| ✅ | `kb.page_content_write` | Edit only the content body (a more specialized write entry point, suited to large edits); optimistic concurrency | `{pageId, body, message?, baseRevisionId?, autoSave?}` | `POST /api/v1/pages/{page_id}/content` |
+| ✅ | `kb.page_content` | Get the page's current body, exactly as stored, and its `revision_id`; `saveTo` writes the body to a local file | `{pageId, saveTo?}` | `GET /api/v1/pages/{page_id}/content` |
+| ✅ | `kb.page_content_write` | Replace the page body (a new revision; the format stays). Body inline (`body`) or from a local file (`bodyFile`; `-` reads stdin). Returns the new `revision_id`, `read_url` and `body_bytes` (the body itself is not echoed back); optional optimistic concurrency | `{pageId, body \| bodyFile, message?, baseRevisionId?, autoSave?}` | `PUT /api/v1/pages/{page_id}/content` |
 | ✅ | `kb.page_revisions` | List all revisions of a page | `{pageId, limit?, offset?}` | `GET /api/v1/pages/{page_id}/revisions` |
-| ✅ | `kb.page_revision` | Get the snapshot content of a specified revision | `{pageId, revisionId}` | `GET /api/v1/pages/{page_id}/revisions/{rev_id}` |
+| ✅ | `kb.page_revision` | Get the snapshot content of a specified revision; `saveTo` writes its body to a local file | `{pageId, revisionId, saveTo?}` | `GET /api/v1/pages/{page_id}/revisions/{rev_id}` |
 | ✅ | `kb.page_diff` | The diff between two revisions (unified format) | `{pageId, fromRevisionId, toRevisionId}` | `GET /api/v1/pages/{page_id}/diff` |
-| ✅ | `kb.page_restore` | Roll back page content to an old revision (status unchanged, **not** trash-restore) | `{pageId, revisionId}` | `POST /api/v1/pages/{page_id}/restore-version` |
+| ✅ | `kb.page_restore` | Roll back page content to an old revision (status unchanged, **not** trash-restore); prints the new revision with `body_bytes`, not the body | `{pageId, revisionId}` | `POST /api/v1/pages/{page_id}/restore-version` |
 | ✅ | `kb.page_trash` | Soft delete (status → `trashed`, goes to the recycle bin) | `{pageId}` | `POST /api/v1/pages/{page_id}/trash` |
 | ✅ | `kb.page_restore_trash` | Restore from the recycle bin (status → `active`, **not** a revision restore) | `{pageId}` | `POST /api/v1/pages/{page_id}/restore` |
 | ✅ | `kb.pages_trashed` | List the current org's pages in the recycle bin | `{limit?, offset?}` | `GET /api/v1/pages/trashed` |
-| ✅ | `kb.page_freeze` | Mark a page read-only (subsequent writes are rejected) | `{pageId}` | `POST /api/v1/pages/{page_id}/freeze` |
+| ✅ | `kb.page_freeze` | Mark a page read-only (subsequent writes are rejected); prints the revision with `body_bytes`, not the body | `{pageId}` | `POST /api/v1/pages/{page_id}/freeze` |
 | ✅ | `kb.page_references` | List the locations referencing this page (other pages / context_page_ids, etc.) | `{pageId}` | `GET /api/v1/pages/{page_id}/references` |
 
 Page ID form: `pg-{uuid}`. A Revision is a per-page auto-incrementing integer starting from 1.
 
-**The difference between the two write entry points**:
+**Title vs body: two different write commands**:
 
-- `kb.page_update` (`PATCH /pages/{pid}`): edits **any page attribute** (title, parent, content…); pass whichever ones you want in the body
-- `kb.page_content_write` (`POST /pages/{pid}/content`): edits **only** the content body; more specialized semantics, suited to large follow-up edits by the Agent
+- `kb.page_update` (`PATCH /pages/{pid}`): renames the page (`title`). It does not touch the body.
+- `kb.page_content_write` (`PUT /pages/{pid}/content`): replaces the body; every write is a new revision. A page keeps the format it was created with: to switch between Markdown and HTML, create a new page.
 
-Both support optimistic concurrency: first run `kb.page_get` to get `revision_id`, and pass it as `baseRevisionId` when writing; if the server detects a mismatch it returns 409 + the current revision_id, and the client re-reads, merges, then writes again.
+Optimistic concurrency on body writes: pass the revision you read as `baseRevisionId` (`current_revision_id` from `kb.page_get`, or the `revision_id` returned with the body); if someone wrote in between, the server returns 409 + the current revision_id, and you re-read, merge, then write again. Without `baseRevisionId` the write simply becomes the newest revision.
 
 **The two "restore" operations are not the same thing, and the Agent often confuses them**:
 
@@ -142,6 +143,32 @@ Both support optimistic concurrency: first run `kb.page_get` to get `revision_id
 - `kb.page_restore_trash` answered 404 can mean the page is no longer in the trash, or that its knowledge base was deleted or is no longer accessible to you (a page cannot be restored into a deleted knowledge base); the `hint` says so.
 - A 404 **without** a cws-core error body (no `code`) is not an answer about the knowledge base: it can come from a proxy or a wrong server URL. The `hint` then says to run `kb.get {kbId}`: a cws-core 404 there means the knowledge base is gone or not accessible to you; another failure without a cws-core error body, or a success there (the knowledge base exists), means the 404 did not come from cws-core: a connection or configuration problem, not a deleted knowledge base. For `kb.page_restore_trash` (whose output has no `kbId`) the hint points to `kb.pages_trashed` instead.
 - A knowledge base that is gone or no longer accessible is never "gateway not connected" or "temporarily unsupported": do not retry the same `kbId` and do not switch to another KB on your own. Tell the owner the knowledge base was deleted, doesn't exist or is no longer accessible to you, and ask them to restore your access, pick or re-create one, or update the project's (or automation's) knowledge base (if only your access is gone, the documents are still there: restoring access is the fix). See [`SKILL.md` "Writing into a deleted knowledge base"](../SKILL.md).
+
+### Page formats and HTML pages
+
+A page's `format` is set by `kb.page_create` and never changes: `markdown` (the default), `plain_text` or `html`. `kb.page_get` shows it, so you know which kind of page you are reading before you load the body.
+
+**Choosing the format** (decide before creating; the person's explicit choice wins):
+
+- **HTML** when the content needs its exact layout, charts or interactivity: reports, dashboards, rich one-off documents. The page is shown exactly as written.
+- **Markdown** when people will edit it together, search it and quote from it, or it is ordinary text: notes, minutes, decisions, specs, how-tos. When unsure, use Markdown.
+- `plain_text` only for text that must not be formatted at all.
+
+**Size limit: 10 MB per page**, every format: 10 × 1024 × 1024 = 10,485,760 bytes of the body as UTF-8 text. A larger body is refused and nothing is written: 413 `KB_PAGE_CONTENT_TOO_LARGE`. The CLI checks this before sending and prints the same error either way, with `limitBytes`, `actualBytes` and a `hint`: make the page smaller (compress or downscale inline images, drop unused data, minify) or split it into several pages; do not retry the same body.
+
+**HTML pages are shown in a sandbox.** Write each one as a single self-contained document:
+
+- Scripts run, but they cannot call any network API: `fetch`, XHR and WebSocket are blocked, so put the data in the page (a JS object, or `<script type="application/json">` read at load).
+- Nothing external is loaded: no CDN scripts or stylesheets, no external images or fonts. Inline everything: `<style>` and `<script>` in the page (a chart library pasted in, not linked), images and fonts as `data:` URIs.
+- Cookies and `localStorage` are not available (a script that touches them throws, so leave them out), `alert` / `confirm` dialogs and form submission do nothing. Links open in a new tab on their own (the viewer adds that), so no `target` is needed.
+
+**Pass the body as a file.** One command-line argument holds at most 128 KiB, and HTML is awkward to escape inside JSON, so write the HTML (or any long body) to a local UTF-8 file and pass `bodyFile` (a path; `-` reads stdin) instead of `body`. Never pass both. An empty file (or empty stdin) is refused with 400 and nothing is sent, since it usually means the command that wrote it failed; to clear a page on purpose, pass `body: ""`.
+
+**Share `read_url`.** `kb.page_create` and `kb.page_content_write` return `read_url`, the page's reading link: it opens the page full-window in its own tab, without the knowledge base tree. That is the link to send people (for every format); use it as returned, do not build it yourself. If a response has no `read_url` (an older server), fall back to the node link in [Frontend Link Assembly](#frontend-link-assembly-agent-error-prone-must-read).
+
+**Read a page back**: `kb.page_get {pageId, includeBody: true}` returns the metadata (`format`, `current_revision_id`) plus the body exactly as stored (`body`) and its `revision_id`. For an HTML page, or any large one, pass `saveTo` with a local path instead: the body goes to that file byte for byte and the output carries `body_file` / `body_bytes` rather than megabytes of JSON. `kb.page_content {pageId, saveTo?}` reads only the body. To change an HTML page, read it back to a file, edit the file, then `kb.page_content_write {pageId, bodyFile, baseRevisionId}`.
+
+**HTML switched off**: a workspace can have HTML pages turned off; creating or updating an HTML page then fails with 403 `KB_HTML_DISABLED` (reading existing ones still works). Do not retry as HTML: tell the person HTML pages are not available there yet and, if they agree, publish the content as Markdown instead.
 
 ### Search ⭐
 
@@ -208,6 +235,36 @@ node src/cli/kb.js kb.search '{"query":"weekly meeting minutes","sync":true,"lim
 # -> {results:[{page:{id:"pg-..."}, highlights:[...], score:0.95}], ...}
 ```
 
+### Agent publishes an HTML report, then updates it
+
+```bash
+# 1. Write one self-contained HTML file (inline <style>/<script>, data: images, data in the page)
+#    to e.g. /tmp/q3-dashboard.html, then create the page from the file
+node src/cli/kb.js kb.page_create '{
+  "kbId":"<kb-uuid>",
+  "parentId":"<folder-node-id>",
+  "title":"Q3 Sales Dashboard",
+  "format":"html",
+  "bodyFile":"/tmp/q3-dashboard.html",
+  "message":"Agent: Q3 dashboard"
+}'
+# -> {"id":"<page-id>", "node_id":"<node-id>", "format":"html", "current_revision_id":1,
+#     "read_url":"https://<domain>/workspace/knowledge/read/<page-id>", ...}
+#    Send people the read_url.
+
+# 2. Later: read it back to a file, edit the file, write it again
+node src/cli/kb.js kb.page_get '{"pageId":"<page-id>","saveTo":"/tmp/q3-dashboard.html"}'
+# -> {"id":"<page-id>", "format":"html", "current_revision_id":1, "revision_id":1,
+#     "body_file":"/tmp/q3-dashboard.html", "body_bytes":48213, ...}
+node src/cli/kb.js kb.page_content_write '{
+  "pageId":"<page-id>",
+  "bodyFile":"/tmp/q3-dashboard.html",
+  "baseRevisionId":1,
+  "message":"Agent: refresh numbers"
+}'
+# -> {"page_id":"<page-id>", "revision_id":2, "body_bytes":48390, "read_url":"https://...", ...}
+```
+
 ### Lead context assembly — finding a project's design decision document
 
 ```bash
@@ -262,6 +319,8 @@ This document is a Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible o
 | General error prevention (e.g. you shouldn't call the KB API directly with curl) | [Behavioral Guardrails > Common Errors](../SKILL.md) |
 
 ## Frontend Link Assembly (Agent-Error-Prone, Must Read)
+
+**To send someone a page, use the `read_url` returned by `kb.page_create` / `kb.page_content_write`** (the page's reading link, see "Page formats and HTML pages"). Build a link yourself only for a page without that response, or to point into the knowledge base tree; then the rules below apply.
 
 A KB page has **two kinds of ID**, and mixing them up causes the link to open blank or 404:
 
@@ -342,7 +401,7 @@ Knowledge base names are not unique: two org knowledge bases, an org one and a p
 - `kb.list`: an org can have many knowledge bases and several can share a name; never pick one by name alone (see "Same-named knowledge bases")
 - Page writes are rate-limited: 60 requests/minute/user (`rate_limited` 429)
 - `kb.search` results are ReBAC-filtered: only pages where the caller has `viewer+` permission are returned
-- `format` values: `markdown` / `code` / `pdf` / `image` / `archive` / `other`
+- Page `format` values: `markdown` (default) / `plain_text` / `html`; fixed at creation. Page body limit 10 MB (10,485,760 UTF-8 bytes) per page, every format (see "Page formats and HTML pages" above)
 - Tree node ordering: nodes under the same parent are ordered by `sort_order`; when moving a node you can specify a new `sortOrder`
 - Cross-org references use the `kb://pg-{uuid}` URI (a stable ID, unchanged by move / rename)
 - `kb.page_delete` called directly returns 404 — you must run `kb.page_trash` first; this is cws-kb's three-state protection chain (don't work around it)
