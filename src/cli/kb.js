@@ -21,10 +21,12 @@
  *   node src/cli/kb.js kb.search '{"query":"周会纪要","limit":10}'
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { getForOrg, postForOrg, patchForOrg, putForOrg, delForOrg, apiPath } from '../lib/client.js';
 import { resolveDefaultOrgId } from '../lib/config.js';
 import { uploadMedia } from './as.js';
-import { kbErrorDetails } from '../lib/kb-errors.js';
+import { kbErrorDetails, pageTooLargeError, KB_PAGE_BODY_LIMIT_BYTES } from '../lib/kb-errors.js';
 
 const [command, ...rest] = process.argv.slice(2);
 const params = rest.length ? JSON.parse(rest.join(' ')) : {};
@@ -52,17 +54,100 @@ function requireOrgId() {
 
 // Org-scoped shadows of the bare verbs: each call carries the operating org's
 // JWT. Resolved lazily per call so `help` / usage never require an org.
-const get   = (path, query) => getForOrg(requireOrgId(), path, query);
-const post  = (path, body)  => postForOrg(requireOrgId(), path, body);
-const patch = (path, body)  => patchForOrg(requireOrgId(), path, body);
-const put   = (path, body)  => putForOrg(requireOrgId(), path, body);
-const del   = (path)        => delForOrg(requireOrgId(), path);
+const get   = (path, query, opts) => getForOrg(requireOrgId(), path, query, opts);
+const post  = (path, body, opts)  => postForOrg(requireOrgId(), path, body, opts);
+const patch = (path, body)        => patchForOrg(requireOrgId(), path, body);
+const put   = (path, body, opts)  => putForOrg(requireOrgId(), path, body, opts);
+const del   = (path)              => delForOrg(requireOrgId(), path);
 
 function requireKbId() {
   const id = params.kbId || params.kb_id;
   if (!id) throw new Error('kbId is required');
   return id;
 }
+
+// ============================================================================
+//  Page bodies (up to 10 MiB: HTML pages with inline images and scripts)
+// ============================================================================
+
+// A page body never goes to the [rpc] log lines (stdout and
+// COCO_RPC_LOG_FILE): it can be megabytes, and stdout is the Agent's output.
+const HIDE_BODY_IN_LOG = { logRedactKeys: ['body'] };
+
+function badParams(message) {
+  return Object.assign(new Error(message), { status: 400 });
+}
+
+// `bodyFile`: a local file path, or "-" for stdin. A command-line argument
+// holds at most 128 KiB on Linux, so a large body (an HTML page) must come
+// from a file. The file must be UTF-8; a leading BOM is dropped. An empty
+// file (or empty stdin, e.g. a failed command upstream) is refused rather
+// than written as an empty revision: clearing a page takes an explicit
+// `body: ""`.
+function readBodyFile(file) {
+  let bytes;
+  try {
+    bytes = file === '-' ? fs.readFileSync(0) : fs.readFileSync(path.resolve(file));
+  } catch (err) {
+    throw badParams(`cannot read bodyFile ${file}: ${err.message}`);
+  }
+  let body;
+  try {
+    body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw badParams(`bodyFile ${file} is not UTF-8 text: save it as UTF-8 and try again`);
+  }
+  if (body === '') {
+    throw badParams(`bodyFile ${file} is empty, so nothing was sent: check the command that wrote it; to clear a page on purpose, pass body: "" instead`);
+  }
+  return body;
+}
+
+// The body of a page write: `body` (or the older `content` shapes) inline, or
+// `bodyFile`. Over the page limit it is refused here, before sending.
+function pageBody(fallback) {
+  const file = params.bodyFile ?? params.body_file;
+  const inline = params.body ?? params.content?.body ?? params.content;
+  let body;
+  if (file !== undefined && file !== null && file !== '') {
+    if (inline !== undefined && inline !== null) throw badParams('pass either body or bodyFile, not both');
+    body = readBodyFile(String(file));
+  } else {
+    body = inline ?? fallback;
+  }
+  if (typeof body === 'string') {
+    const bytes = Buffer.byteLength(body, 'utf8');
+    if (bytes > KB_PAGE_BODY_LIMIT_BYTES) throw pageTooLargeError(bytes);
+  }
+  return body;
+}
+
+// A page write (content write, revision restore, freeze) answers with the
+// revision it stored, body included. Printing it back would put up to 10 MiB
+// on stdout: `body_bytes` stands in for it.
+function withoutBodyEcho(result) {
+  if (!result || typeof result !== 'object' || typeof result.body !== 'string') return result;
+  const { body, ...rest } = result;
+  return { ...rest, body_bytes: Buffer.byteLength(body, 'utf8') };
+}
+
+// `saveTo`: write the raw body to that local file (exact UTF-8, overwritten)
+// and print `body_file` / `body_bytes` instead of megabytes of JSON.
+function withBodyOutput(result) {
+  const saveTo = params.saveTo ?? params.save_to;
+  if (!saveTo || !result || typeof result !== 'object') return result;
+  const file = path.resolve(String(saveTo));
+  const body = typeof result.body === 'string' ? result.body : '';
+  try {
+    fs.writeFileSync(file, body, 'utf8');
+  } catch (err) {
+    throw new Error(`read the page but cannot write saveTo ${file}: ${err.message}`);
+  }
+  const { body: _omit, ...rest } = result;
+  return { ...rest, body_file: file, body_bytes: Buffer.byteLength(body, 'utf8') };
+}
+
+const pageContent = () => get(apiPath(`/pages/${params.pageId}/content`), undefined, HIDE_BODY_IN_LOG);
 
 const COMMANDS = {
   // ============================================================================
@@ -196,7 +281,9 @@ const COMMANDS = {
 
   // POST /api/v1/kbs/{kb_id}/pages
   //     body {title, format, body, parent_id?, message?}
-  //     format: "markdown" | "plain_text"
+  //     format: "markdown" | "plain_text" | "html" (validated by cws-core)
+  //     → page metadata + node_id + read_url (the page's reading link)
+  // The body comes inline (`body`) or from `bodyFile` (path, "-" = stdin).
   // Accept `parentId` (canonical) or `parentNodeId` (common-mistake alias —
   // callers naturally reach for "node id" since the parent is a tree node;
   // passing only `parentNodeId` would otherwise silently land the page at
@@ -204,13 +291,22 @@ const COMMANDS = {
   'kb.page_create': () => post(apiPath(`/kbs/${requireKbId()}/pages`), {
     title:     params.title,
     format:    params.format || 'markdown',
-    body:      params.body ?? params.content?.body ?? params.content ?? '',
+    body:      pageBody(''),
     parent_id: params.parentId ?? params.parentNodeId,
     message:   params.message || params.commitMessage,
-  }),
+  }, HIDE_BODY_IN_LOG),
 
-  // GET /api/v1/pages/{page_id}
-  'kb.page_get': () => get(apiPath(`/pages/${params.pageId}`)),
+  // GET /api/v1/pages/{page_id}   — metadata (format, title, current_revision_id)
+  // includeBody / saveTo: also GET /pages/{page_id}/content and add the
+  // current body exactly as stored (`body`, or `body_file` with saveTo) and
+  // the `revision_id` it belongs to.
+  'kb.page_get': async () => {
+    if (!params.includeBody && !params.saveTo && !params.save_to) {
+      return get(apiPath(`/pages/${params.pageId}`));
+    }
+    const [page, content] = await Promise.all([get(apiPath(`/pages/${params.pageId}`)), pageContent()]);
+    return withBodyOutput({ ...page, revision_id: content?.revision_id, body: content?.body });
+  },
 
   // PATCH /api/v1/pages/{page_id}   body {title?, path?}
   'kb.page_update': () => patch(apiPath(`/pages/${params.pageId}`), {
@@ -221,17 +317,23 @@ const COMMANDS = {
   // DELETE /api/v1/pages/{page_id}   — permanent delete (use kb.page_trash for soft)
   'kb.page_delete': () => del(apiPath(`/pages/${params.pageId}`)),
 
-  // GET /api/v1/pages/{page_id}/content
-  'kb.page_content': () => get(apiPath(`/pages/${params.pageId}/content`)),
+  // GET /api/v1/pages/{page_id}/content   — saveTo writes the body to a file
+  'kb.page_content': async () => withBodyOutput(await pageContent()),
 
   // PUT /api/v1/pages/{page_id}/content
   //     body {body, message?, base_revision_id?, auto_save?}
-  'kb.page_content_write': () => put(apiPath(`/pages/${params.pageId}/content`), {
-    body:             params.body ?? params.content?.body ?? params.content,
-    message:          params.message || params.commitMessage,
-    base_revision_id: params.baseRevisionId,
-    auto_save:        params.autoSave ?? false,
-  }),
+  //     → the new revision + read_url. The body just written is not echoed
+  //       back (it can be 10 MiB): `body_bytes` stands in for it.
+  // The body comes inline (`body`) or from `bodyFile` (path, "-" = stdin).
+  'kb.page_content_write': async () => {
+    const result = await put(apiPath(`/pages/${params.pageId}/content`), {
+      body:             pageBody(undefined),
+      message:          params.message || params.commitMessage,
+      base_revision_id: params.baseRevisionId,
+      auto_save:        params.autoSave ?? false,
+    }, HIDE_BODY_IN_LOG);
+    return withoutBodyEcho(result);
+  },
 
   // POST /api/v1/pages/{page_id}/trash
   'kb.page_trash': () => post(apiPath(`/pages/${params.pageId}/trash`)),
@@ -239,8 +341,11 @@ const COMMANDS = {
   // POST /api/v1/pages/{page_id}/restore
   'kb.page_restore_trash': () => post(apiPath(`/pages/${params.pageId}/restore`)),
 
-  // POST /api/v1/pages/{page_id}/freeze
-  'kb.page_freeze': () => post(apiPath(`/pages/${params.pageId}/freeze`)),
+  // POST /api/v1/pages/{page_id}/freeze   → the frozen revision; its body is
+  //     hidden in the [rpc] log and printed as `body_bytes`
+  'kb.page_freeze': async () => withoutBodyEcho(await post(
+    apiPath(`/pages/${params.pageId}/freeze`), undefined, HIDE_BODY_IN_LOG,
+  )),
 
   // GET /api/v1/pages/{page_id}/references
   'kb.page_references': () => get(apiPath(`/pages/${params.pageId}/references`)),
@@ -263,16 +368,18 @@ const COMMANDS = {
     limit:  params.limit,
     offset: params.offset,
   }),
-  'kb.page_revision': () => get(
-    apiPath(`/pages/${params.pageId}/revisions/${params.revisionId}`),
-  ),
+  'kb.page_revision': async () => withBodyOutput(await get(
+    apiPath(`/pages/${params.pageId}/revisions/${params.revisionId}`), undefined, HIDE_BODY_IN_LOG,
+  )),
   'kb.page_diff': () => get(apiPath(`/pages/${params.pageId}/revisions/diff`), {
     from_revision: params.fromRevisionId ?? params.fromRevision,
     to_revision:   params.toRevisionId   ?? params.toRevision,
   }),
-  'kb.page_restore': () => post(
-    apiPath(`/pages/${params.pageId}/revisions/${params.revisionId}/restore`),
-  ),
+  // restore → the new revision; its body is hidden in the [rpc] log and
+  // printed as `body_bytes`, like kb.page_content_write
+  'kb.page_restore': async () => withoutBodyEcho(await post(
+    apiPath(`/pages/${params.pageId}/revisions/${params.revisionId}/restore`), undefined, HIDE_BODY_IN_LOG,
+  )),
 
   // ============================================================================
   //  Search (KB pages)
@@ -337,19 +444,19 @@ Directory tree (kb-scoped)
 
 Pages (flat)
   kb.pages                 {cursor?, limit?, offset?}
-  kb.page_create           {kbId, title, format?, body?, parentId?, message?}    # POST /kbs/{kb_id}/pages   format=markdown|plain_text (default markdown)
-  kb.page_get              {pageId}
+  kb.page_create           {kbId, title, format?, body?|bodyFile?, parentId?, message?}    # POST /kbs/{kb_id}/pages   format=markdown|plain_text|html (default markdown); → node_id, read_url
+  kb.page_get              {pageId, includeBody?, saveTo?}   # metadata (format, current_revision_id); includeBody adds body + revision_id; saveTo writes the body to a file
   kb.page_update           {pageId, title?, path?}
   kb.page_delete           {pageId}                          # permanent
   kb.page_trash            {pageId}                          # soft
   kb.page_restore_trash    {pageId}                          # un-trash
   kb.page_freeze           {pageId}
-  kb.page_content          {pageId}
-  kb.page_content_write    {pageId, body, message?, baseRevisionId?, autoSave?}  # PUT
+  kb.page_content          {pageId, saveTo?}
+  kb.page_content_write    {pageId, body|bodyFile, message?, baseRevisionId?, autoSave?}  # PUT; → revision_id, body_bytes, read_url
   kb.page_references       {pageId}
   kb.pages_trashed         {limit?, offset?}
   kb.page_revisions        {pageId, limit?, offset?}
-  kb.page_revision         {pageId, revisionId}
+  kb.page_revision         {pageId, revisionId, saveTo?}
   kb.page_diff             {pageId, fromRevisionId|fromRevision, toRevisionId|toRevision}  # server query: from_revision / to_revision (no _id suffix)
   kb.page_restore          {pageId, revisionId}              # restore a revision
 
@@ -360,6 +467,13 @@ File attachment (uploads to KB tree)
   kb.upload                {filePath, parentId?, contentType?, filename?}
                            # POST /uploads/prepare + PUT bytes + POST /uploads/finalize
                            # → tree node containing the artifact
+
+Page bodies
+  bodyFile                 local UTF-8 file with the body ("-" = stdin); use it for HTML and anything
+                           long (one argument holds at most 128 KiB). Not together with body.
+  saveTo                   write the body read back to this local file; prints body_file + body_bytes
+  Limit                    10 MiB (10485760 bytes, UTF-8) per page, every format: larger bodies are
+                           refused before sending (413 KB_PAGE_CONTENT_TOO_LARGE)
 
 Environment:
   COCO_API_URL       cws-core base URL

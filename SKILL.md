@@ -1007,6 +1007,7 @@ When sharing Workspace resource links, **you must** prepend the `/workspace` pre
 - Old paths auto-redirect: `/projects/{id}` → `/projects?project={id}`, `/projects/{id}/issues/{iid}` → `/projects?project={id}&issue={iid}`, `/issues` → `/projects`.
 - Tasks have no separate page; tasks are shown within the Issue detail as a board/list.
 - KB's `node` parameter is the **tree node ID**, not the page content id. After `kb.page_create`, use the returned `node_id` directly. For an existing page without that create response, resolve its node through the KB tree API.
+- To send someone a KB page, prefer the `read_url` that `kb.page_create` / `kb.page_content_write` return: the page's reading link (full window, no tree), used as returned. Build the `node=` link above only when you have no such response (`references/kb-operations.md` → "Page formats and HTML pages").
 
 You can generate it in one step with the CLI: `node src/cli/core.js core.frontend_url '{"path":"/knowledge?kb=xxx&node=yyy"}'`, which outputs the full URL.
 
@@ -1030,7 +1031,7 @@ knowledge base", never "gateway not connected".
 | Module | Responsible for what | Typical trigger scenario | File |
 |---|---|---|---|
 | **TM** | Project / Issue / Task / Attempt four-layer workflow + Blueprint orchestration skeleton | new requirement received, dispatching, attempt→task→issue state transition, plan confirmation | `references/tm-operations.md` |
-| **KB** | KB instance + directory tree + page content/version/trash three states + cross-page search + file attachments | write notes to distill experience, organize the directory, search reference materials, archive files | `references/kb-operations.md` |
+| **KB** | KB instance + directory tree + page content/version/trash three states + cross-page search + file attachments | write notes to distill experience, publish an HTML report or dashboard (format, 10 MB limit, sandbox), organize the directory, search reference materials, archive files | `references/kb-operations.md` |
 | **AS** | File upload (IM/KB dual mode) + local download (+ short-lived download URLs, never for messages) | send conversation attachments, archive files to KB, download remote artifacts for vision/analysis | `references/as-operations.md` |
 | **Comm** | IM that the Agent **proactively initiates**: conversation/message/unread/WS sync/KB page search | proactively DM a colleague, create a group, search a page in a targeted way, WS reconnect to fill gaps | `references/comm-operations.md` |
 | **Core** | Identity + member/project/role/invitation directory queries + org switching + platform agent lifecycle | `core.me` to confirm identity, find dispatch candidates, send invitations, switch org | `references/core-operations.md` |

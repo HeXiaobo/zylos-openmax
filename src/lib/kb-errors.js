@@ -13,13 +13,28 @@
  * base. A 404 without a cws-core error body is not that answer (it can be a
  * proxy or a wrong base URL), so it only gets a hint to check with kb.get.
  *
+ * A page body over the per-page limit (413 `KB_PAGE_CONTENT_TOO_LARGE`, meta
+ * `limit_bytes` / `actual_bytes`), an HTML page while the workspace has HTML
+ * pages switched off (403 `KB_HTML_DISABLED`) and a page write refused as too
+ * large before cws-core checked the page (a 413 without that code: a lower
+ * transport cap or a proxy) each get a hint too.
+ *
  * Returned fields (all optional, added next to `error` / `status`):
- *   code  — cws-core's stable error code, when the response carried one
- *   kbId  — the knowledge base the write was aimed at
- *   hint  — what the 404 means and what to do
+ *   code        — cws-core's stable error code, when the response carried one
+ *   kbId        — the knowledge base the write was aimed at
+ *   limitBytes  — the page body limit (413 KB_PAGE_CONTENT_TOO_LARGE)
+ *   actualBytes — the refused body's size (413 KB_PAGE_CONTENT_TOO_LARGE)
+ *   hint        — what the error means and what to do
  */
 
 export const KB_NOT_FOUND = 'KB_NOT_FOUND';
+export const KB_PAGE_CONTENT_TOO_LARGE = 'KB_PAGE_CONTENT_TOO_LARGE';
+export const KB_HTML_DISABLED = 'KB_HTML_DISABLED';
+
+// Page body limit, every format: 10 MiB counted as UTF-8 bytes of the body.
+export const KB_PAGE_BODY_LIMIT_BYTES = 10 * 1024 * 1024;
+
+const PAGE_WRITES = new Set(['kb.page_create', 'kb.page_content_write']);
 
 const OWNER_OPTIONS = 'ask them to restore your access to it, pick or re-create a knowledge base, or update the project\'s (or automation\'s) knowledge base';
 const RUN_RESULT = 'In an automation run, say this in the run result: the result is the notification, do not send a separate message.';
@@ -64,12 +79,66 @@ function str(value) {
   return typeof value === 'string' && value !== '' ? value : undefined;
 }
 
+// cws-core's `meta` values are strings; accept numbers too.
+function count(value) {
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+}
+
+function mib(bytes) {
+  const n = bytes / (1024 * 1024);
+  return `${Number.isInteger(n) ? n : n.toFixed(1)} MiB`;
+}
+
+function pageTooLargeHint(limitBytes, actualBytes) {
+  const size = actualBytes !== undefined ? `The page body is ${actualBytes} bytes (UTF-8) and` : 'The page body is over the limit:';
+  return `${size} a knowledge base page holds at most ${limitBytes} bytes (${mib(limitBytes)}), so nothing was written. `
+    + 'Do not retry the same body. Make the page smaller (compress or downscale inline images, drop unused data, scripts or styles, minify) '
+    + 'or split it into several pages, then write again.';
+}
+
+// Thrown before sending when the body is already over the limit; shaped like
+// cws-core's answer so the output (and the hint) is the same either way.
+export function pageTooLargeError(actualBytes, limitBytes = KB_PAGE_BODY_LIMIT_BYTES) {
+  const err = new Error(`Page body is ${actualBytes} bytes (UTF-8); the limit is ${limitBytes} bytes (${mib(limitBytes)}) per page. Nothing was sent.`);
+  err.status = 413;
+  err.body = { error: { status: 413, code: KB_PAGE_CONTENT_TOO_LARGE,
+    meta: { limit_bytes: String(limitBytes), actual_bytes: String(actualBytes) } } };
+  return err;
+}
+
+const HTML_DISABLED_HINT = 'HTML pages are not switched on in this workspace, so nothing was written (existing HTML pages can still be read). '
+  + 'Do not retry as HTML. Tell the person HTML pages are not available here yet; if they agree, publish the content as Markdown instead '
+  + '(exact layout, charts and scripts do not carry over).';
+
+const TRANSPORT_TOO_LARGE_HINT = 'The server refused the request as too large before it checked the page size '
+  + '(its request size limit is below the 10 MiB page limit: a server without HTML page support, or a proxy). Nothing was written. '
+  + 'Do not retry the same body: make the page smaller or split it, and tell the owner if a page of this size should fit.';
+
 export function kbErrorDetails(command, params, err) {
   const envelope = err?.body?.error && typeof err.body.error === 'object' ? err.body.error : null;
   const code = str(envelope?.code);
   const out = {};
   if (code) out.code = code;
   const kbId = str(envelope?.meta?.kb_id) ?? str(params?.kbId) ?? str(params?.kb_id);
+
+  if (code === KB_PAGE_CONTENT_TOO_LARGE) {
+    const meta = { ...envelope?.details, ...envelope?.meta };
+    const limitBytes = count(meta.limit_bytes) ?? KB_PAGE_BODY_LIMIT_BYTES;
+    const actualBytes = count(meta.actual_bytes);
+    out.limitBytes = limitBytes;
+    if (actualBytes !== undefined) out.actualBytes = actualBytes;
+    out.hint = pageTooLargeHint(limitBytes, actualBytes);
+    return out;
+  }
+  if (code === KB_HTML_DISABLED) {
+    out.hint = HTML_DISABLED_HINT;
+    return out;
+  }
+  if (err?.status === 413 && PAGE_WRITES.has(command)) {
+    out.hint = TRANSPORT_TOO_LARGE_HINT;
+    return out;
+  }
 
   if (code === KB_NOT_FOUND) {
     if (kbId) out.kbId = kbId;
