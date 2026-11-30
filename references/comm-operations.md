@@ -541,7 +541,7 @@ chart code.
 | `series` | `line` / `bar`: 1–3; `pie`: exactly 1. Each is `{name, unit, values, axis_label?}`; `name` and `axis_label` ≤20 characters |
 | `unit` | `currency` (¥), `count`, `ratio` (ROAS 3.18), `percent` (`4.5` means 4.5%). One unit per chart, for every type: all series of a chart share it. Two different units → two charts |
 | `values` | as many as `labels`; raw numbers (`32150.5`, never `"¥3.2万"`) or `null`. `null` is missing data and is drawn as a gap; `0` is a real zero. Never write `0` for missing. `pie` takes no `null` and no negative value |
-| `title`, `x_label`, `note` | optional; `title` / `x_label` ≤20 characters, `note` ≤120. Put the data cut-off time and why a point is missing in `note` — the chart is a snapshot |
+| `title`, `x_label`, `note` | optional — leave one out rather than sending an empty string, which is refused; `title` / `x_label` ≤20 characters, `note` ≤120. Put the data cut-off time and why a point is missing in `note` — the chart is a snapshot |
 | `fallback_text` | optional, ≤512 characters: one or two sentences with the point, shown where the chart cannot be drawn. Left out, cws-comm writes one from the data |
 
 Per card: at most 2 charts, and tables + charts + images at most 3 together.
@@ -567,8 +567,9 @@ table: the reader can switch a chart to its table view.
 **When it is refused** (400, naming `blocks[i]` and the rule), change what the
 error says and send again: aggregate by week or split the period (more than
 31 labels), split into two charts (too many series or units), switch type
-(`bar` or `line` for negative values in a pie, the type the error names for
-one that is not supported yet), drop a pie's category that has no data (or
+(`bar` or `line` for negative values in a pie; for a type that is not
+supported yet, what the error says: `bar_line` → two line charts,
+`stacked_bar` → `bar`), drop a pie's category that has no data (or
 give it `0` if it really was zero), move a table or chart to a second card (too many per
 card), or send the data as a markdown table. Never drop the chart silently and
 send the rest of the card as if it were complete.
