@@ -9,7 +9,7 @@ import {
   checkConfirmation as rawCheckConfirmation, markConfirmStopped, recordConfirmReceipt, scanExpiredConfirmCards, expiredCardNotice,
   CONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS, DIGEST_MISMATCH_USER_TEXT,
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
-  EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches,
+  EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, gateError,
 } from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
@@ -114,6 +114,38 @@ test('inScope / gateDecision: slug or applicationId, optional connectionId narro
   assert.equal(gateDecision(pol, 'outbound_message', { slug: 'shopify-app', connectionId: 'c1' }), 'confirm');
   const malformed = resolveConfirmPolicy({ enabled: true, scope: { connectors: 'oops' } });
   assert.equal(gateDecision(malformed, 'write', { slug: 'anything' }), 'confirm');
+});
+
+test('isIrreversibleAction: the [IRREVERSIBLE] description marker, anywhere, any case', () => {
+  assert.equal(isIrreversibleAction({ description: '[WRITE] [IRREVERSIBLE] Cancel an order.' }), true);
+  assert.equal(isIrreversibleAction({ description: 'Approve a return. [irreversible]' }), true);
+  assert.equal(isIrreversibleAction({ description: '[WRITE] Update the price.' }), false);
+  assert.equal(isIrreversibleAction({ description: 'IRREVERSIBLE without brackets' }), false);
+  for (const v of [null, undefined, 'x', [], {}, { description: 42 }]) assert.equal(isIrreversibleAction(v), false);
+});
+
+test('gateDecision: irreversible always confirms — switch off, out of scope, malformed or read alike', () => {
+  const opts = { irreversible: true };
+  const listed = resolveConfirmPolicy({ enabled: true, scope: { connectors: [{ app: 'gmail' }] } });
+  assert.equal(gateDecision(resolveConfirmPolicy(undefined), 'write', { slug: 'tiktok-shop' }, opts), 'confirm');
+  assert.equal(gateDecision(resolveConfirmPolicy({ enabled: false, scope: 'all' }), 'write', { slug: 'tiktok-shop' }, opts), 'confirm');
+  assert.equal(gateDecision(listed, 'write', { slug: 'tiktok-shop' }, opts), 'confirm');
+  assert.equal(gateDecision(listed, 'read', { slug: 'tiktok-shop' }, opts), 'confirm');
+  // Without the marker nothing changes.
+  assert.equal(gateDecision(resolveConfirmPolicy(undefined), 'write', { slug: 'tiktok-shop' }), 'off');
+  assert.equal(gateDecision(listed, 'write', { slug: 'tiktok-shop' }, { irreversible: false }), 'out_of_scope');
+});
+
+test('irreversible: confirmation_required names the marker; a valid card lets it through', () => {
+  const file = tmpFile();
+  const e = rejects(() => checkConfirmation({ confirmation: undefined, call: call(P1, { irreversible: true }), file }), 'confirmation_required');
+  assert.equal(e.irreversible, true);
+  assert.match(e.message, /\[IRREVERSIBLE\]/);
+  assert.equal(gateError('confirmation_required', null, { effect: 'write' }).irreversible, undefined);
+  card(file, { actions: [A(P1)], outcome: receiptOutcome() });
+  const ok = checkConfirmation({ confirmation: 'm1', call: call(P1, { irreversible: true }), now: T0 + 120_000, file });
+  assert.equal(ok.mode, 'card');
+  assert.equal(ok.actionIndex, 0);
 });
 
 // --- card shape -------------------------------------------------------------

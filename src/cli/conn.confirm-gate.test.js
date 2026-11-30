@@ -20,6 +20,7 @@ const SLUG = 'lin-shop';
 
 const GS = { id: 'c-gs', applicationId: 'app-gs', slug: 'googlesheets', name: 'Sheets', status: 'active', credentialMode: 'proxy', credentialSource: 'composio' };
 const GM = { id: 'c-gm', applicationId: 'app-gm', slug: 'gmail', name: 'Gmail', status: 'active', credentialMode: 'proxy', credentialSource: 'composio' };
+const TT = { id: 'c-tt', applicationId: 'app-tt', slug: 'tiktok-shop', name: 'TikTok Shop', status: 'active', credentialMode: 'direct', credentialSource: 'managed' };
 const SH = { id: 'c-sh', applicationId: 'app-sh', slug: 'shopify-app', name: 'Shopify', status: 'active', credentialMode: 'direct', credentialSource: 'managed' };
 
 function setupHome({ confirm, pending, orgExtra = {} } = {}) {
@@ -29,7 +30,7 @@ function setupHome({ confirm, pending, orgExtra = {} } = {}) {
   fs.writeFileSync(path.join(comp, 'config.json'), JSON.stringify({
     orgs: { [SLUG]: { enabled: true, org_id: ORG, self: { member_id: 'm-self' }, ...(confirm !== undefined ? { connector_confirm: confirm } : {}), ...orgExtra } },
   }));
-  fs.writeFileSync(path.join(comp, `runtime/connect/connections-index.${ORG}.json`), JSON.stringify({ connections: { 'c-gs': GS, 'c-gm': GM, 'c-sh': SH } }));
+  fs.writeFileSync(path.join(comp, `runtime/connect/connections-index.${ORG}.json`), JSON.stringify({ connections: { 'c-gs': GS, 'c-gm': GM, 'c-sh': SH, 'c-tt': TT } }));
   if (pending) fs.writeFileSync(path.join(comp, 'runtime/pending-questions.json'), JSON.stringify(pending));
   return home;
 }
@@ -599,6 +600,105 @@ test('conn.confirm_prepare: a proxy action keeps its classification (no catalog 
     assert.equal(JSON.parse(r.stdout).actions[0].needs_confirmation, true);
     assert.ok(!seen.some((s) => s.url.includes('/actions?') || /\/applications\/[^/]+\/actions$/.test(s.url)));
   });
+});
+
+// --- [IRREVERSIBLE] catalog actions: always confirmed (OPENM-1364) ------------------
+//
+// The provider host is a placeholder the calls do not fill, so a call that
+// passes the gate fails at request assembly (no network): what matters here is
+// the gate's decision, which is logged before anything is sent.
+
+const TT_CATALOG = [
+  { toolkit: 'tiktok_shop_return', action: 'cancel_order', method: 'POST', url_template: 'https://{shop_host}/return_refund/202309/cancellations',
+    description: '[WRITE] [IRREVERSIBLE] Cancel an order on behalf of the seller. Cannot be undone; get explicit confirmation first.' },
+  { toolkit: 'tiktok_shop_product', action: 'update_price', method: 'POST', url_template: 'https://{shop_host}/product/202309/products/{product_id}/prices/update',
+    description: '[WRITE] Update a product price. Read the current price first and confirm the change with the user.' },
+];
+const ttRoutes = {
+  '/connect/connections/c-tt/credential': { credential_mode: 'direct', access_token: 'tok' },
+  '/connect/applications/app-tt/actions': TT_CATALOG,
+};
+const CANCEL = { connectionId: 'c-tt', action: 'tiktok_shop_return/cancel_order', params: { order_id: '577', cancel_reason: 'ecom_order_delivery_delay' } };
+const PRICE = { connectionId: 'c-tt', action: 'tiktok_shop_product/update_price', params: { product_id: '9', price: '10.00' } };
+
+for (const [label, confirm] of [
+  ['switch off (no block)', undefined],
+  ['switch explicitly off', { enabled: false, scope: 'all' }],
+  ['switch on, scope excludes the connector', { enabled: true, scope: { connectors: [{ app: 'gmail' }] } }],
+]) {
+  test(`[IRREVERSIBLE] action, ${label} → confirmation_required, nothing sent`, async () => {
+    const home = setupHome({ confirm });
+    await withServer(async (url, seen) => {
+      const r = await runConn(home, 'conn.invoke', CANCEL, url);
+      assert.equal(r.code, 1);
+      const err = lastJsonLine(r.stderr);
+      assert.equal(err.status, 403);
+      assert.equal(err.code, 'confirmation_required');
+      assert.equal(err.irreversible, true);
+      assert.match(err.error, /\[IRREVERSIBLE\]/);
+      assert.equal(providerCalls(seen).length, 0);
+    }, { routes: ttRoutes });
+    const [line] = effectLog(home);
+    assert.equal(line.gate, 'rejected:confirmation_required');
+    assert.equal(line.irreversible, true);
+    assert.equal(line.result, 'not_sent');
+  });
+}
+
+test('switch off: an ordinary [WRITE] action on the same connector is not gated (unchanged)', async () => {
+  const home = setupHome();
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.invoke', PRICE, url);
+    assert.notEqual(lastJsonLine(r.stderr).code, 'confirmation_required');
+  }, { routes: ttRoutes });
+  const [line] = effectLog(home);
+  assert.equal(line.gate, 'off');
+  assert.equal(line.irreversible, undefined);
+});
+
+test('[IRREVERSIBLE] with the switch off: a confirmed card lets it through the gate, once', async () => {
+  const meta = { app: 'tiktok-shop', action: CANCEL.action, connectionId: 'c-tt', summary: '取消订单 577', effect: 'write', digest: paramsDigest(CANCEL.params) };
+  const home = setupHome({ pending: [confirmCard({ actions: [meta] })] });
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.invoke', { ...CANCEL, confirmation: 'm-card', requesterMemberId: 'u-req' }, url);
+    const err = r.code ? lastJsonLine(r.stderr) : {};
+    assert.ok(!err.gate && err.code !== 'confirmation_required' && err.code !== 'confirmation_invalid', r.stderr);
+  }, { routes: ttRoutes });
+  const [line] = effectLog(home);
+  assert.equal(line.gate, 'confirmed');
+  assert.equal(line.card_message_id, 'm-card');
+  assert.equal(line.irreversible, true);
+  assert.deepEqual(pendingOf(home)[0].consumed, [0]);
+});
+
+test('conn.confirm_prepare with the switch off: the [IRREVERSIBLE] action needs confirmation, the ordinary write does not', async () => {
+  const home = setupHome();
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.confirm_prepare', {
+      requesterMemberId: 'u-req',
+      actions: [{ ...CANCEL, summary: '取消订单 577' }, { ...PRICE, summary: '改价 10.00' }],
+    }, url);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.confirm_enabled, false);
+    assert.equal(out.actions[0].needs_confirmation, true);
+    assert.equal(out.actions[0].irreversible, true);
+    assert.equal(out.actions[1].needs_confirmation, false);
+    assert.equal(out.actions[1].irreversible, undefined);
+    assert.deepEqual(out.meta.actions.map((a) => a.action), [CANCEL.action]);
+    assert.equal(out.card.kind, 'connector.write_confirm');
+  }, { routes: ttRoutes });
+});
+
+test('turning the switch off (what a conn.confirm_config loosening writes) does not un-gate [IRREVERSIBLE]', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  const cfg = configOf(home);
+  cfg.orgs[SLUG].connector_confirm = { enabled: false };
+  fs.writeFileSync(path.join(home, 'zylos/components/openmax/config.json'), JSON.stringify(cfg));
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.invoke', CANCEL, url);
+    assert.equal(lastJsonLine(r.stderr).code, 'confirmation_required');
+  }, { routes: ttRoutes });
 });
 
 // --- conn.confirm_prepare / conn.effect_log ----------------------------------------

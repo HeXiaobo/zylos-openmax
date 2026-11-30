@@ -33,7 +33,7 @@ import {
 } from '../lib/conn-effect.js';
 import {
   CONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmPolicyLoosening, createExternalConfirmRecord,
-  describeConfirmPolicy, gateDecision, inScope, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
+  describeConfirmPolicy, gateDecision, inScope, isIrreversibleAction, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { findPendingQuestion } from '../lib/pending-question.js';
@@ -1645,7 +1645,8 @@ export async function resolveGuardConversationType(rawConversationId, fetchConve
 // to the local effect log, whatever the org's connector_confirm switch says.
 // Only when the switch is on AND the connection is in its scope does a write
 // or outbound_message need a confirmation (connector-confirm.js); otherwise
-// the call and its result are exactly as before.
+// the call and its result are exactly as before. Exception (OPENM-1364): an
+// action whose catalog description is marked [IRREVERSIBLE] always needs one.
 
 function requesterMemberIdParam() {
   const v = params.requesterMemberId ?? params.requester_member_id;
@@ -1700,11 +1701,13 @@ async function applyConnectorGate(trace, { actionDef }) {
   const policy = orgConfirmPolicy(trace.orgId);
   trace.policy = policy;
   warnPolicy(policy);
+  const irreversible = isIrreversibleAction(actionDef);
+  if (irreversible) trace.irreversible = true;
   const call = {
     app: trace.app, slug: entry.slug, applicationId: entry.applicationId, connectionId: entry.id,
-    action: params.action, effect: cls.effect, digest: paramsDigest(callParams),
+    action: params.action, effect: cls.effect, digest: paramsDigest(callParams), irreversible,
   };
-  const decision = gateDecision(policy, cls.effect, call);
+  const decision = gateDecision(policy, cls.effect, call, { irreversible });
   trace.decision = decision;
   if (decision !== 'confirm') {
     trace.gate = decision;
@@ -1772,6 +1775,7 @@ function effectLogFields(trace, result, error) {
     verb: trace.verb,
     confirm_enabled: policy ? policy.enabled : undefined,
     in_scope: policy?.enabled && trace.entry ? inScope(policy, { slug: entry.slug, applicationId: entry.applicationId, connectionId: entry.id }) : undefined,
+    irreversible: trace.irreversible || undefined,
     gate: trace.gate || 'not_reached',
     card_message_id: conf.cardMessageId,
     action_index: conf.actionIndex,
@@ -1816,6 +1820,7 @@ async function tracedInvoke() {
   if (trace.decision && trace.decision !== 'off' && trace.decision !== 'out_of_scope'
       && result && typeof result === 'object' && !Array.isArray(result)) {
     const confirmation = { ...trace.confirmation };
+    if (trace.irreversible) confirmation.irreversible = true;
     if (trace.policy?.warning) confirmation.warning = trace.policy.warning;
     return { ...result, effect: trace.effect, effect_basis: trace.basis, confirmation };
   }
@@ -1892,7 +1897,8 @@ async function runConfirmPrepare() {
     }
     const p = a.params || {};
     const cls = classifyEffect({ mode: entry.credentialMode, slug: entry.slug, action: a.action, actionDef, params: p });
-    const decision = gateDecision(policy, cls.effect, { slug: entry.slug, applicationId: entry.applicationId, connectionId: entry.id });
+    const irreversible = isIrreversibleAction(actionDef);
+    const decision = gateDecision(policy, cls.effect, { slug: entry.slug, applicationId: entry.applicationId, connectionId: entry.id }, { irreversible });
     out.push({
       app: entry.slug || String(app || entry.applicationId || ''),
       action: a.action,
@@ -1903,6 +1909,7 @@ async function runConfirmPrepare() {
       basis: cls.basis,
       needs_confirmation: decision === 'confirm',
       gate: decision,
+      ...(irreversible ? { irreversible: true } : {}),
     });
   }
   const metaActions = out.filter((x) => x.needs_confirmation)
@@ -2739,6 +2746,7 @@ Capability cache (runtime/connect/)
                                                                  #   ~/zylos/components/openmax/{upload,media}/ (uploaded by the CLI,
                                                                  #   ≤500MB) or a public https URL; long-running call
                       confirmation?, requesterMemberId?          #   connector_confirm on + connector in scope: a write/outbound_message
+                                                                 #   (and ANY action marked [IRREVERSIBLE] in its catalog, switch or not)
                                                                  #   needs confirmation=<connector.write_confirm card id> (or
                                                                  #   {external:true,id,by,at,text} with id from conn.confirm_prepare
                                                                  #   external — never in a Workspace conversation)
@@ -2793,6 +2801,7 @@ async function main() {
     if (err.user_message) payload.user_message = err.user_message;
     if (err.reply) payload.reply = err.reply;
     if (err.warning) payload.warning = err.warning;
+    if (err.irreversible) payload.irreversible = true;
     if (err.candidates) payload.candidates = err.candidates;
     if (err.sent === false) payload.sent = false; // request signing: refused before anything reached the provider
     const fieldErrors = err.body?.error?.errors;

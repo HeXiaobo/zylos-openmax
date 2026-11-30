@@ -1155,7 +1155,8 @@ tasks, automations) there is no OpenMax conversation id — omit it.
 
 OPENM-1239 / wsb#753, from 2.37.0. Each org can require the requester's
 confirmation before a connector call changes data or sends something out. The
-switch is **off by default**.
+switch is **off by default**. Actions marked `[IRREVERSIBLE]` in their catalog
+always need the confirmation, switch or not (see "Irreversible actions" below).
 
 **A guardrail, not a hard security boundary.** Within the Agent's own trust
 scope this check cannot stop a compromised Agent: the Agent can edit
@@ -1257,8 +1258,41 @@ Then the gate:
 | off | runs | runs | unchanged |
 | on, connection not in scope | runs | runs | unchanged |
 | on, in scope | runs | needs `confirmation` | adds `effect`, `effect_basis`, `confirmation` |
+| any (off, out of scope, on) — action marked `[IRREVERSIBLE]` | needs `confirmation` | needs `confirmation` | adds `effect`, `effect_basis`, `confirmation` (with `irreversible: true`) |
 
-In scope, the result gets `confirmation`: `{mode:"read"}` for a read,
+#### Irreversible actions (always confirmed)
+
+From the next release (OPENM-1364). A direct-connector action whose catalog
+`description` contains `[IRREVERSIBLE]` (any case, anywhere; the connector
+seeds write it as `[WRITE] [IRREVERSIBLE] …`, e.g. TikTok Shop
+`tiktok_shop_return/cancel_order`) **always** goes through the same gate:
+`conn.confirm_prepare` → card (or the external-IM confirmation) → `conn.invoke`
+with `confirmation`. Rules:
+
+- The switch does not matter: off, missing, on with a scope that leaves the
+  connector out — the action still needs a confirmation. `conn.confirm_config`
+  only changes the switch and scope, so turning it off or narrowing it cannot
+  turn this off. There is no setting for it.
+- It applies whatever the effect classification says: an `[IRREVERSIBLE]`
+  action classified as a `read` (e.g. a `GET` that triggers something) is
+  gated too. The catalog's own word wins over the method-based guess, and a
+  false positive only costs one card.
+- Only the catalog decides. The marker is read from the catalog entry
+  `conn.invoke` resolves for a direct connection; the catalog has no
+  structured `irreversible` field, so the description marker is the signal.
+  Proxy (Composio) actions have no catalog description here and keep the
+  switch / scope rule.
+- A user's message that names a reason or the order is not a confirmation:
+  only the card tap (or the external-IM reply the gate verifies) counts.
+- Without a confirmation: 403 `confirmation_required` with `irreversible:
+  true`, nothing sent. `conn.confirm_prepare` marks the action
+  `irreversible: true, needs_confirmation: true` and returns the card even when
+  the switch is off. The effect-log line carries `irreversible: true`.
+- Everything else — the card, the windows, the digest, single use, the
+  external-IM path and the receipt (the result carries `confirmation`) — is
+  exactly as for an in-scope write.
+
+In scope (and for an `[IRREVERSIBLE]` action), the result gets `confirmation`: `{mode:"read"}` for a read,
 `{mode:"card", cardMessageId, actionIndex, confirmer}` for a write confirmed
 by card, or `{mode:"external", cardMessageId, actionIndex, by, at, agent_at, evidence}`
 for an external-IM confirmation (`cardMessageId` = the prepared id, `at` = when
