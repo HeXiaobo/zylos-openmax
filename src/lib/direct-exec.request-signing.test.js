@@ -15,7 +15,38 @@ const def = (name, method, url, extra = {}) => {
 const SEARCH = def('shop_order/search_orders', 'POST', `${HOST}/order/202309/orders/search?shop_cipher={shop_cipher}&page_size={page_size}`);
 const GET_SHOPS = def('shop_auth/get_authorized_shops', 'GET', `${HOST}/authorization/202309/shops`);
 const SPEC = def('shop_order/spec_action', 'POST', `${HOST}/x`, { request_spec: { version: 1, encoding: 'json', body: { a: '{{params.a}}' } } });
-const CATALOG = [SEARCH, GET_SHOPS, SPEC];
+// multipart_form upload (TikTok Shop images/upload shape): file part `data`
+// + text part `use_case`; the only request_spec shape a signing connection runs.
+const UPLOAD_SPEC = {
+  version: 1,
+  requires: ['body_template', 'file_source', 'file_upload', 'request_signing_multipart'],
+  encoding: 'multipart_form',
+  files: { data: { max_bytes: 20971520, sources: ['path', 'artifact', 'base64'] } },
+  parts: [
+    { name: 'data', file: 'data' },
+    { name: 'use_case', body: '{{use_case}}' },
+  ],
+};
+const UPLOAD = def('shop_product/upload_image', 'POST', `${HOST}/product/202309/images/upload`, { request_spec: JSON.stringify(UPLOAD_SPEC) });
+const UPLOAD_PREFETCH = def('shop_product/upload_with_prefetch', 'POST', `${HOST}/product/202309/images/upload`, {
+  request_spec: { ...UPLOAD_SPEC, requires: ['body_template', 'file_source', 'file_upload', 'prefetch'], prefetch: [{ as: 'shops', action: 'shop_auth/get_authorized_shops', params: {} }] },
+});
+const UPLOAD_RELATED = def('shop_product/upload_related', 'POST', `${HOST}/product/202309/images/upload`, {
+  request_spec: { ...UPLOAD_SPEC, requires: ['body_template', 'file_source', 'file_upload'], encoding: 'multipart_related', parts: [{ content_type: 'application/json', body: { u: '{{use_case}}' } }, { file: 'data' }] },
+});
+const CATALOG = [SEARCH, GET_SHOPS, SPEC, UPLOAD, UPLOAD_PREFETCH, UPLOAD_RELATED];
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+const uploadParams = () => ({ data: { source: 'base64', data: PNG.toString('base64'), filename: 'main.png' }, use_case: 'MAIN_IMAGE' });
+const EXPECTED_MULTIPART = Buffer.concat([
+  Buffer.from('--BOUNDARY\r\nContent-Disposition: form-data; name="data"; filename="main.png"\r\nContent-Type: image/png\r\n\r\n'),
+  PNG,
+  Buffer.from('\r\n--BOUNDARY\r\nContent-Disposition: form-data; name="use_case"\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nMAIN_IMAGE\r\n--BOUNDARY--\r\n'),
+]);
+// Counts multipart assemblies: the encoder asks for a boundary once per body.
+function boundaryCounter() {
+  const counter = { n: 0, gen: () => { counter.n++; return 'BOUNDARY'; } };
+  return counter;
+}
 const INJ = { location: 'header', name: 'x-tts-access-token', value_template: '{token}' };
 
 const signedCred = (extra = {}) => ({
@@ -255,11 +286,20 @@ test('signing: provider 401 → re-acquire once and the retry is signed again', 
   assert.equal(calls[1].opts.headers['x-tts-access-token'], 'TOKEN_SECRET_2');
 });
 
-test('signing: request_spec actions and _download fail closed (422) on a signing connection — nothing sent', async () => {
+test('signing: non-multipart_form request_spec actions and _download fail closed (422) on a signing connection — nothing sent', async () => {
   const { impl, calls } = fakeFetch();
   const signer = fakeSigner();
   await assert.rejects(() => invoke({ actionSlug: 'shop_order/spec_action', params: { a: 1 } }, { fetchImpl: impl, signRequest: signer.fn }),
-    (e) => e.status === 422 && e.code === 'request_signing_unsupported_path');
+    (e) => e.status === 422 && e.code === 'request_signing_unsupported_path' && e.sent === false
+      && e.message === 'actions with a request_spec cannot be used on a connection that requires request signing (not supported yet); nothing was sent');
+  // multipart_related, and multipart_form with a prefetch (its GETs would go out unsigned), stay refused too.
+  for (const actionSlug of ['shop_product/upload_related', 'shop_product/upload_with_prefetch']) {
+    await assert.rejects(() => invoke({ actionSlug, params: uploadParams() }, { fetchImpl: impl, signRequest: signer.fn }),
+      (e) => e.status === 422 && e.code === 'request_signing_unsupported_path', actionSlug);
+  }
+  // The upload action's own _download is refused like any other.
+  await assert.rejects(() => invoke({ actionSlug: 'shop_product/upload_image', params: { _download: { url: `${HOST}/file` } } }, { fetchImpl: impl, signRequest: signer.fn }),
+    (e) => e.status === 400 && /_download cannot be combined/.test(e.message));
   await assert.rejects(() => invoke({ params: { _download: { url: `${HOST}/file` } } }, { fetchImpl: impl, signRequest: signer.fn }),
     (e) => e.status === 422 && e.code === 'request_signing_unsupported_path');
   assert.equal(signer.calls.length, 0);
@@ -325,4 +365,135 @@ test('signing: mapSigningError / signWithRetry / validateSignResponse unit behav
   let n = 0;
   await assert.rejects(() => signWithRetry(async () => { n++; throw httpError(400, ''); }, {}), (err) => err.status === 400);
   assert.equal(n, 1, '4xx not retried');
+});
+
+// ---------------------------------------------------------------------------
+// multipart_form request_spec on a signing connection
+// ---------------------------------------------------------------------------
+
+test('signing multipart: /sign gets the final URL + Content-Type with boundary and NO body; the assembled bytes are sent to the returned URL', async () => {
+  const { impl, calls } = fakeFetch();
+  const signer = fakeSigner();
+  const b = boundaryCounter();
+  const res = await invoke({ actionSlug: 'shop_product/upload_image', params: uploadParams() }, { fetchImpl: impl, signRequest: signer.fn, boundary: b.gen });
+  assert.equal(res.status_code, 200);
+  assert.equal(signer.calls.length, 1);
+  const { orgId, connId, req } = signer.calls[0];
+  assert.equal(orgId, 'org-1');
+  assert.equal(connId, 'conn-1');
+  assert.deepEqual(req, {
+    action: 'shop_product/upload_image',
+    method: 'POST',
+    url: `${HOST}/product/202309/images/upload`,
+    content_type: 'multipart/form-data; boundary=BOUNDARY',
+  }, 'no body field: the multipart body is not part of the signature');
+  assert.ok(!JSON.stringify(req).includes('TOKEN_SECRET'));
+
+  assert.equal(calls.length, 1);
+  const sent = calls[0];
+  assert.equal(sent.url, `${HOST}/product/202309/images/upload?app_key=AK&timestamp=1700000000&sign=SIGNATURE_HEX`, 'returned URL sent unchanged');
+  assert.equal(sent.opts.method, 'POST');
+  assert.ok(Buffer.isBuffer(sent.opts.body));
+  assert.ok(sent.opts.body.equals(EXPECTED_MULTIPART), sent.opts.body.toString('latin1'));
+  assert.equal(sent.opts.headers['Content-Type'], 'multipart/form-data; boundary=BOUNDARY', 'same boundary signed and sent');
+  assert.equal(sent.opts.headers['x-tts-access-token'], 'TOKEN_SECRET');
+  assert.equal(sent.opts.headers.Authorization, undefined);
+  assert.equal(sent.opts.redirect, 'manual');
+  assert.equal(b.n, 1, 'body assembled once');
+});
+
+test('signing multipart: max_body_bytes does not apply locally (nothing of the body is signed)', async () => {
+  const { impl, calls } = fakeFetch();
+  const signer = fakeSigner();
+  // signedCred() has max_body_bytes 1024; send a 4 KiB image.
+  const big = Buffer.concat([PNG, Buffer.alloc(4096, 7)]);
+  const params = { data: { source: 'base64', data: big.toString('base64'), filename: 'big.png' }, use_case: 'MAIN_IMAGE' };
+  const res = await invoke({ actionSlug: 'shop_product/upload_image', params }, { fetchImpl: impl, signRequest: signer.fn, boundary: () => 'BOUNDARY' });
+  assert.equal(res.status_code, 200);
+  assert.equal(signer.calls[0].req.body, undefined);
+  assert.ok(calls[0].opts.body.length > 4096);
+});
+
+test('signing multipart: provider 401 → re-acquire once and re-sign WITHOUT reassembling the body', async () => {
+  const { impl, calls } = fakeFetch([{ status: 401, body: {} }, { status: 200, body: { code: 0 } }]);
+  const signer = fakeSigner();
+  const b = boundaryCounter();
+  let acquired = 0;
+  const res = await invoke({ actionSlug: 'shop_product/upload_image', params: uploadParams() }, {
+    fetchImpl: impl, signRequest: signer.fn, boundary: b.gen,
+    acquire: async () => { acquired++; return signedCred({ access_token: 'TOKEN_SECRET_2' }); },
+  });
+  assert.equal(res.status_code, 200);
+  assert.equal(acquired, 1);
+  assert.equal(signer.calls.length, 2, 'signed afresh for the retry');
+  assert.deepEqual(signer.calls[1].req, signer.calls[0].req);
+  assert.equal(calls.length, 2);
+  assert.equal(b.n, 1, 'body assembled once for both sends');
+  assert.equal(calls[1].opts.body, calls[0].opts.body, 'the very same bytes re-sent');
+  assert.ok(calls[1].opts.body.equals(EXPECTED_MULTIPART));
+  assert.equal(calls[1].opts.headers['x-tts-access-token'], 'TOKEN_SECRET_2');
+});
+
+test('signing multipart: an already-expired signature is re-signed once without reassembling; expired twice → error, nothing sent', async () => {
+  const expired = (req) => ({ url: `${req.url}?sign=OLD`, headers: {}, expires_at: new Date(Date.now() - 1000).toISOString() });
+  {
+    const { impl, calls } = fakeFetch();
+    const signer = fakeSigner([expired]);
+    const b = boundaryCounter();
+    const res = await invoke({ actionSlug: 'shop_product/upload_image', params: uploadParams() }, { fetchImpl: impl, signRequest: signer.fn, boundary: b.gen });
+    assert.equal(res.status_code, 200);
+    assert.equal(signer.calls.length, 2);
+    assert.equal(b.n, 1);
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].url.includes('sign=SIGNATURE_HEX'));
+  }
+  {
+    const { impl, calls } = fakeFetch();
+    const signer = fakeSigner([expired, expired]);
+    await assert.rejects(() => invoke({ actionSlug: 'shop_product/upload_image', params: uploadParams() }, { fetchImpl: impl, signRequest: signer.fn, boundary: () => 'BOUNDARY' }),
+      (e) => e.code === 'request_signing_expired' && e.sent === false);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('signing multipart: sign failures, a foreign returned origin, a missing client and query auth all fail closed — nothing sent', async () => {
+  const cases = [
+    [{ signRequest: fakeSigner([httpError(400, 'CONNECT_REQUEST_NOT_IN_CATALOG')]).fn }, {}, (e) => e.code === 'CONNECT_REQUEST_NOT_IN_CATALOG' && e.sent === false],
+    [{ signRequest: fakeSigner([{ url: 'https://evil.example/x', headers: {} }]).fn }, {}, (e) => e.status >= 400],
+    [{}, {}, (e) => e.code === 'request_signing_unavailable'],
+    [{ signRequest: fakeSigner().fn }, { auth_injection: { location: 'query', name: 'access_token', value_template: '{token}' } }, (e) => e.code === 'request_signing_unsupported_auth'],
+  ];
+  for (const [deps, credExtra, check] of cases) {
+    const { impl, calls } = fakeFetch();
+    await assert.rejects(() => invoke({ actionSlug: 'shop_product/upload_image', params: uploadParams(), credential: signedCred(credExtra) }, { fetchImpl: impl, boundary: () => 'BOUNDARY', ...deps }), check);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('signing multipart: the audit carries no params, file names, signature or token', async () => {
+  const { impl } = fakeFetch();
+  const lines = [];
+  await invoke({ actionSlug: 'shop_product/upload_image', params: uploadParams() }, { fetchImpl: impl, signRequest: fakeSigner().fn, boundary: () => 'BOUNDARY', audit: (l) => lines.push(l) });
+  const all = lines.join('\n');
+  assert.ok(!/SIGNATURE_HEX|sign=|TOKEN_SECRET|MAIN_IMAGE|main\.png/.test(all), all);
+  assert.ok(lines.some((l) => l.includes('signed (tiktok_shop_v2) ← 200 POST') && l.includes(`${HOST}/product/202309/images/upload`)), all);
+});
+
+test('signing multipart: a connection without request_signing sends the same action exactly as before — no /sign', async () => {
+  const { impl, calls } = fakeFetch();
+  const signer = fakeSigner();
+  const b = boundaryCounter();
+  const cred = signedCred();
+  delete cred.request_signing;
+  const lines = [];
+  const res = await invoke({ actionSlug: 'shop_product/upload_image', params: uploadParams(), credential: cred }, { fetchImpl: impl, signRequest: signer.fn, boundary: b.gen, audit: (l) => lines.push(l) });
+  assert.equal(res.status_code, 200);
+  assert.equal(signer.calls.length, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `${HOST}/product/202309/images/upload`);
+  assert.equal(calls[0].opts.method, 'POST');
+  assert.deepEqual(calls[0].opts.headers, { 'x-tts-access-token': 'TOKEN_SECRET', 'Content-Type': 'multipart/form-data; boundary=BOUNDARY' });
+  assert.ok(Buffer.from(calls[0].opts.body).equals(EXPECTED_MULTIPART));
+  assert.equal(b.n, 1);
+  assert.ok(lines.some((l) => l.includes('(request_spec multipart_form)')), 'unsigned audit line unchanged');
 });
