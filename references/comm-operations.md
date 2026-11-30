@@ -539,7 +539,7 @@ chart code.
 | `chart_type` | `line`, `bar` or `pie` (drawn as a ring with the total in the middle). Any other type is refused for now |
 | `labels` | 1–31, each non-empty and ≤20 characters: dates (`11-24`) for a series over time, names for categories. Drawn in your order |
 | `series` | `line` / `bar`: 1–3; `pie`: exactly 1. Each is `{name, unit, values, axis_label?}`; `name` and `axis_label` ≤20 characters |
-| `unit` | `currency` (¥), `count`, `ratio` (ROAS 3.18), `percent` (`4.5` means 4.5%). A `line` chart takes at most 2 units, one per Y axis; `bar` and `pie` take 1 |
+| `unit` | `currency` (¥), `count`, `ratio` (ROAS 3.18), `percent` (`4.5` means 4.5%). One unit per chart, for every type: all series of a chart share it. Two different units → two charts |
 | `values` | as many as `labels`; raw numbers (`32150.5`, never `"¥3.2万"`) or `null`. `null` is missing data and is drawn as a gap; `0` is a real zero. Never write `0` for missing. `pie` takes no `null` and no negative value |
 | `title`, `x_label`, `note` | optional; `title` / `x_label` ≤20 characters, `note` ≤120. Put the data cut-off time and why a point is missing in `note` — the chart is a snapshot |
 | `fallback_text` | optional, ≤512 characters: one or two sentences with the point, shown where the chart cannot be drawn. Left out, cws-comm writes one from the data |
@@ -555,8 +555,7 @@ cannot draw):
 | one metric by day, 8 or more points | `line`; `bar` also fits when each day stands alone (spend) | `pie` |
 | one metric by day, 3–7 points | `bar` | — |
 | 2–3 metrics by day, same unit | `line`, one line each | — |
-| 2 metrics by day, different units | `line` with both (one Y axis each), or two charts | a third unit |
-| 3 metrics by day, units not all the same | two charts, same-unit metrics together | — |
+| metrics by day with different units | one chart per unit, same-unit metrics together | mixing units in one chart |
 | categories compared, up to about 12 | `bar`, sorted largest first before you send it | `line` |
 | shares of a whole, up to 5 parts | `pie` | `pie` when the shares are nearly equal (use `bar`) |
 | details, more than 3 metrics, exact values to look up | a table | forcing it into a chart |

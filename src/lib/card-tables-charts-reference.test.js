@@ -13,6 +13,7 @@ test('SKILL.md and comm-operations.md teach tables (with the total row) and char
   assert.doesNotMatch(skill, /no raw HTML, images or tables/);
   assert.match(skill, /A total row is the last row, with every non-empty cell wrapped whole in `\*\*…\*\*` and its first cell not empty/);
   assert.match(skill, /`chart_type` is `line`, `bar` or `pie`; ≤31 `labels`; `line` \/ `bar` take 1–3 series, `pie` exactly 1/);
+  assert.match(skill, /one unit per chart \(two different units → two charts\)/);
   assert.match(skill, /≤2 charts, and tables \+ charts \+ images ≤3 together/);
 
   const ops = flat('references/comm-operations.md');
