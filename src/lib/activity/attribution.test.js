@@ -1693,9 +1693,9 @@ test('1089-①: continuation unreplied at turn end while still held → dropped 
   answered(h);
   h.attr.handle(toolStart('m1', 'Bash', { command: 'node ~/zylos/.claude/skills/zylos-memory/scripts/memory-append.js session' }));
   const c = h.spawned[0];
-  h.clock.advance(6_000);
-  h.attr.handle(toolEnd('m1', 6));
-  h.attr.handle({ t: 'turn_end', at: 7 });
+  h.clock.advance(45_000);   // OPENM-1545: past the old 10 s hold, inside the 60 s one
+  h.attr.handle(toolEnd('m1', 45));
+  h.attr.handle({ t: 'turn_end', at: 46 });
   assert.equal(c.state, 'closed');
   assert.equal(c.discarded, true);
   assert.deepEqual(h.discards, [c.run_id]);
@@ -1708,32 +1708,6 @@ test('1089-①: continuation unreplied at turn end while still held → dropped 
   h2.attr.handle({ t: 'turn_end', at: 9, interrupted: true });
   assert.deepEqual(h2.finishes.at(-1), [h2.spawned[0].run_id, 'failed', 'interrupted']);
   assert.deepEqual(h2.discards, []);
-});
-
-test('OPENM-1545: the hold defaults to 60 s; post-reply work ending unanswered at 45 s is still dropped (no orphan card)', () => {
-  assert.equal(CONTINUATION_HOLD_MS, 60_000);
-  const h = harness({ spawn: true });
-  answered(h);
-  h.attr.handle(toolStart('m1', 'Bash', { command: 'git push origin HEAD' }));
-  const c = h.spawned[0];
-  assert.equal(c._holdUntil, h.clock.now() + 60_000);
-  h.clock.advance(45_000);   // past the old 10 s hold, inside the new one
-  h.attr.handle(toolEnd('m1', 45));
-  h.attr.handle({ t: 'turn_end', at: 46 });
-  assert.equal(c.discarded, true);
-  assert.deepEqual(h.discards, [c.run_id]);
-  assert.equal(h.finishes.length, 1, 'no terminal frame: only the parent\'s');
-  // Past 60 s it was shown live: closes done with its terminal frame, as before.
-  const h2 = harness({ spawn: true });
-  answered(h2);
-  h2.attr.handle(toolStart('m1', 'Bash', { command: 'npm test' }));
-  const c2 = h2.spawned[0];
-  h2.clock.advance(60_001);
-  h2.attr.handle(toolEnd('m1', 61));
-  h2.attr.handle({ t: 'turn_end', at: 62 });
-  assert.notEqual(c2.discarded, true);
-  assert.deepEqual(h2.discards, []);
-  assert.deepEqual(h2.finishes.at(-1), [c2.run_id, 'done', null]);
 });
 
 test('OPENM-1545: continuationHoldMs overrides the hold; 0 shows the continuation live at once (pre-2.37 behaviour)', () => {

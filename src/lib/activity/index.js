@@ -59,9 +59,9 @@ export function resolveActivityEnabled({ env = process.env, config } = {}) {
 
 /**
  * How long a continuation run's live card is held (OPENM-1545):
- * `activity.continuation_hold_seconds` in config.json, clamped to
- * 0 … CONTINUATION_HOLD_MAX_MS; 0 shows it live at once. Missing or not a
- * number → CONTINUATION_HOLD_MS (60 s).
+ * `activity.continuation_hold_seconds` in config.json: 0 … 600 s, above that
+ * → CONTINUATION_HOLD_MAX_MS (600 s); 0 shows it live at once. Missing,
+ * negative or not a number → CONTINUATION_HOLD_MS (60 s).
  */
 export function resolveContinuationHoldMs({ config } = {}) {
   const raw = config?.activity?.continuation_hold_seconds;

@@ -91,7 +91,8 @@ export const MAX_CONTINUATIONS_PER_TURN = 10;
 // unanswered, is dropped without any frame — no orphan "done" card above the
 // reply. Longer work, or a reply, shows / carries it as before (OPENM-1545:
 // 60 s, was 10 s). `activity.continuation_hold_seconds` in config.json
-// overrides it (0 … CONTINUATION_HOLD_MAX_MS; 0 shows it live at once).
+// overrides it (0 … 600 s, above → CONTINUATION_HOLD_MAX_MS, negative or not
+// a number → this default; 0 shows it live at once).
 export const CONTINUATION_HOLD_MS = 60_000;
 export const CONTINUATION_HOLD_MAX_MS = 10 * 60 * 1000;
 // A guard-skipped send (runs/<id>.skip, OPENM-1089 ②) explains a log reply
