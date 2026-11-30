@@ -66,7 +66,7 @@
 import { redactSecrets } from './redact.js';
 import { errorCodeOf, requestSigningOf, signWithRetry } from './request-signing.js';
 import { specError } from './request-spec/errors.js';
-import { validateRequestSpec } from './request-spec/spec.js';
+import { parseRequestSpec, validateRequestSpec } from './request-spec/spec.js';
 import { evalTemplate, isMissing } from './request-spec/template.js';
 import { buildRfc822 } from './request-spec/rfc822.js';
 import { resolveFiles } from './request-spec/files.js';
@@ -1479,10 +1479,12 @@ export async function invokeDirect(
 
   // request_spec actions: validate the spec (422) and the plugin capabilities
   // (426) before anything else — no network call happens for a refused spec.
-  // Request signing is only wired into the plain path below (this phase):
-  // a request_spec action of a connection that must sign fails closed here,
-  // before any prefetch, file read or send.
-  if (hasSpec) refuseSigning(credential, 'actions with a request_spec');
+  // Request signing covers the plain path below and multipart_form
+  // request_spec actions (isSignableSpec); any other request_spec action of a
+  // connection that must sign fails closed here, before any prefetch, file
+  // read or send.
+  const signableSpec = hasSpec && isSignableSpec(actionDef.request_spec);
+  if (hasSpec && !signableSpec) refuseSigning(credential, 'actions with a request_spec');
   const analysis = hasSpec ? validateRequestSpec(actionDef.request_spec, actionDef, catalog) : null;
 
   // input_schema reaches the catalog as JSON TEXT. validateParams only
@@ -1527,7 +1529,7 @@ export async function invokeDirect(
   }
 
   if (analysis) {
-    refuseSigning(cred, 'actions with a request_spec'); // the refreshed credential too
+    if (!signableSpec) refuseSigning(cred, 'actions with a request_spec'); // the refreshed credential too
     return invokeRequestSpec({
       orgId, connId, actionDef, params, catalog, analysis, hostCtx,
       getCred: () => cred, setCred: (c) => { cred = c; },
@@ -1590,14 +1592,7 @@ export async function invokeDirect(
   //      would carry a signature for another URL).
   // Called again by the reactive-401 backstop, so a retry is signed afresh.
   const sendSigned = async (c, signing) => {
-    const authInjection = c && c.auth_injection;
-    if (authInjection && typeof authInjection === 'object' && authInjection.location === 'query') {
-      // A query-placed token would change the signed URL after signing.
-      throw Object.assign(
-        new Error(`connection ${connId} requires request signing but places its credential in the URL query; that combination is not supported (nothing was sent)`),
-        { status: 422, code: 'request_signing_unsupported_auth', sent: false },
-      );
-    }
+    refuseQueryAuthWithSigning(c, connId);
     const assembled = assembleRequest(actionDef, sendParams, '', c && c.url_placeholders, '', null, { ...hostCtx(c), noAuth: true });
     const encoded = encodeAssembledBody(assembled);
     const bodyBytes = encoded === undefined ? undefined
@@ -1609,49 +1604,14 @@ export async function invokeDirect(
         { status: 400, code: 'CONNECT_BODY_TOO_LARGE', sent: false },
       );
     }
-    const contentType = getHeaderValue(assembled.headers, 'content-type');
-    const signReq = {
-      action: `${actionDef.toolkit}/${actionDef.action}`,
-      method: assembled.method,
-      url: assembled.url,
-      ...(bodyBytes ? { body: bodyBytes.toString('base64') } : {}),
-      ...(contentType ? { content_type: contentType } : {}),
-    };
-    if (typeof signRequest !== 'function') {
-      throw Object.assign(new Error('internal: this connection requires request signing but no signing client is configured; nothing was sent'),
-        { status: 500, code: 'request_signing_unavailable', sent: false });
-    }
-    const signOnce = () => signWithRetry((r) => signRequest(orgId, connId, r), signReq, { maxBodyBytes: signing.maxBodyBytes, bodyBytes: bodyLen });
     // No auditDirectCall here: on a signed connection the audit carries only
-    // method + host + path (+ the status below) — never params / body, the
-    // signed query or the signature.
-    let signed = await signOnce();
-    if (signed.expiresAtMs !== null && signed.expiresAtMs <= now()) {
-      signed = await signOnce();
-      if (signed.expiresAtMs !== null && signed.expiresAtMs <= now()) {
-        throw Object.assign(new Error('request signing failed: the server returned an already-expired signature twice (check this host\'s clock); nothing was sent to the provider'),
-          { status: 502, code: 'request_signing_expired', sent: false });
-      }
-    }
-    checkRequestOrigin(signed.url, { actionDef, catalog, urlPlaceholders: (c && c.url_placeholders) || {}, slug: hostCtx(c).slug });
-    const target = new URL(signed.url);
-    audit(`[conn.direct] signed (${signing.scheme}) → ${assembled.method} ${target.origin}${target.pathname}`);
-    const headers = { ...assembled.headers };
-    for (const [hk, hv] of Object.entries(signed.headers)) {
-      for (const k of Object.keys(headers)) if (k.toLowerCase() === hk.toLowerCase()) delete headers[k];
-      headers[hk] = hv;
-    }
-    const url = applyAuthToRequest(signed.url, headers, c && c.access_token, c && c.token_type, authInjection);
-    const res = await fetchImpl(url, { method: assembled.method, headers, body: bodyBytes, redirect: 'manual' });
-    audit(`[conn.direct] signed (${signing.scheme}) ← ${res.status} ${assembled.method} ${target.origin}${target.pathname}`);
-    if (REDIRECT_STATUSES.has(res.status)) {
-      await discardBody(res);
-      throw Object.assign(
-        new Error(`provider answered HTTP ${res.status} (redirect) to a signed request of ${target.origin}${target.pathname}; redirects are not followed for connections that require request signing`),
-        { status: 502, code: 'signed_request_redirected', provider_status: res.status },
-      );
-    }
-    return normalizeResponse(res);
+    // method + host + path (+ the status) — never params / body, the signed
+    // query or the signature.
+    return signAndSend({
+      c, signing, assembled, body: bodyBytes, signedBody: bodyBytes,
+      contentType: getHeaderValue(assembled.headers, 'content-type'),
+      actionDef, catalog, slug: hostCtx(c).slug, orgId, connId,
+    }, { signRequest, fetchImpl, now, audit });
   };
 
   // Re-acquire the connection credential once (reactive backstop). Returns true
@@ -1804,7 +1764,10 @@ async function invokeRequestSpec({ orgId, connId, actionDef, params, catalog, an
     // ⑤ URL / query / headers / auth — the unchanged assembly.
     const first = base(actionDef, params);
     const origin = originOfUrl(first.url);
-    audit(`[conn.direct] → ${first.method} ${actionDef.url_template} (request_spec ${encoding}) origin=${origin} params: ${summarizeParams(params, files)}${Object.keys(files).length ? ` files: ${summarizeFiles(files)}` : ''}`);
+    // A signed multipart send audits only method + host + path + status
+    // (signAndSend), like every request of a signing connection.
+    const signMultipart = encoding === 'multipart_form' && !!requestSigningOf(getCred());
+    if (!signMultipart) audit(`[conn.direct] → ${first.method} ${actionDef.url_template} (request_spec ${encoding}) origin=${origin} params: ${summarizeParams(params, files)}${Object.keys(files).length ? ` files: ${summarizeFiles(files)}` : ''}`);
 
     const rfcOpts = deps.rfc822Options || {};
     const ctx = { params, prefetch, files, rfc822: (fields) => buildRfc822(fields, rfcOpts) };
@@ -1863,6 +1826,11 @@ async function invokeRequestSpec({ orgId, connId, actionDef, params, catalog, an
       const value = spec.body === undefined ? undefined : evalNode(spec.body);
       encoded = ENCODERS[encoding].encode({ value });
     }
+    if (signMultipart) {
+      return await sendSignedMultipart({
+        orgId, connId, actionDef, params, catalog, hostCtx, getCred, encoded, base, fetchReq, refresh,
+      }, deps);
+    }
     return await sendBuilt(() => {
       const r = base(actionDef, params);
       setContentType(r.headers, encoded.contentType);
@@ -1871,6 +1839,46 @@ async function invokeRequestSpec({ orgId, connId, actionDef, params, catalog, an
   } finally {
     cleanup();
   }
+}
+
+/**
+ * multipart_form request_spec on a connection that requires signing. The body
+ * is assembled ONCE by the caller (`encoded`: bytes + Content-Type with the
+ * fixed boundary); this only (re)signs and sends it:
+ *   1. URL / headers assembled WITHOUT auth, Content-Type = encoded.contentType;
+ *   2. /sign gets the final URL and that Content-Type with NO body (the
+ *      provider's algorithm excludes a multipart body from the signature, and
+ *      the server skips its body-size cap for multipart/form-data);
+ *   3. the URL the server returns is sent with the assembled bytes
+ *      (signAndSend: origin check, header merge, auth, no redirects).
+ * A provider 401 re-acquires once and re-signs — with the SAME bytes, never
+ * reassembled. Should the refreshed credential no longer require signing, the
+ * retry is the ordinary unsigned send of the same bytes.
+ */
+async function sendSignedMultipart({ orgId, connId, actionDef, params, catalog, hostCtx, getCred, encoded, base, fetchReq, refresh }, deps) {
+  const { fetchImpl, audit, log, signRequest, now } = deps;
+  const sendOnce = async () => {
+    const c = getCred();
+    const signing = requestSigningOf(c);
+    if (!signing) {
+      const r = base(actionDef, params);
+      setContentType(r.headers, encoded.contentType);
+      return normalizeResponse(await fetchReq({ method: r.method, url: r.url, headers: r.headers, body: encoded.body }));
+    }
+    refuseQueryAuthWithSigning(c, connId);
+    const assembled = base(actionDef, params, { noAuth: true });
+    setContentType(assembled.headers, encoded.contentType);
+    return signAndSend({
+      c, signing, assembled, body: encoded.body, signedBody: undefined, contentType: encoded.contentType,
+      actionDef, catalog, slug: hostCtx(c).slug, orgId, connId,
+    }, { signRequest, fetchImpl, now, audit });
+  };
+  let result = await sendOnce();
+  if (result.status_code === 401 && await refresh()) {
+    log(`[conn.direct] provider 401 conn=${connId}; reactive refresh + re-sign once`);
+    result = await sendOnce();
+  }
+  return result;
 }
 
 async function sendBatch({ spec, params, catalog, actionDef, origin, base, assembleNoAuth, sendBuilt, boundary }) {
@@ -1931,10 +1939,101 @@ function refuseExchangeMarker(def, where) {
 }
 
 /**
- * Request signing is only wired into the plain invokeDirect path in this
- * phase: `_download` and request_spec actions of a connection that requires
- * signing fail closed (422) before anything is sent, instead of going out
- * unsigned.
+ * Sign one assembled request through cws-core /sign and send it. Shared by
+ * the plain path (sendSigned) and multipart_form request_spec actions.
+ *
+ *   - `assembled` = { method, url, headers } built WITHOUT auth;
+ *   - `body`       = the exact bytes sent to the provider (never rebuilt here,
+ *                    so a re-sign reuses them as-is);
+ *   - `signedBody` = the bytes handed to /sign — the same bytes on the plain
+ *                    path; undefined (no `body` field) for multipart_form,
+ *                    whose body is not part of the provider signature;
+ *   - `contentType` = sent as content_type (for multipart it carries the
+ *                    already-fixed boundary).
+ *
+ * Steps: sign (one retry on a transient failure; any failure → error, never
+ * an unsigned request); re-sign once if the signature already expired; the
+ * returned URL passes the same final-origin check as an assembled one
+ * (checkRequestOrigin); the server's headers are merged, then the connection
+ * auth is applied (header placement; not part of the signature); sent once,
+ * redirects NOT followed (a 3xx is an error).
+ */
+async function signAndSend(
+  { c, signing, assembled, body, signedBody, contentType, actionDef, catalog, slug, orgId, connId },
+  { signRequest, fetchImpl, now = Date.now, audit },
+) {
+  const signReq = {
+    action: `${actionDef.toolkit}/${actionDef.action}`,
+    method: assembled.method,
+    url: assembled.url,
+    ...(signedBody ? { body: signedBody.toString('base64') } : {}),
+    ...(contentType ? { content_type: contentType } : {}),
+  };
+  if (typeof signRequest !== 'function') {
+    throw Object.assign(new Error('internal: this connection requires request signing but no signing client is configured; nothing was sent'),
+      { status: 500, code: 'request_signing_unavailable', sent: false });
+  }
+  const signedLen = signedBody ? signedBody.length : 0;
+  const signOnce = () => signWithRetry((r) => signRequest(orgId, connId, r), signReq, { maxBodyBytes: signing.maxBodyBytes, bodyBytes: signedLen });
+  let signed = await signOnce();
+  if (signed.expiresAtMs !== null && signed.expiresAtMs <= now()) {
+    signed = await signOnce();
+    if (signed.expiresAtMs !== null && signed.expiresAtMs <= now()) {
+      throw Object.assign(new Error('request signing failed: the server returned an already-expired signature twice (check this host\'s clock); nothing was sent to the provider'),
+        { status: 502, code: 'request_signing_expired', sent: false });
+    }
+  }
+  checkRequestOrigin(signed.url, { actionDef, catalog, urlPlaceholders: (c && c.url_placeholders) || {}, slug });
+  const target = new URL(signed.url);
+  audit(`[conn.direct] signed (${signing.scheme}) → ${assembled.method} ${target.origin}${target.pathname}`);
+  const headers = { ...assembled.headers };
+  for (const [hk, hv] of Object.entries(signed.headers)) {
+    for (const k of Object.keys(headers)) if (k.toLowerCase() === hk.toLowerCase()) delete headers[k];
+    headers[hk] = hv;
+  }
+  const url = applyAuthToRequest(signed.url, headers, c && c.access_token, c && c.token_type, c && c.auth_injection);
+  const res = await fetchImpl(url, { method: assembled.method, headers, body, redirect: 'manual' });
+  audit(`[conn.direct] signed (${signing.scheme}) ← ${res.status} ${assembled.method} ${target.origin}${target.pathname}`);
+  if (REDIRECT_STATUSES.has(res.status)) {
+    await discardBody(res);
+    throw Object.assign(
+      new Error(`provider answered HTTP ${res.status} (redirect) to a signed request of ${target.origin}${target.pathname}; redirects are not followed for connections that require request signing`),
+      { status: 502, code: 'signed_request_redirected', provider_status: res.status },
+    );
+  }
+  return normalizeResponse(res);
+}
+
+/** A query-placed token would change the signed URL after signing (422). */
+function refuseQueryAuthWithSigning(c, connId) {
+  const authInjection = c && c.auth_injection;
+  if (authInjection && typeof authInjection === 'object' && authInjection.location === 'query') {
+    throw Object.assign(
+      new Error(`connection ${connId} requires request signing but places its credential in the URL query; that combination is not supported (nothing was sent)`),
+      { status: 422, code: 'request_signing_unsupported_auth', sent: false },
+    );
+  }
+}
+
+/**
+ * Whether a request_spec can be signed: only a single multipart_form send
+ * (no prefetch — its GETs would go out unsigned —, no resumable upload, no
+ * batch). Takes the raw catalog value or a parsed spec; anything unparsable
+ * is not signable (the spec validation reports it on non-signing
+ * connections).
+ */
+function isSignableSpec(rawSpec) {
+  let spec;
+  try { spec = parseRequestSpec(rawSpec); } catch { return false; }
+  return !!spec && spec.encoding === 'multipart_form'
+    && spec.prefetch === undefined && spec.upload === undefined && spec.batch === undefined;
+}
+
+/**
+ * Request signing covers the plain invokeDirect path and multipart_form
+ * request_spec actions (isSignableSpec). `_download` and every other
+ * request_spec shape of a connection that requires signing fail closed (422)
+ * before anything is sent, instead of going out unsigned.
  */
 function refuseSigning(cred, where) {
   if (!requestSigningOf(cred)) return;
