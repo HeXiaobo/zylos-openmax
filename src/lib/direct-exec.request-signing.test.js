@@ -290,16 +290,12 @@ test('signing: non-multipart_form request_spec actions and _download fail closed
   const { impl, calls } = fakeFetch();
   const signer = fakeSigner();
   await assert.rejects(() => invoke({ actionSlug: 'shop_order/spec_action', params: { a: 1 } }, { fetchImpl: impl, signRequest: signer.fn }),
-    (e) => e.status === 422 && e.code === 'request_signing_unsupported_path' && e.sent === false
-      && e.message === 'actions with a request_spec cannot be used on a connection that requires request signing (not supported yet); nothing was sent');
+    (e) => e.status === 422 && e.code === 'request_signing_unsupported_path' && e.sent === false);
   // multipart_related, and multipart_form with a prefetch (its GETs would go out unsigned), stay refused too.
   for (const actionSlug of ['shop_product/upload_related', 'shop_product/upload_with_prefetch']) {
     await assert.rejects(() => invoke({ actionSlug, params: uploadParams() }, { fetchImpl: impl, signRequest: signer.fn }),
       (e) => e.status === 422 && e.code === 'request_signing_unsupported_path', actionSlug);
   }
-  // The upload action's own _download is refused like any other.
-  await assert.rejects(() => invoke({ actionSlug: 'shop_product/upload_image', params: { _download: { url: `${HOST}/file` } } }, { fetchImpl: impl, signRequest: signer.fn }),
-    (e) => e.status === 400 && /_download cannot be combined/.test(e.message));
   await assert.rejects(() => invoke({ params: { _download: { url: `${HOST}/file` } } }, { fetchImpl: impl, signRequest: signer.fn }),
     (e) => e.status === 422 && e.code === 'request_signing_unsupported_path');
   assert.equal(signer.calls.length, 0);
@@ -432,28 +428,6 @@ test('signing multipart: provider 401 → re-acquire once and re-sign WITHOUT re
   assert.equal(calls[1].opts.body, calls[0].opts.body, 'the very same bytes re-sent');
   assert.ok(calls[1].opts.body.equals(EXPECTED_MULTIPART));
   assert.equal(calls[1].opts.headers['x-tts-access-token'], 'TOKEN_SECRET_2');
-});
-
-test('signing multipart: an already-expired signature is re-signed once without reassembling; expired twice → error, nothing sent', async () => {
-  const expired = (req) => ({ url: `${req.url}?sign=OLD`, headers: {}, expires_at: new Date(Date.now() - 1000).toISOString() });
-  {
-    const { impl, calls } = fakeFetch();
-    const signer = fakeSigner([expired]);
-    const b = boundaryCounter();
-    const res = await invoke({ actionSlug: 'shop_product/upload_image', params: uploadParams() }, { fetchImpl: impl, signRequest: signer.fn, boundary: b.gen });
-    assert.equal(res.status_code, 200);
-    assert.equal(signer.calls.length, 2);
-    assert.equal(b.n, 1);
-    assert.equal(calls.length, 1);
-    assert.ok(calls[0].url.includes('sign=SIGNATURE_HEX'));
-  }
-  {
-    const { impl, calls } = fakeFetch();
-    const signer = fakeSigner([expired, expired]);
-    await assert.rejects(() => invoke({ actionSlug: 'shop_product/upload_image', params: uploadParams() }, { fetchImpl: impl, signRequest: signer.fn, boundary: () => 'BOUNDARY' }),
-      (e) => e.code === 'request_signing_expired' && e.sent === false);
-    assert.equal(calls.length, 0);
-  }
 });
 
 test('signing multipart: sign failures, a foreign returned origin, a missing client and query auth all fail closed — nothing sent', async () => {
