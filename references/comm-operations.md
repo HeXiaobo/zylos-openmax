@@ -504,7 +504,11 @@ checks none of them.
 ```
 
 - One sentence with the conclusion first, then the table, with a blank line
-  before and after it.
+  before and after it. A line written directly under the table, without the
+  blank line, becomes one more table row — and can push the table over its
+  row limit.
+- Every row has as many cells as the header, and the `---` row under the
+  header has one entry per column.
 - Up to 8 columns and 20 data rows plus 1 total row per table; at most 2
   tables per card. More data → split it across cards, or put it in a document
   and send the link.
