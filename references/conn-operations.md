@@ -1277,6 +1277,14 @@ with `confirmation`. Rules:
   action classified as a `read` (e.g. a `GET` that triggers something) is
   gated too. The catalog's own word wins over the method-based guess, and a
   false positive only costs one card.
+- Batches count by their items. A batch action (`request_spec.batch`, e.g.
+  `calendar/events-batch`, whose allowed items include `events-delete`) is
+  gated as a whole when ANY item in this call's `params.<items_param>` names a
+  catalog action marked `[IRREVERSIBLE]` (resolved from the same catalog, by
+  exact `toolkit/action`, as the batch sender does). One card covers the whole
+  batch: the digest binds every item. An item that does not resolve is not
+  counted, because the batch sender refuses the whole batch (400) before
+  anything is sent, so it cannot run unconfirmed either way.
 - Only the catalog decides. The marker is read from the catalog entry
   `conn.invoke` resolves for a direct connection; the catalog has no
   structured `irreversible` field, so the description marker is the signal.
@@ -1468,7 +1476,7 @@ in plain words; never show codes.
 
 | code / reason | Meaning → what to do |
 |---|---|
-| `confirmation_required` | in scope, write/outbound, no `confirmation` → run the flow above |
+| `confirmation_required` | in scope, write/outbound, no `confirmation` — or an `[IRREVERSIBLE]` action (or a batch with one among its items), switch or not, with `irreversible: true` → run the flow above |
 | `confirmation_invalid` / `confirmation_malformed` | `confirmation` is not a string id, `{cardMessageId}` or `{external:true,…}` |
 | `… / external_malformed` | external confirmation lacks `id`, `by`, `at` or `text` → prepare with `external` and pass its `id` |
 | `… / external_not_found` | no prepared external record with this `id` (never prepared, cleared, or pushed out) → prepare again and ask again |
@@ -1492,7 +1500,8 @@ in plain words; never show codes.
 ### Connector operation receipt
 
 Write it only when a `conn.invoke` result in this task carried `confirmation`
-(switch on and connector in scope, reads included). It is ordinary text at the
+(switch on and connector in scope, reads included; or an `[IRREVERSIBLE]`
+action, with the switch on or off). It is ordinary text at the
 end of the task:
 
 ```
@@ -1557,7 +1566,8 @@ kept. Params and their values are never logged. Fields: `ts`, `event`
 (`invoke` | `confirm_config`), `org_id`, `agent_member_id`, `connection_id`,
 `app`, `application_id`, `mode`, `action`, `effect`, `basis` (e.g.
 `rest:POST`, `graphql:mutation`, `composio_name:read_verb`, `fallback_write`),
-`verb`, `confirm_enabled`, `in_scope`, `gate` (`off`, `out_of_scope`, `read`,
+`verb`, `confirm_enabled`, `in_scope`, `irreversible` (`true` when the action,
+or a batch item, is marked `[IRREVERSIBLE]`; absent otherwise), `gate` (`off`, `out_of_scope`, `read`,
 `confirmed`, `external_confirmed`, `rejected:<code>[:<reason>]`, `not_reached`),
 `card_message_id`, `action_index`, `confirmer`, `requester_member_id`,
 `external_by`, `external_at`, `external_agent_at`, `external_evidence`, `policy_warning`, `result` (`ok`,

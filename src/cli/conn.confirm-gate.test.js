@@ -645,6 +645,48 @@ for (const [label, confirm] of [
   });
 }
 
+// A batch action whose items include an [IRREVERSIBLE] sub-action: the whole batch is gated.
+const TT_BATCH_CATALOG = [
+  ...TT_CATALOG,
+  { toolkit: 'tiktok_shop_return', action: 'batch', method: 'POST', url_template: 'https://{shop_host}/batch',
+    description: '[WRITE] Run several order actions in one request.',
+    request_spec: { version: 1, requires: ['batch'], encoding: 'batch_mixed',
+      batch: { items_param: 'requests', max_items: 10, allowed_actions: ['tiktok_shop_return/cancel_order', 'tiktok_shop_product/update_price'], part_format: 'application_http' } } },
+];
+const ttBatchRoutes = { ...ttRoutes, '/connect/applications/app-tt/actions': TT_BATCH_CATALOG };
+const batchCall = (requests) => ({ connectionId: 'c-tt', action: 'tiktok_shop_return/batch', params: { requests } });
+
+test('batch with an [IRREVERSIBLE] sub-action, switch off → the whole batch needs confirmation', async () => {
+  const home = setupHome();
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.invoke', batchCall([
+      { action: 'tiktok_shop_product/update_price', params: { product_id: '9' } },
+      { action: 'tiktok_shop_return/cancel_order', params: { order_id: '577' } },
+    ]), url);
+    const err = lastJsonLine(r.stderr);
+    assert.equal(err.code, 'confirmation_required');
+    assert.equal(err.irreversible, true);
+    assert.equal(providerCalls(seen).length, 0);
+    const p = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions: [{ ...batchCall([{ action: 'tiktok_shop_return/cancel_order', params: { order_id: '577' } }]), summary: '批量：取消订单 577' }] }, url);
+    assert.equal(p.code, 0, p.stderr);
+    const out = JSON.parse(p.stdout);
+    assert.equal(out.actions[0].irreversible, true);
+    assert.equal(out.actions[0].needs_confirmation, true);
+  }, { routes: ttBatchRoutes });
+  assert.equal(effectLog(home)[0].irreversible, true);
+});
+
+test('batch with only ordinary sub-actions, switch off → not gated (unchanged)', async () => {
+  const home = setupHome();
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.invoke', batchCall([{ action: 'tiktok_shop_product/update_price', params: { product_id: '9' } }]), url);
+    assert.notEqual(lastJsonLine(r.stderr).code, 'confirmation_required');
+  }, { routes: ttBatchRoutes });
+  const [line] = effectLog(home);
+  assert.equal(line.gate, 'off');
+  assert.equal(line.irreversible, undefined);
+});
+
 test('switch off: an ordinary [WRITE] action on the same connector is not gated (unchanged)', async () => {
   const home = setupHome();
   await withServer(async (url) => {

@@ -45,7 +45,9 @@
  * conn.confirm_config) and whatever its effect classification (a mislabelled
  * method must not let it through). Only the catalog can say so: the marker
  * is read from the direct catalog entry conn.invoke resolves; proxy actions
- * carry no catalog description and keep the switch / scope rule.
+ * carry no catalog description and keep the switch / scope rule. A batch
+ * action (request_spec.batch) counts as irreversible when any of the
+ * sub-actions in this call's items is (irreversibleCall).
  *
  * The answer the gate trusts is the one the bridge wrote from the system-sent
  * interaction receipt (`outcome.source === "receipt"`), never anything the
@@ -56,7 +58,8 @@ import {
   CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_EXTERNAL_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS, PENDING_QUESTIONS_PATH,
   PENDING_QUESTIONS_MAX, askedOfList, mutatePendingQuestions, trimPendingQuestions,
 } from './pending-question.js';
-import { DIGEST_RE } from './conn-effect.js';
+import { DIGEST_RE, parseSpec } from './conn-effect.js';
+import { resolveActionDef } from './direct-exec.js';
 import crypto from 'node:crypto';
 
 export { CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_EXTERNAL_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS };
@@ -213,6 +216,29 @@ export const IRREVERSIBLE_MARKER = '[IRREVERSIBLE]';
 export function isIrreversibleAction(actionDef) {
   return isObj(actionDef) && typeof actionDef.description === 'string'
     && actionDef.description.toUpperCase().includes(IRREVERSIBLE_MARKER);
+}
+
+/**
+ * Whether THIS call of a direct action is irreversible: the action itself is
+ * marked, or it is a batch (`request_spec.batch`) and any item in
+ * `params[batch.items_param]` names a catalog action that is marked — then
+ * the whole batch needs the confirmation. Items are resolved exactly as
+ * direct-exec's sendBatch does (resolveActionDef on the same catalog, exact
+ * "toolkit/action"). An item that does not resolve (malformed, not in the
+ * catalog, short name) is not counted here: sendBatch refuses the WHOLE batch
+ * with a 400 before anything is sent, so it can never run unconfirmed.
+ */
+export function irreversibleCall({ actionDef, params, catalog } = {}) {
+  if (isIrreversibleAction(actionDef)) return true;
+  const batch = isObj(actionDef) ? parseSpec(actionDef.request_spec)?.batch : null;
+  if (!isObj(batch) || typeof batch.items_param !== 'string') return false;
+  const items = isObj(params) ? params[batch.items_param] : undefined;
+  if (!Array.isArray(items)) return false;
+  return items.some((it) => {
+    if (!isObj(it) || typeof it.action !== 'string') return false;
+    const def = resolveActionDef(catalog, it.action);
+    return !!def && `${def.toolkit}/${def.action}` === it.action && isIrreversibleAction(def);
+  });
 }
 
 /**

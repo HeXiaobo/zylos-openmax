@@ -339,7 +339,7 @@ export function classifyGraphqlDocument(doc) {
   return { effect: 'write', kind: operations.find((o) => o !== 'query' && o !== 'shorthand') };
 }
 
-function parseSpec(raw) {
+export function parseSpec(raw) {
   if (raw === undefined || raw === null || raw === '') return null;
   if (typeof raw === 'object') return raw;
   if (typeof raw === 'string') {

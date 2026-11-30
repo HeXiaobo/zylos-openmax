@@ -33,7 +33,7 @@ import {
 } from '../lib/conn-effect.js';
 import {
   CONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmPolicyLoosening, createExternalConfirmRecord,
-  describeConfirmPolicy, gateDecision, inScope, isIrreversibleAction, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
+  describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { findPendingQuestion } from '../lib/pending-question.js';
@@ -1693,7 +1693,7 @@ export const externalC4Reader = {
   },
 };
 
-async function applyConnectorGate(trace, { actionDef }) {
+async function applyConnectorGate(trace, { actionDef, catalog = null }) {
   const entry = trace.entry || {};
   const callParams = params.params || {};
   const cls = classifyEffect({ mode: trace.mode, slug: entry.slug, action: params.action, actionDef, params: callParams });
@@ -1701,7 +1701,9 @@ async function applyConnectorGate(trace, { actionDef }) {
   const policy = orgConfirmPolicy(trace.orgId);
   trace.policy = policy;
   warnPolicy(policy);
-  const irreversible = isIrreversibleAction(actionDef);
+  // The action itself, or (batch) any of this call's sub-actions, is marked
+  // [IRREVERSIBLE] in the catalog: the whole call needs a confirmation.
+  const irreversible = irreversibleCall({ actionDef, params: callParams, catalog });
   if (irreversible) trace.irreversible = true;
   const call = {
     app: trace.app, slug: entry.slug, applicationId: entry.applicationId, connectionId: entry.id,
@@ -1884,9 +1886,11 @@ async function runConfirmPrepare() {
       entry = readIndex(idxPath).connections[entry.id] || entry;
     }
     let actionDef = null;
+    let catalog = null;
     if (entry.credentialMode === 'direct' && entry.applicationId) {
       // A catalog fetch failure throws here (no card, fail closed).
       const cat = await getCatalog(orgId, entry.applicationId, {});
+      catalog = cat.actions;
       actionDef = resolveActionDef(cat.actions, a.action);
       if (!actionDef && catalogUsable(cat)) {
         // Not in the catalog: conn.invoke would fail with this 404, so no
@@ -1897,7 +1901,7 @@ async function runConfirmPrepare() {
     }
     const p = a.params || {};
     const cls = classifyEffect({ mode: entry.credentialMode, slug: entry.slug, action: a.action, actionDef, params: p });
-    const irreversible = isIrreversibleAction(actionDef);
+    const irreversible = irreversibleCall({ actionDef, params: p, catalog });
     const decision = gateDecision(policy, cls.effect, { slug: entry.slug, applicationId: entry.applicationId, connectionId: entry.id }, { irreversible });
     out.push({
       app: entry.slug || String(app || entry.applicationId || ''),
@@ -2315,7 +2319,7 @@ async function runInvoke(trace) {
         if (!actionDef && catalogUsable(catalogRec)) throw unknownActionError(params.action);
         // OPENM-1239: classify from the catalog entry (method / request_spec
         // / GraphQL document) + write-confirmation gate BEFORE the request.
-        await applyConnectorGate(trace, { actionDef });
+        await applyConnectorGate(trace, { actionDef, catalog: catalogRec.actions });
         return await invokeDirect(
           { orgId, connection: entry, actionSlug: params.action, params: params.params || {}, catalog: catalogRec.actions, credential },
           {

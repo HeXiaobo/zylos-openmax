@@ -9,7 +9,7 @@ import {
   checkConfirmation as rawCheckConfirmation, markConfirmStopped, recordConfirmReceipt, scanExpiredConfirmCards, expiredCardNotice,
   CONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS, DIGEST_MISMATCH_USER_TEXT,
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
-  EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, gateError,
+  EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
 } from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
@@ -122,6 +122,29 @@ test('isIrreversibleAction: the [IRREVERSIBLE] description marker, anywhere, any
   assert.equal(isIrreversibleAction({ description: '[WRITE] Update the price.' }), false);
   assert.equal(isIrreversibleAction({ description: 'IRREVERSIBLE without brackets' }), false);
   for (const v of [null, undefined, 'x', [], {}, { description: 42 }]) assert.equal(isIrreversibleAction(v), false);
+});
+
+test('irreversibleCall: a batch is irreversible when any of THIS call\'s items resolves to a marked action', () => {
+  const batchDef = { toolkit: 'calendar', action: 'events-batch', method: 'POST', description: '[WRITE] Batch calendar changes.',
+    request_spec: { version: 1, requires: ['batch'], encoding: 'batch_mixed',
+      batch: { items_param: 'requests', max_items: 50, allowed_actions: ['calendar/events-insert', 'calendar/events-delete'] } } };
+  const catalog = [
+    batchDef,
+    { toolkit: 'calendar', action: 'events-insert', method: 'POST', description: '[WRITE] Create an event.' },
+    { toolkit: 'calendar', action: 'events-delete', method: 'DELETE', description: '[WRITE] [IRREVERSIBLE] Delete an event.' },
+  ];
+  const run = (requests, def = batchDef) => irreversibleCall({ actionDef: def, params: { requests }, catalog });
+  assert.equal(run([{ action: 'calendar/events-insert', params: {} }]), false);
+  assert.equal(run([{ action: 'calendar/events-insert' }, { action: 'calendar/events-delete', params: { eventId: 'e' } }]), true);
+  // request_spec stored as a JSON string is read the same way.
+  assert.equal(run([{ action: 'calendar/events-delete' }], { ...batchDef, request_spec: JSON.stringify(batchDef.request_spec) }), true);
+  // Unresolvable items are not counted: sendBatch refuses the whole batch (400) before sending.
+  assert.equal(run([{ action: 'events-delete' }, { action: 'calendar/nope' }, null, { action: 7 }]), false);
+  assert.equal(run('not-an-array'), false);
+  // The outer marker alone still counts; a non-batch action ignores items.
+  assert.equal(irreversibleCall({ actionDef: catalog[2], params: {}, catalog }), true);
+  assert.equal(irreversibleCall({ actionDef: catalog[1], params: { requests: [{ action: 'calendar/events-delete' }] }, catalog }), false);
+  assert.equal(irreversibleCall({ actionDef: null, params: {}, catalog: null }), false);
 });
 
 test('gateDecision: irreversible always confirms — switch off, out of scope, malformed or read alike', () => {
