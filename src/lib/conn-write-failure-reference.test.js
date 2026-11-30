@@ -32,7 +32,7 @@ test('conn-operations.md: a failed write is reported as-is, never retried with c
     /After a timeout, a 5xx or no response, the write may already have taken effect: check its result first \(read it back\) or ask the user, and retry only once you know it did not run/,
     /`confirmation_required` is not a failure to retry: run the write confirmation flow/,
     /a confirmed write that then fails stops its card \(`card_stopped`\), so anything further needs a new card/,
-    /A failure that names a parameter or business rule is never a reason to retry/,
+    /A failure that names a parameter or business rule is never a reason to retry the same call unchanged\./,
   ]) {
     assert.match(p, pattern);
   }
