@@ -3,7 +3,9 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createActivity, resolveActivityEnabled, shouldRegisterRun, replyConversationOf, ACTIVITY_TASKS } from './index.js';
+import {
+  createActivity, resolveActivityEnabled, resolveContinuationHoldMs, shouldRegisterRun, replyConversationOf, ACTIVITY_TASKS,
+} from './index.js';
 import TaskRegistry from '../task-registry.js';
 
 test('feature flag: off by default; env wins over config', () => {
@@ -18,6 +20,21 @@ test('feature flag: off by default; env wins over config', () => {
     assert.equal(resolveActivityEnabled({ env: { OPENMAX_ACTIVITY: v }, config: {} }), true, v);
   }
   assert.equal(resolveActivityEnabled({ env: { OPENMAX_ACTIVITY: 'maybe' }, config: {} }), false);
+});
+
+test('OPENM-1545: continuation hold — 60 s by default; activity.continuation_hold_seconds overrides it, clamped to 0 … 600 s', () => {
+  const hold = (activity) => resolveContinuationHoldMs({ config: activity === undefined ? {} : { activity } });
+  assert.equal(resolveContinuationHoldMs(), 60_000);
+  assert.equal(hold(undefined), 60_000);
+  assert.equal(hold({}), 60_000);
+  assert.equal(hold({ continuation_hold_seconds: 30 }), 30_000);
+  assert.equal(hold({ continuation_hold_seconds: '90' }), 90_000);
+  assert.equal(hold({ continuation_hold_seconds: 2.5 }), 2_500);
+  assert.equal(hold({ continuation_hold_seconds: 0 }), 0, '0 turns the hold off');
+  assert.equal(hold({ continuation_hold_seconds: 3600 }), 600_000, 'clamped to 10 minutes');
+  for (const bad of [-1, 'soon', '', null, NaN, Infinity, true, {}]) {
+    assert.equal(hold({ continuation_hold_seconds: bad }), 60_000, String(bad));
+  }
 });
 
 test('disabled: an inert stub — no run, no marker, no files, no stats line', () => {

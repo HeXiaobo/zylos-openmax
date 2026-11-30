@@ -76,7 +76,8 @@
  * carries the reference, as before). At most MAX_CONTINUATIONS_PER_TURN per
  * turn; none while blocked (③) or degraded. A continuation still unanswered
  * at turn end closes done without no_reply: its parent was answered.
- * Its live frames are held for CONTINUATION_HOLD_MS after it opens; one that
+ * Its live frames are held for CONTINUATION_HOLD_MS (60 s; config
+ * `activity.continuation_hold_seconds`) after it opens; one that
  * ends the turn unanswered while still held (typically post-reply
  * bookkeeping) is dropped with no frame at all (`discarded`), so the client
  * never shows an orphan done card above the reply.
@@ -150,6 +151,9 @@ export function createAttribution({
   replySkipped = () => false,
   // OPENM-1089 ②: a guard-skipped reply was settled — clear the conversation's guard.
   onAmbiguousReply = () => {},
+  // How long a continuation's live card is held (index.js resolves it from
+  // config: resolveContinuationHoldMs). 0 = shown live at once.
+  continuationHoldMs = CONTINUATION_HOLD_MS,
 } = {}) {
   const runs = new Map();
   /**
@@ -456,7 +460,8 @@ export function createAttribution({
     setFocusFlags(run);
     // Held, not sent: short post-reply work that ends the turn unanswered is
     // dropped at turn end without ever reaching the client (endTurn).
-    emitter.hold(run, now() + CONTINUATION_HOLD_MS);
+    if (continuationHoldMs > 0) emitter.hold(run, now() + continuationHoldMs);
+    else emitter.emitNow(run);
     stats.continuations = (stats.continuations || 0) + 1;
     return run;
   }

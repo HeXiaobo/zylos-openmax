@@ -12,6 +12,8 @@ A **Connection** is a third-party app or account — mail, chat, calendar, docs,
 2. **`conn.catalog {app}`** (or `conn.app_actions {applicationId}`) — the app's **action catalog**: every action it exposes, each carrying an `input_schema` (JSON Schema) that describes that action's parameters.
 3. **`conn.invoke {app, action, params}`** — run the chosen action with `params` shaped by its `input_schema`. The credential is handled for you; `conn.invoke` auto-routes by the connection's `credential_mode` (**`direct`** = local token + your own egress, **`proxy`**/Composio = server-side execute) — see "Two execution models" above.
 
+**A failed write: report it as-is, never retry with changed inputs.** When a `conn.invoke` that writes or sends (create, update, cancel, refund, ship, delete, send a message…) fails — an error, a non-2xx `status_code`, or a body that says the operation was refused — tell the user what the provider said, in plain words without changing its meaning, and ask how to proceed (a gate refusal follows "Gate errors" below: plain words, no codes). Do **not** retry it on your own with a different business choice the user did not make: no other reason code, amount, recipient, target record, option or action. A changed retry is a new operation the user never asked for. The specific fixes this file already prescribes for a named error still apply (e.g. `CONNECT_SHOP_NOT_AUTHORIZED` → a `cipher` from `get_authorized_shops`, passing only declared params, copying a file into the allowed directory, picking a `connectionId` after `needs_selection`): they correct how the request is addressed, not what it does. Retry the **identical** call only when the write certainly did not run: `sent: false`, a 429, or an error whose row in this file says to retry (e.g. `conn.clear_cache` and retry once). After a timeout, a 5xx or no response, the write may already have taken effect: check its result first (read it back) or ask the user, and retry only once you know it did not run. `confirmation_required` is not a failure to retry: run the write confirmation flow (SKILL.md → "Write confirmation"); a confirmed write that then fails stops its card (`card_stopped`), so anything further needs a new card. A failure that names a parameter or business rule is never a reason to retry the same call unchanged.
+
 **Large catalogs (Composio connectors with hundreds of actions):** one discovery call returns only the first page (about 50 actions), so the action you need may simply not be in it. For such an app, **first search by keyword** with `conn.actions_search {applicationId, query}` (e.g. `"report"`, `"search"`, `"list"`, `"send"`), pick the action from the matches, then **`conn.action_describe {applicationId, action}`** for that one action to get its full `input_schema` (search/list entries are lightweight and their `input_schema` may be empty), then `conn.invoke` it with params shaped by that schema. Describe only the action you chose, not every match. When `conn.actions` / `conn.app_actions` / `conn.actions_search` return a `next_cursor`, more pages exist: pass it back unchanged as `cursor` to fetch the next page. See "Paging and search" below.
 
 Because you read the catalog and its `input_schema` **at call time**, the same three verbs drive *any* connected app. What differs per app is only the action names and their `input_schema` — which you **discover, never hardcode** — so a newly-added provider needs zero changes here.
@@ -826,7 +828,7 @@ them except `signed_request_redirected` nothing was sent; the CLI error carries
 | `CONNECT_BODY_TOO_LARGE` | 400 | The body is over the signing limit; send less per call. |
 | `CONNECT_CLIENT_UPGRADE_REQUIRED` | 426 | The plugin is too old for this connection — the plugin must be upgraded. |
 | `CONNECT_SIGNING_NOT_ENABLED` | 422 | The local credential disagrees with the server: `conn.clear_cache` for that connection and retry once; report if it persists. |
-| `request_signing_unsupported_path` | 422 | `_download`, `request_spec` actions and the Meta page-token exchange are not supported on these connections yet. |
+| `request_signing_unsupported_path` | 422 | `_download`, `request_spec` actions other than a single `multipart_form` upload, and the Meta page-token exchange are not supported on these connections yet. |
 | `request_signing_unsupported_auth` | 422 | The connection places its credential in the URL query, which cannot be combined with signing. Report it; do not retry. |
 | `request_signing_unsupported` | 501 | The server does not support signing yet (usually the platform is not upgraded yet). Tell the user; do not retry. |
 | `request_signing_expired` | 502 | The server returned an already-expired signature twice. This host's clock may be wrong; report it. |
@@ -840,6 +842,19 @@ once — the invoke then fetches and caches a fresh credential. Do **not** use
 `conn.acquire` for this: it does not update the cache (the retry would reuse
 the old token) and it puts the token into your context. Report if it fails
 again.
+
+**File uploads (`multipart_form` `request_spec` actions, e.g. a product image
+upload)** work on these connections too: call them like any upload action (file
+param + text params). The plugin builds the multipart body once, has the URL
+and its `Content-Type` (with the boundary) signed — the body itself is not part
+of the signature, so the signing body limit does not apply; the file limits of
+the action do — and sends those same bytes. A retry after an expired signature
+or a provider 401 is signed again without rebuilding the body. Every other
+`request_spec` shape (JSON / form bodies, `multipart_related`, `media`,
+resumable uploads, batches, or a multipart action with a prefetch step) is
+still refused with `request_signing_unsupported_path`. Upload actions of a
+signing connector list `request_signing_multipart` in their
+`request_spec.requires`, so plugin builds without this support never see them.
 
 Signed URLs, signatures and request bodies never appear in the logs (only
 method, host, path and the provider's status code).
@@ -959,8 +974,11 @@ complement (e.g. a raw-MIME `…/messages-send`) keep working unchanged.
   `conn.app_actions`, `conn.actions_search`, `conn.action_describe`, and the
   catalog warm-up after authorize) sends `X-Connect-Client-Capabilities:
   request_spec.v1, body_template, prefetch, file_source, file_upload,
-  resumable_upload, batch`. The server hides actions whose `request_spec.requires`
-  this list does not cover. The local catalog cache records the value; after a
+  resumable_upload, batch, request_signing_multipart`. The server hides actions
+  whose `request_spec.requires` this list does not cover. `request_signing_multipart`
+  (this plugin signs `multipart_form` uploads of connections that require
+  request signing) is optional in `requires` and valid only on a single
+  `multipart_form` send. The local catalog cache records the value; after a
   plugin upgrade the cache is refetched at once instead of waiting for the 24h TTL.
 - Audit logs for these actions show only parameter names with type and size
   (`text:<string 1.2KB> attachments:<2 files 3.4MB>`), never values.
