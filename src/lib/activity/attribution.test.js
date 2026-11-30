@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAttribution } from './attribution.js';
 import { formatMarker, parseInputCtx, splitInputSegments } from './marker.js';
+import { CONTINUATION_HOLD_MS } from './constants.js';
 
 const CONV_A = '019f0000-aaaa-7bbb-8ccc-00000000000a';
 const CONV_B = '019f0000-aaaa-7bbb-8ccc-00000000000b';
@@ -1628,7 +1629,7 @@ test('1089-①: reply 1 closes r1 done; a visible tool after it opens continuati
   assert.equal(c.focus, true);
   assert.equal(h.attr.turn.focus, c);
   assert.equal(c._emitted, undefined, 'no frame right away: the live card is held');
-  assert.equal(c._holdUntil, h.clock.now() + 10_000, 'held for CONTINUATION_HOLD_MS');
+  assert.equal(c._holdUntil, h.clock.now() + 60_000, 'held for CONTINUATION_HOLD_MS (60 s)');
   assert.deepEqual(kinds(c), ['tool:read'], 'the step that opened it is its first step');
   assert.deepEqual(kinds(a), ['tool:search_files'], 'the parent is untouched');
   h.attr.handle(commentary('查到了，整理一下'));
@@ -1692,9 +1693,9 @@ test('1089-①: continuation unreplied at turn end while still held → dropped 
   answered(h);
   h.attr.handle(toolStart('m1', 'Bash', { command: 'node ~/zylos/.claude/skills/zylos-memory/scripts/memory-append.js session' }));
   const c = h.spawned[0];
-  h.clock.advance(6_000);
-  h.attr.handle(toolEnd('m1', 6));
-  h.attr.handle({ t: 'turn_end', at: 7 });
+  h.clock.advance(45_000);   // OPENM-1545: past the old 10 s hold, inside the 60 s one
+  h.attr.handle(toolEnd('m1', 45));
+  h.attr.handle({ t: 'turn_end', at: 46 });
   assert.equal(c.state, 'closed');
   assert.equal(c.discarded, true);
   assert.deepEqual(h.discards, [c.run_id]);
@@ -1707,6 +1708,24 @@ test('1089-①: continuation unreplied at turn end while still held → dropped 
   h2.attr.handle({ t: 'turn_end', at: 9, interrupted: true });
   assert.deepEqual(h2.finishes.at(-1), [h2.spawned[0].run_id, 'failed', 'interrupted']);
   assert.deepEqual(h2.discards, []);
+});
+
+test('OPENM-1545: continuationHoldMs overrides the hold; 0 shows the continuation live at once (pre-2.37 behaviour)', () => {
+  const h = harness({ spawn: true, continuationHoldMs: 5_000 });
+  answered(h);
+  h.attr.handle(toolStart('m1', 'Bash', { command: 'ls' }));
+  const c = h.spawned[0];
+  assert.equal(c._holdUntil, h.clock.now() + 5_000);
+  h.clock.advance(6_000);
+  h.attr.handle({ t: 'turn_end', at: 7 });
+  assert.deepEqual(h.discards, [], 'past the configured hold: not dropped');
+  assert.deepEqual(h.finishes.at(-1), [c.run_id, 'done', null]);
+  const h0 = harness({ spawn: true, continuationHoldMs: 0 });
+  answered(h0);
+  h0.attr.handle(toolStart('m1', 'Bash', { command: 'ls' }));
+  const c0 = h0.spawned[0];
+  assert.equal(c0._holdUntil, undefined, 'not held');
+  assert.equal(c0._emitted, 1, 'its first frame goes out right away');
 });
 
 test('1089-①: a held continuation answered by a reply closes done with its frame (the reply carries it)', () => {
@@ -1726,7 +1745,7 @@ test('1089-①: continuation unreplied at turn end after the hold (shown live) �
   answered(h);
   h.attr.handle(toolStart('m1', 'Edit', { file_path: '/m/state.md', old_string: 'a', new_string: 'b' }));
   const c = h.spawned[0];
-  h.clock.advance(10_000);
+  h.clock.advance(CONTINUATION_HOLD_MS);
   h.attr.handle({ t: 'turn_end', at: 9 });
   assert.deepEqual(h.discards, []);
   assert.equal(c.state, 'closed');

@@ -89,8 +89,12 @@ export const MAX_CONTINUATIONS_PER_TURN = 10;
 // A continuation's live card is held back this long after it opens: post-reply
 // bookkeeping (memory notes, session release) that ends the turn within it,
 // unanswered, is dropped without any frame — no orphan "done" card above the
-// reply. Longer work, or a reply, shows / carries it as before.
-export const CONTINUATION_HOLD_MS = 10_000;
+// reply. Longer work, or a reply, shows / carries it as before (OPENM-1545:
+// 60 s, was 10 s). `activity.continuation_hold_seconds` in config.json
+// overrides it (0 … 600 s, above → CONTINUATION_HOLD_MAX_MS, negative or not
+// a number → this default; 0 shows it live at once).
+export const CONTINUATION_HOLD_MS = 60_000;
+export const CONTINUATION_HOLD_MAX_MS = 10 * 60 * 1000;
 // A guard-skipped send (runs/<id>.skip, OPENM-1089 ②) explains a log reply
 // when send.js wrote the skip file between the send call's start and end as
 // the LOG RECORDS date them (not when the collector read them: a backlog may

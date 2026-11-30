@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createActivity } from './index.js';
+import { CONTINUATION_HOLD_MS } from './constants.js';
 import { encodeProjectDir } from './collector.js';
 import { createRunStore } from './run-store.js';
 import { planReplyMetadata, selectRun } from './reply.js';
@@ -19,7 +20,7 @@ import {
 const ORG = 'org-1';
 const CONV = '019f0000-aaaa-7bbb-8ccc-00000000000a';
 
-function setup() {
+function setup({ activityConfig = {} } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'om-act-int-'));
   const zylos = path.join(home, 'zylos');
   fs.mkdirSync(path.join(zylos, '.zylos'), { recursive: true });
@@ -41,7 +42,7 @@ function setup() {
   };
   const warns = [];
   const activity = createActivity({
-    config: { activity: { enabled: true } }, env: {}, now: clock.now, runsDir, homeDir: home, zylosDir: zylos,
+    config: { activity: { enabled: true, ...activityConfig } }, env: {}, now: clock.now, runsDir, homeDir: home, zylosDir: zylos,
     warn: (...a) => warns.push(a),
   });
   activity.bindOrgWs(ORG, ws);
@@ -540,7 +541,7 @@ test('1089-① shown live past the hold, then the turn ends unanswered → its l
   activity.pollNow();
   const contId = store.listRunIds().find((id) => id !== reg.runId);
   assert.ok(contId);
-  clock.advance(10_600);
+  clock.advance(CONTINUATION_HOLD_MS + 600);
   activity.emitter.tick();
   assert.ok(states(sent, contId).length >= 1, 'live after the hold');
   assert.ok(!states(sent, contId).includes('done'));
@@ -555,6 +556,33 @@ test('1089-① shown live past the hold, then the turn ends unanswered → its l
   assert.notEqual(store.readRun(contId).discarded, true);
   assert.match(activity.statsLine(), /runs_discarded=0/);
   assert.deepEqual(warns, []);
+  activity.stop();
+});
+
+test('OPENM-1545 config.json activity.continuation_hold_seconds reaches the hold: held until it expires, then shown live', async () => {
+  const { activity, clock, sent, append, runsDir } = setup({ activityConfig: { continuation_hold_seconds: 5 } });
+  const reg = activity.registerRun({ orgId: ORG, conversationId: CONV, contextConversationId: CONV, sourceMessageId: '7383920118271', endpoint: CONV });
+  activity.confirmRun(reg.runId, '{"ok":true,"id":42}\n');
+  await activity.collector.discover();
+  clock.advance(200);
+  append({ type: 'user', message: { role: 'user', content: omMsg(reg.marker) } });
+  activity.pollNow();
+  clock.advance(2100);
+  activity.emitter.tick();
+  const store = createRunStore({ dir: runsDir });
+  planReplyMetadata({ convId: CONV, kind: 'text', bodyHash: 'h1', newKey: () => 'c_1', now: clock.now(), store }).settle('ok');
+  clock.advance(700);
+  activity.pollNow();
+  append({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_9', name: 'Read', input: { file_path: '/data/big.csv' } }] } });
+  activity.pollNow();
+  const contId = store.listRunIds().find((id) => id !== reg.runId);
+  assert.ok(contId);
+  clock.advance(4_000);
+  activity.emitter.tick();
+  assert.equal(states(sent, contId).length, 0, 'held within the configured 5 s');
+  clock.advance(1_600);
+  activity.emitter.tick();
+  assert.ok(states(sent, contId).length >= 1, 'live once the configured hold expired');
   activity.stop();
 });
 
@@ -705,7 +733,7 @@ test('1089-① end to end: reply 1 delivered → later log steps open a continua
   clock.advance(600);
   activity.emitter.tick();
   assert.equal(sent.filter((f) => f.payload.run_id === contId).length, 0, 'held: no live frame yet');
-  clock.advance(10_000);   // CONTINUATION_HOLD_MS elapsed
+  clock.advance(CONTINUATION_HOLD_MS);   // hold elapsed
   activity.emitter.tick();
   const contFrames = sent.filter((f) => f.payload.run_id === contId);
   assert.ok(contFrames.length >= 1, 'live frames for the continuation');
@@ -743,7 +771,7 @@ test('1089-① plugin restart with an open continuation → done without an end 
   activity.pollNow();
   const contId = store.listRunIds().find((id) => id !== reg.runId);
   assert.ok(contId);
-  clock.advance(10_600);   // past CONTINUATION_HOLD_MS: shown live
+  clock.advance(CONTINUATION_HOLD_MS + 600);   // past the hold: shown live
   activity.emitter.tick();
   const contTools = store.readRun(contId).events.filter((e) => e.kind === 'tool');
   assert.ok(contTools.length >= 1 && contTools.some((e) => e.ended_at == null), 'the continuation run file holds a running tool step before the restart');
