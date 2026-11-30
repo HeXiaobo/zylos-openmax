@@ -28,7 +28,7 @@ import { newRunId, formatMarker } from './marker.js';
 import { isVisibleTool } from './present.js';
 import {
   EMIT_TICK_MS, POLL_INTERVAL_MS, DISCOVERY_INTERVAL_MS, RUN_FILE_RETENTION_MS, SPILL_READ_BYTES,
-  REPLY_REF_WINDOW_MS, REPLY_SKIP_SLACK_MS,
+  REPLY_REF_WINDOW_MS, REPLY_SKIP_SLACK_MS, CONTINUATION_HOLD_MS, CONTINUATION_HOLD_MAX_MS,
 } from './constants.js';
 
 const OFF_VALUES = new Set(['0', 'false', 'off', 'no']);
@@ -55,6 +55,19 @@ export function resolveActivityEnabled({ env = process.env, config } = {}) {
     if (ON_VALUES.has(v)) return true;
   }
   return config?.activity?.enabled === true;
+}
+
+/**
+ * How long a continuation run's live card is held (OPENM-1545):
+ * `activity.continuation_hold_seconds` in config.json, clamped to
+ * 0 … CONTINUATION_HOLD_MAX_MS; 0 shows it live at once. Missing or not a
+ * number → CONTINUATION_HOLD_MS (60 s).
+ */
+export function resolveContinuationHoldMs({ config } = {}) {
+  const raw = config?.activity?.continuation_hold_seconds;
+  const secs = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '') ? Number(raw) : NaN;
+  if (!Number.isFinite(secs) || secs < 0) return CONTINUATION_HOLD_MS;
+  return Math.min(Math.round(secs * 1000), CONTINUATION_HOLD_MAX_MS);
 }
 
 /**
@@ -322,6 +335,7 @@ export function createActivity({
     readSpillHead,
     spawnContinuation,
     replySkipped,
+    continuationHoldMs: resolveContinuationHoldMs({ config }),
     // Called only when the guard-skipped reply acknowledged ONE smart-mode
     // message seen in the runtime log, identified by its server message id:
     // only THAT arrival record goes (none without an id, or for an id never

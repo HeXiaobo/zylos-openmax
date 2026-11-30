@@ -174,6 +174,13 @@ export const DEFAULT_CONFIG = {
     enabled: false,
   },
 
+  // `activity` (agent execution-process visibility, src/lib/activity/) is NOT
+  // in DEFAULT_CONFIG: `activity.enabled` (default off; OPENMAX_ACTIVITY env
+  // wins) and `activity.continuation_hold_seconds` (default 60, 0 … 600; how
+  // long the live card of work after a reply is held back, so short
+  // post-reply work that ends unanswered never shows as a separate card;
+  // resolveContinuationHoldMs). Read once at start: a change needs a restart.
+  //
   // `message.context_messages` / `message.dedup_ttl` / `message.dedup_max_entries`
   // are NOT in DEFAULT_CONFIG. Defaults are hardcoded in src/comm-bridge.js
   // (DEFAULT_CONTEXT_MESSAGES, DEFAULT_DEDUP_TTL_MS, DEFAULT_DEDUP_MAX_ENTRIES) —
