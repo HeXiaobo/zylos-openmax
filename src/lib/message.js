@@ -486,10 +486,58 @@ export function parseMediaPrefix(message) {
   return { kind: m[1], localPath: m[2].trim(), caption: caption || undefined };
 }
 
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
+const TABLE_DELIMITER_RE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+/**
+ * Offsets of the newlines that sit inside a fenced block or between two rows
+ * of a GFM table. Each chunk is rendered as its own message, so a cut there
+ * leaves an unclosed fence, or table rows without their header that render
+ * as plain text.
+ */
+function blockInteriorNewlines(text) {
+  const inside = new Set();
+  const lines = text.split('\n');
+  let offset = 0;
+  let fence = null;
+  let inTable = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const end = offset + line.length; // index of this line's '\n'
+    const next = lines[i + 1];
+    if (fence) {
+      const close = FENCE_RE.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length && !line.slice(close[0].length).trim()) {
+        fence = null;
+      } else {
+        inside.add(end);
+      }
+    } else if (FENCE_RE.test(line)) {
+      fence = FENCE_RE.exec(line)[1];
+      inside.add(end);
+    } else {
+      if (!inTable && line.includes('|') && next !== undefined && TABLE_DELIMITER_RE.test(next)) inTable = true;
+      if (inTable && next !== undefined && next.trim() && !FENCE_RE.test(next)) inside.add(end);
+      else inTable = false;
+    }
+    offset = end + 1;
+  }
+  return inside;
+}
+
+/** Last occurrence of `sep` at or before `from` that is not inside a block. */
+function lastBreak(text, sep, from, inside) {
+  for (let cut = text.lastIndexOf(sep, from); cut > 0; cut = text.lastIndexOf(sep, cut - 1)) {
+    if (!inside.has(cut)) return cut;
+  }
+  return -1;
+}
+
 /**
  * Split a long message into chunks that fit within maxLen characters.
  * Tries to break at paragraph (double-newline) boundaries first, then
- * single-newline boundaries, then hard-cuts as a last resort.
+ * single-newline boundaries, never inside a fenced block or a table while
+ * another break fits; it hard-cuts only as a last resort.
  */
 export function splitMessage(text, maxLen = 3000) {
   if (!text || text.length <= maxLen) return [text];
@@ -499,12 +547,20 @@ export function splitMessage(text, maxLen = 3000) {
 
   while (remaining.length > maxLen) {
     let cut = -1;
+    const inside = blockInteriorNewlines(remaining);
 
     // prefer paragraph break
-    cut = remaining.lastIndexOf('\n\n', maxLen);
+    cut = lastBreak(remaining, '\n\n', maxLen, inside);
     if (cut > maxLen * 0.4) { chunks.push(remaining.slice(0, cut).trimEnd()); remaining = remaining.slice(cut).trimStart(); continue; }
 
     // fallback: single newline
+    cut = lastBreak(remaining, '\n', maxLen, inside);
+    if (cut > maxLen * 0.4) { chunks.push(remaining.slice(0, cut).trimEnd()); remaining = remaining.slice(cut + 1).trimStart(); continue; }
+
+    // a short chunk before a table or fence beats cutting through it
+    if (cut > 0 && inside.has(remaining.lastIndexOf('\n', maxLen))) { chunks.push(remaining.slice(0, cut).trimEnd()); remaining = remaining.slice(cut + 1).trimStart(); continue; }
+
+    // the block alone is longer than maxLen: cut it at a line break as before
     cut = remaining.lastIndexOf('\n', maxLen);
     if (cut > maxLen * 0.4) { chunks.push(remaining.slice(0, cut).trimEnd()); remaining = remaining.slice(cut + 1).trimStart(); continue; }
 

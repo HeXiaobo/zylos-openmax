@@ -21,8 +21,8 @@
  *
  * Not caught, on purpose: lists (a `text` block keeps its line breaks, so a
  * plain list reads fine), single `*`/`_` emphasis and `__bold__` (math,
- * identifiers like `__init__`), inline `code`, `>` quoting, tables (the
- * `markdown` block rejects them too), bare URLs, and links to anything but
+ * identifiers like `__init__`), inline `code`, `>` quoting, tables, bare
+ * URLs, and links to anything but
  * https (the `markdown` block does not accept them, so there is nothing
  * better to suggest).
  */
@@ -65,7 +65,7 @@ export function plainTextMarkdownProblem(text, blocks) {
   const at = (field, marks, fix) => ({
     field,
     message: `contains Markdown (${marks.join(', ')}), but a \`text\` block is shown verbatim. Nothing was sent. `
-      + `${fix} (a markdown block accepts https links only, and rejects raw HTML, images and tables)`,
+      + `${fix} (a markdown block accepts https links only, and rejects raw HTML and images)`,
   });
   if (typeof text === 'string') {
     const marks = markdownMarks(text);
