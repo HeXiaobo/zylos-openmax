@@ -584,7 +584,6 @@ Each of these is refused with the offending field named, not dropped:
 | You pass | Why it is refused |
 |---|---|
 | an option `id` | cws-comm generates ids and returns them as `action_ids`. A dropped `id` would leave you matching the answer against something the server never saw |
-| zero options | the protocol has no interaction type for a card with nothing to choose |
 | `replyTo` / `mentions` | the endpoint has no field for either. A reply-to that vanished looks exactly like one that was never asked for |
 | `fallbackText` | an argument of the retired card API. The card family is `cardKind` (see "Onboarding guide cards" below); `kind` means "what the question is for", consumed by `[CARD]` itself, never a card field |
 | `conversationId` / an org | the endpoint decides the conversation and its org |
@@ -649,7 +648,8 @@ EOF
 🔴 **The partner card is a display card: `[CARD]` without `kind` and
 `askedOf`.** Its only button opens a dialog; cws-comm refuses to record a click on
 it as an answer, so no receipt ever comes back. A display card — no `kind`, no
-`askedOf`, and no option that answers — is sent and nothing is recorded (the
+`askedOf`, and no option that answers, or no options at all — is sent and
+nothing is recorded (the
 output says `display: true, recorded: false`). A `[CARD]` that does carry `kind` /
 `askedOf` but on which no option answers is refused before anything is sent,
 because its pending question would wait forever; and a card without `kind` /
