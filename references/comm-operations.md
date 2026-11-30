@@ -544,7 +544,7 @@ chart code.
 | `labels` | 1–31, each non-empty and ≤20 characters: dates (`11-24`) for a series over time, names for categories. Drawn in your order |
 | `series` | `line` / `bar`: 1–3; `pie`: exactly 1. Each is `{name, unit, values, axis_label?}`; `name` and `axis_label` ≤20 characters |
 | `unit` | `currency` (¥), `count`, `ratio` (ROAS 3.18), `percent` (`4.5` means 4.5%). One unit per chart, for every type: all series of a chart share it. Two different units → two charts |
-| `values` | as many as `labels`; raw numbers (`32150.5`, never `"¥3.2万"`) or `null`. `null` is missing data and is drawn as a gap; `0` is a real zero. Never write `0` for missing. `pie` takes no `null` and no negative value |
+| `values` | as many as `labels`; raw numbers (`32150.5`, never `"¥3.2万"`), each within ±1e15, or `null`. `null` is missing data and is drawn as a gap; `0` is a real zero. Never write `0` for missing. `pie` takes no `null` and no negative value |
 | `title`, `x_label`, `note` | optional — leave one out rather than sending an empty string, which is refused; `title` / `x_label` ≤20 characters, `note` ≤120. Put the data cut-off time and why a point is missing in `note` — the chart is a snapshot |
 | `fallback_text` | optional, ≤512 characters: one or two sentences with the point, shown where the chart cannot be drawn. Left out, cws-comm writes one from the data |
 
