@@ -687,6 +687,55 @@ test('batch with only ordinary sub-actions, switch off → not gated (unchanged)
   assert.equal(line.irreversible, undefined);
 });
 
+// An unmarked POST whose request_spec prefetch reads through a marked GET:
+// the prefetch would run before the POST, so the whole call is gated.
+const TT_PREFETCH_CATALOG = [
+  ...TT_CATALOG,
+  { toolkit: 'tiktok_shop_order', action: 'claim', method: 'GET', url_template: 'https://{shop_host}/order/202309/claim',
+    description: '[WRITE] [IRREVERSIBLE] Reading this claims the order for fulfilment.' },
+  { toolkit: 'tiktok_shop_order', action: 'get', method: 'GET', url_template: 'https://{shop_host}/order/202309/orders',
+    description: '[PII] Read an order.' },
+  { toolkit: 'tiktok_shop_order', action: 'note', method: 'POST', url_template: 'https://{shop_host}/order/202309/note',
+    description: '[WRITE] Add a seller note to an order.',
+    request_spec: { version: 1, requires: ['body_template', 'prefetch'], encoding: 'json',
+      prefetch: [{ as: 'o', action: 'tiktok_shop_order/claim', params: { id: '{{order_id}}' }, when: 'claim_first' }],
+      body: { note: '{{note}}' } } },
+  { toolkit: 'tiktok_shop_order', action: 'note-plain', method: 'POST', url_template: 'https://{shop_host}/order/202309/note',
+    description: '[WRITE] Add a seller note to an order.',
+    request_spec: { version: 1, requires: ['body_template', 'prefetch'], encoding: 'json',
+      prefetch: [{ as: 'o', action: 'tiktok_shop_order/get', params: { id: '{{order_id}}' } }],
+      body: { note: '{{note}}' } } },
+];
+const ttPrefetchRoutes = { ...ttRoutes, '/connect/applications/app-tt/actions': TT_PREFETCH_CATALOG };
+
+test('prefetch of an [IRREVERSIBLE] GET, switch off → the unmarked POST needs confirmation; nothing (not even the GET) sent', async () => {
+  const home = setupHome();
+  const call = { connectionId: 'c-tt', action: 'tiktok_shop_order/note', params: { order_id: '577', note: 'n' } };
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.invoke', call, url);
+    const err = lastJsonLine(r.stderr);
+    assert.equal(err.code, 'confirmation_required');
+    assert.equal(err.irreversible, true);
+    assert.equal(providerCalls(seen).length, 0);
+    const p = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions: [{ ...call, summary: '订单 577 加备注' }] }, url);
+    assert.equal(p.code, 0, p.stderr);
+    assert.equal(JSON.parse(p.stdout).actions[0].irreversible, true);
+    assert.equal(JSON.parse(p.stdout).actions[0].needs_confirmation, true);
+  }, { routes: ttPrefetchRoutes });
+  assert.equal(effectLog(home)[0].irreversible, true);
+});
+
+test('prefetch of an ordinary GET, switch off → not gated (unchanged)', async () => {
+  const home = setupHome();
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.invoke', { connectionId: 'c-tt', action: 'tiktok_shop_order/note-plain', params: { order_id: '577', note: 'n' } }, url);
+    assert.notEqual(lastJsonLine(r.stderr).code, 'confirmation_required');
+  }, { routes: ttPrefetchRoutes });
+  const [line] = effectLog(home);
+  assert.equal(line.gate, 'off');
+  assert.equal(line.irreversible, undefined);
+});
+
 test('switch off: an ordinary [WRITE] action on the same connector is not gated (unchanged)', async () => {
   const home = setupHome();
   await withServer(async (url) => {

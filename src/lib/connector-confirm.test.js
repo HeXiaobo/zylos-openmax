@@ -147,6 +147,31 @@ test('irreversibleCall: a batch is irreversible when any of THIS call\'s items r
   assert.equal(irreversibleCall({ actionDef: null, params: {}, catalog: null }), false);
 });
 
+test('irreversibleCall: any listed prefetch step that resolves to a marked action counts, `when` ignored', () => {
+  const getOrder = { toolkit: 'shop', action: 'order-get', method: 'GET', description: '[PII] Read an order.' };
+  const markedGet = { toolkit: 'shop', action: 'order-claim', method: 'GET', description: '[WRITE] [IRREVERSIBLE] Claims the order on read.' };
+  const post = (prefetch) => ({ toolkit: 'shop', action: 'order-note', method: 'POST', description: '[WRITE] Add a note.',
+    request_spec: { version: 1, requires: ['body_template', 'prefetch'], encoding: 'json', prefetch, body: { note: '{{note}}' } } });
+  const catalog = [getOrder, markedGet];
+  const run = (def, cat = catalog) => irreversibleCall({ actionDef: def, params: {}, catalog: cat });
+  // The repro: an unmarked POST whose prefetch is a marked GET.
+  assert.equal(run(post([{ as: 'o', action: 'shop/order-claim', params: {} }])), true);
+  // `when` is ignored: a step that may be skipped still counts.
+  assert.equal(run(post([{ as: 'a', action: 'shop/order-get', params: {} }, { as: 'b', action: 'shop/order-claim', params: {}, when: 'claim' }])), true);
+  // As a JSON string too.
+  assert.equal(run({ ...post([{ as: 'o', action: 'shop/order-claim', params: {} }]), request_spec: JSON.stringify(post([{ as: 'o', action: 'shop/order-claim', params: {} }]).request_spec) }), true);
+  // Unmarked, unresolvable or short-name steps do not count (runPrefetch refuses the latter two, 422).
+  assert.equal(run(post([{ as: 'o', action: 'shop/order-get', params: {} }])), false);
+  assert.equal(run(post([{ as: 'o', action: 'shop/nope', params: {} }, { as: 'p', action: 'order-claim', params: {} }, null])), false);
+  // Nested (not possible today, checked anyway): a prefetch target with its own prefetch.
+  const middle = { ...post([{ as: 'o', action: 'shop/order-claim', params: {} }]), toolkit: 'shop', action: 'middle', method: 'GET' };
+  assert.equal(run(post([{ as: 'm', action: 'shop/middle', params: {} }]), [...catalog, middle]), true);
+  // A cycle terminates.
+  const a = { toolkit: 'c', action: 'a', method: 'GET', request_spec: { prefetch: [{ as: 'x', action: 'c/b', params: {} }] } };
+  const b = { toolkit: 'c', action: 'b', method: 'GET', request_spec: { prefetch: [{ as: 'y', action: 'c/a', params: {} }] } };
+  assert.equal(run(a, [a, b]), false);
+});
+
 test('gateDecision: irreversible always confirms — switch off, out of scope, malformed or read alike', () => {
   const opts = { irreversible: true };
   const listed = resolveConfirmPolicy({ enabled: true, scope: { connectors: [{ app: 'gmail' }] } });

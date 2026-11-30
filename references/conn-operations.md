@@ -1285,6 +1285,15 @@ with `confirmation`. Rules:
   batch: the digest binds every item. An item that does not resolve is not
   counted, because the batch sender refuses the whole batch (400) before
   anything is sent, so it cannot run unconfirmed either way.
+- Prefetch steps count too. An action whose `request_spec.prefetch` lists a
+  step whose `action` (exact `toolkit/action` in the same catalog, as the
+  prefetch runner resolves it) is marked `[IRREVERSIBLE]` is gated, even when
+  the action itself is unmarked: the prefetch GET would be sent before the
+  action. Every listed step counts; its `when` is ignored (it may run). A step
+  that does not resolve is not counted (the runner refuses it, 422). Nesting
+  is checked as well, but cannot happen today: a prefetch target and a batch
+  item must not carry a `request_spec`, and a batch spec cannot carry a
+  prefetch.
 - Only the catalog decides. The marker is read from the catalog entry
   `conn.invoke` resolves for a direct connection; the catalog has no
   structured `irreversible` field, so the description marker is the signal.
@@ -1476,7 +1485,7 @@ in plain words; never show codes.
 
 | code / reason | Meaning → what to do |
 |---|---|
-| `confirmation_required` | in scope, write/outbound, no `confirmation` — or an `[IRREVERSIBLE]` action (or a batch with one among its items), switch or not, with `irreversible: true` → run the flow above |
+| `confirmation_required` | in scope, write/outbound, no `confirmation` — or an `[IRREVERSIBLE]` action (or one whose prefetch steps or batch items include one), switch or not, with `irreversible: true` → run the flow above |
 | `confirmation_invalid` / `confirmation_malformed` | `confirmation` is not a string id, `{cardMessageId}` or `{external:true,…}` |
 | `… / external_malformed` | external confirmation lacks `id`, `by`, `at` or `text` → prepare with `external` and pass its `id` |
 | `… / external_not_found` | no prepared external record with this `id` (never prepared, cleared, or pushed out) → prepare again and ask again |
@@ -1567,7 +1576,7 @@ kept. Params and their values are never logged. Fields: `ts`, `event`
 `app`, `application_id`, `mode`, `action`, `effect`, `basis` (e.g.
 `rest:POST`, `graphql:mutation`, `composio_name:read_verb`, `fallback_write`),
 `verb`, `confirm_enabled`, `in_scope`, `irreversible` (`true` when the action,
-or a batch item, is marked `[IRREVERSIBLE]`; absent otherwise), `gate` (`off`, `out_of_scope`, `read`,
+a prefetch step or a batch item is marked `[IRREVERSIBLE]`; absent otherwise), `gate` (`off`, `out_of_scope`, `read`,
 `confirmed`, `external_confirmed`, `rejected:<code>[:<reason>]`, `not_reached`),
 `card_message_id`, `action_index`, `confirmer`, `requester_member_id`,
 `external_by`, `external_at`, `external_agent_at`, `external_evidence`, `policy_warning`, `result` (`ok`,

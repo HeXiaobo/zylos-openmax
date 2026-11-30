@@ -45,9 +45,9 @@
  * conn.confirm_config) and whatever its effect classification (a mislabelled
  * method must not let it through). Only the catalog can say so: the marker
  * is read from the direct catalog entry conn.invoke resolves; proxy actions
- * carry no catalog description and keep the switch / scope rule. A batch
- * action (request_spec.batch) counts as irreversible when any of the
- * sub-actions in this call's items is (irreversibleCall).
+ * carry no catalog description and keep the switch / scope rule. An action
+ * whose request_spec prefetch lists a marked action, or a batch with a marked
+ * item in this call, counts as irreversible too (irreversibleCall).
  *
  * The answer the gate trusts is the one the bridge wrote from the system-sent
  * interaction receipt (`outcome.source === "receipt"`), never anything the
@@ -218,27 +218,46 @@ export function isIrreversibleAction(actionDef) {
     && actionDef.description.toUpperCase().includes(IRREVERSIBLE_MARKER);
 }
 
+/** The catalog entry with exactly this "toolkit/action" (how prefetch and batch items resolve). */
+function exactActionDef(catalog, name) {
+  if (typeof name !== 'string' || !name) return null;
+  const def = resolveActionDef(catalog, name);
+  return def && `${def.toolkit}/${def.action}` === name ? def : null;
+}
+
+/** Nesting cap for irreversibleCall: deeper levels cannot run (see below) and a cycle stops here. */
+const IRREVERSIBLE_DEPTH = 3;
+
 /**
- * Whether THIS call of a direct action is irreversible: the action itself is
- * marked, or it is a batch (`request_spec.batch`) and any item in
- * `params[batch.items_param]` names a catalog action that is marked — then
- * the whole batch needs the confirmation. Items are resolved exactly as
- * direct-exec's sendBatch does (resolveActionDef on the same catalog, exact
- * "toolkit/action"). An item that does not resolve (malformed, not in the
- * catalog, short name) is not counted here: sendBatch refuses the WHOLE batch
- * with a 400 before anything is sent, so it can never run unconfirmed.
+ * Whether THIS call of a direct action is irreversible, i.e. whether anything
+ * it can send is marked [IRREVERSIBLE] in the catalog:
+ *   - the action itself;
+ *   - any `request_spec.prefetch[].action` — every listed step counts, its
+ *     `when` is ignored (it may run). The steps are GETs sent BEFORE the
+ *     action, so a marked one would run with no card otherwise;
+ *   - for a batch (`request_spec.batch`), any item in
+ *     `params[batch.items_param]` — the whole batch then needs the card.
+ * Prefetch steps and batch items resolve exactly as their senders do: the
+ * same catalog, exact "toolkit/action" (runPrefetch / sendBatch). Each
+ * resolved entry is checked the same way (its own prefetch / batch), although
+ * today neither can nest: a prefetch target and a batch item must not carry a
+ * request_spec, and a batch spec cannot carry a prefetch (spec validation and
+ * the senders refuse it, 4xx). Entries that do not resolve are not counted:
+ * their sender refuses them (400 / 422) before they are sent.
  */
-export function irreversibleCall({ actionDef, params, catalog } = {}) {
+export function irreversibleCall({ actionDef, params, catalog } = {}, depth = 0) {
+  if (!isObj(actionDef)) return false;
   if (isIrreversibleAction(actionDef)) return true;
-  const batch = isObj(actionDef) ? parseSpec(actionDef.request_spec)?.batch : null;
+  if (depth >= IRREVERSIBLE_DEPTH) return false;
+  const spec = parseSpec(actionDef.request_spec);
+  if (!isObj(spec)) return false;
+  const nested = (name, p) => irreversibleCall({ actionDef: exactActionDef(catalog, name), params: p, catalog }, depth + 1);
+  if (Array.isArray(spec.prefetch) && spec.prefetch.some((step) => isObj(step) && nested(step.action, {}))) return true;
+  const batch = spec.batch;
   if (!isObj(batch) || typeof batch.items_param !== 'string') return false;
   const items = isObj(params) ? params[batch.items_param] : undefined;
   if (!Array.isArray(items)) return false;
-  return items.some((it) => {
-    if (!isObj(it) || typeof it.action !== 'string') return false;
-    const def = resolveActionDef(catalog, it.action);
-    return !!def && `${def.toolkit}/${def.action}` === it.action && isIrreversibleAction(def);
-  });
+  return items.some((it) => isObj(it) && nested(it.action, isObj(it.params) ? it.params : {}));
 }
 
 /**
