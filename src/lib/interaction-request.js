@@ -198,7 +198,7 @@ const KNOWN_PARAMS = new Set([
  * that type still sends fine inside `blocks`.
  */
 const BLOCK_TYPES = new Set([
-  'text', 'markdown', 'fields', 'divider', 'image', 'quote', 'artifact_list',
+  'text', 'markdown', 'fields', 'divider', 'image', 'quote', 'artifact_list', 'chart',
 ]);
 
 function rejectUnknownParams(params) {
@@ -225,13 +225,8 @@ function rejectUnknownParams(params) {
   }
 }
 
-export function buildChoiceRequest(params = {}) {
-  // First, before any field is read: an unknown key is a caller who thinks they
-  // sent something. Report it instead of building a card without it. Running
-  // this ahead of the required-field checks means the report names the key they
-  // got wrong, not the field they merely also omitted.
-  rejectUnknownParams(params);
-
+/** Title, summary and body of a choice or display card. */
+function cardContent(params) {
   const title = requireText(params.title, 'title');
   // summary is the one-line line under the title, and the text a client that
   // cannot render the card falls back to. It is NOT the card body — see the
@@ -269,9 +264,37 @@ export function buildChoiceRequest(params = {}) {
     throw new InteractionRequestError('text', 'is required (or pass `blocks`): the card body is not derived from `summary`, which the client already shows beside the title');
   }
   rejectMarkdownInText(params.text, blocks);
+  return { title, summary, blocks };
+}
 
-  // Options are required now. A zero-button card is not something this path can
-  // produce any more — the protocol has no interaction type for it.
+/**
+ * Always send a key, because the old card path did and a body without one
+ * cannot be de-duplicated at all. Be precise about what the generated one
+ * buys: the server de-dupes an IDENTICAL key for five minutes, and a fresh
+ * uuid per call is identical only within the call that made it. So it covers
+ * a retry of the same request object — nothing more.
+ *
+ * 🔴 It does NOT make a re-invocation safe. If the first request reached the
+ * server and only the response was lost, running the same command again mints
+ * a new key and posts a SECOND card: two sets of action ids, two receipts, two
+ * answers to reconcile, on the one channel whose job is authorizing
+ * irreversible things. A caller that wants to survive that has to keep its own
+ * `clientMsgId` and pass the same one back.
+ */
+function clientMsgIdOf(params) {
+  return params.clientMsgId === undefined ? newClientMsgId() : requireText(params.clientMsgId, 'clientMsgId');
+}
+
+export function buildChoiceRequest(params = {}) {
+  // First, before any field is read: an unknown key is a caller who thinks they
+  // sent something. Report it instead of building a card without it. Running
+  // this ahead of the required-field checks means the report names the key they
+  // got wrong, not the field they merely also omitted.
+  rejectUnknownParams(params);
+  const { title, summary, blocks } = cardContent(params);
+
+  // Options are required: a card without them is a display request
+  // (buildDisplayRequest), not a choice.
   if (!Array.isArray(params.options) || params.options.length === 0) {
     throw new InteractionRequestError('options', 'must be a non-empty array: a choice card without options has no interaction to request');
   }
@@ -290,23 +313,26 @@ export function buildChoiceRequest(params = {}) {
     choice.confirm = normalizeConfirm(params.confirm, 'confirm');
   }
 
-  // Always send a key, because the old card path did and a body without one
-  // cannot be de-duplicated at all. Be precise about what the generated one
-  // buys: the server de-dupes an IDENTICAL key for five minutes, and a fresh
-  // uuid per call is identical only within the call that made it. So it covers
-  // a retry of the same request object — nothing more.
-  //
-  // 🔴 It does NOT make a re-invocation safe. If the first request reached the
-  // server and only the response was lost, running the same command again mints
-  // a new key and posts a SECOND card: two sets of action ids, two receipts, two
-  // answers to reconcile, on the one channel whose job is authorizing
-  // irreversible things. A caller that wants to survive that has to keep its own
-  // `clientMsgId` and pass the same one back.
-  const body = { interaction_type: 'choice', choice };
-  body.client_msg_id = params.clientMsgId === undefined
-    ? newClientMsgId()
-    : requireText(params.clientMsgId, 'clientMsgId');
-  return body;
+  return { interaction_type: 'choice', choice, client_msg_id: clientMsgIdOf(params) };
+}
+
+/**
+ * A card that only shows something: title, summary and blocks, nothing to
+ * answer. cws-comm stamps its kind and mode itself and takes no options,
+ * confirm or kind on it, so those are refused here by name rather than sent
+ * to be refused as a shape error.
+ */
+export function buildDisplayRequest(params = {}) {
+  rejectUnknownParams(params);
+  for (const key of ['options', 'confirm', 'cardKind']) {
+    if (params[key] !== undefined) {
+      throw new InteractionRequestError(key, 'is not a display card field: a display card carries only `title`, `summary` and `text` or `blocks`');
+    }
+  }
+  const { title, summary, blocks } = cardContent(params);
+  const display = { title, blocks };
+  if (summary !== undefined) display.summary = summary;
+  return { interaction_type: 'display', display, client_msg_id: clientMsgIdOf(params) };
 }
 
 /**
