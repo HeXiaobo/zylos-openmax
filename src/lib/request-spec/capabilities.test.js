@@ -9,8 +9,8 @@ import {
 import { readCatalog, writeCatalog } from '../connect-store.js';
 
 test('header advertises the spec version plus every implemented feature', () => {
-  assert.deepEqual([...SUPPORTED_CAPABILITIES], ['request_spec.v1', 'body_template', 'prefetch', 'file_source', 'file_upload', 'resumable_upload', 'batch']);
-  assert.equal(CAPABILITIES_HEADER_VALUE, 'request_spec.v1, body_template, prefetch, file_source, file_upload, resumable_upload, batch');
+  assert.deepEqual([...SUPPORTED_CAPABILITIES], ['request_spec.v1', 'body_template', 'prefetch', 'file_source', 'file_upload', 'resumable_upload', 'batch', 'request_signing_multipart']);
+  assert.equal(CAPABILITIES_HEADER_VALUE, 'request_spec.v1, body_template, prefetch, file_source, file_upload, resumable_upload, batch, request_signing_multipart');
   assert.equal(CAPABILITIES_HEADER_NAME, 'X-Connect-Client-Capabilities');
   assert.deepEqual(capabilityHeaders(), { 'X-Connect-Client-Capabilities': CAPABILITIES_HEADER_VALUE });
   assert.ok(!/openmax/i.test(CAPABILITIES_HEADER_NAME), 'header name is client-neutral');
@@ -49,4 +49,23 @@ test('catalog warm-up after authorize sends the capability header and records th
   const actionsCall = seen.find((s) => s.urlPath.endsWith('/actions'));
   assert.deepEqual(actionsCall.headers, { 'X-Connect-Client-Capabilities': CAPABILITIES_HEADER_VALUE });
   assert.ok(readCatalog('app-9', { dir: catalogDir, capabilities: CAPABILITIES_HEADER_VALUE }));
+});
+
+test('request_signing_multipart: optional in requires, accepted only on a plain multipart_form spec', async () => {
+  const { validateRequestSpec } = await import('./spec.js');
+  const upload = {
+    version: 1, encoding: 'multipart_form',
+    files: { data: { sources: ['base64'] } },
+    parts: [{ name: 'data', file: 'data' }, { name: 'use_case', body: '{{use_case}}' }],
+  };
+  const action = { method: 'POST', url_template: 'https://api.example.com/upload' };
+  const base = ['body_template', 'file_source', 'file_upload'];
+  assert.doesNotThrow(() => validateRequestSpec({ ...upload, requires: base }, action), 'not required');
+  const a = validateRequestSpec({ ...upload, requires: [...base, 'request_signing_multipart'] }, action);
+  assert.ok(a.used.has('request_signing_multipart'));
+  // Any other shape: listed but unused → 422 like any extra capability.
+  assert.throws(() => validateRequestSpec({ version: 1, requires: ['body_template', 'request_signing_multipart'], body: { a: '{{a}}' } }, action),
+    (e) => e.status === 422 && /unused: \[request_signing_multipart\]/.test(e.message));
+  assert.throws(() => validateRequestSpec({ ...upload, encoding: 'multipart_related', parts: [{ content_type: 'application/json', body: { u: '{{u}}' } }, { file: 'data' }], requires: [...base, 'request_signing_multipart'] }, action),
+    (e) => e.status === 422 && /unused: \[request_signing_multipart\]/.test(e.message));
 });

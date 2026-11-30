@@ -6,7 +6,7 @@
  * a `requires` this build does not know → 426 (assertCapabilities).
  */
 import { specError } from './errors.js';
-import { assertCapabilities, FEATURE_CAPABILITIES } from './capabilities.js';
+import { assertCapabilities, FEATURE_CAPABILITIES, REQUEST_SIGNING_MULTIPART_CAPABILITY } from './capabilities.js';
 import { analyzeTemplate, parseCondition } from './template.js';
 import { MAX_FILE_BYTES, MAX_STREAM_FILE_BYTES, MAX_BODY_BYTES, FILE_SOURCES } from './files.js';
 
@@ -211,6 +211,13 @@ export function validateRequestSpec(rawSpec, actionDef = {}, catalog = null) {
   if (spec.parts !== undefined && spec.body !== undefined) throw bad('use either body or parts, not both');
 
   const declared = new Set(req);
+  // Optional, not derived from the spec body: a catalog may declare it on a
+  // plain multipart_form send (the only request_spec shape a signing
+  // connection runs) to gate the action to plugin builds that sign it.
+  if (declared.has(REQUEST_SIGNING_MULTIPART_CAPABILITY) && encoding === 'multipart_form'
+      && spec.prefetch === undefined && spec.upload === undefined && spec.batch === undefined) {
+    used.add(REQUEST_SIGNING_MULTIPART_CAPABILITY);
+  }
   const missing = [...used].filter((c) => !declared.has(c));
   const extra = [...declared].filter((c) => !used.has(c));
   if (missing.length || extra.length) {
