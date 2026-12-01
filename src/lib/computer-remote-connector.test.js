@@ -106,6 +106,50 @@ test('reuses a healthy Remote, verifies the public route, and reports a credenti
   assert.ok(!JSON.stringify(calls.queue).includes(ticket));
 });
 
+test('a matching Remote online response wakes the persisted receipt before the periodic retry', async () => {
+  let releaseOnline;
+  const waitForOnline = new Promise(resolve => { releaseOnline = resolve; });
+  const reported = [];
+  const { connector, calls } = fixture({
+    remote: async (method, route, body, options) => {
+      if (route === '/v1/health') return { ok: true };
+      if (route === local) return { ticket, expires_at: expiresAt };
+      assert.equal(method, 'GET');
+      assert.equal(body, undefined);
+      assert.equal(route, `${local}/wait-online?${new URLSearchParams(ids)}`);
+      assert.ok(options.timeoutMs > 75_000);
+      return waitForOnline;
+    },
+    reportConnectedNow: item => reported.push(item),
+  });
+  await connector.handleCommand(org, frameFor('prepare'));
+  assert.equal(calls.queue.length, 1);
+  assert.deepEqual(reported, []);
+  releaseOnline({ state: 'paired', online: true, device_id: deviceId });
+  await new Promise(setImmediate);
+  assert.deepEqual(reported, [meta]);
+});
+
+test('legacy Remote and offline responses leave the receipt for periodic retry', async () => {
+  for (const response of [{ state: 'paired', online: false, device_id: deviceId }, legacy404()]) {
+    const reported = [];
+    const { connector, calls } = fixture({
+      remote: async (_method, route) => {
+        if (route === '/v1/health') return { ok: true };
+        if (route === local) return { ticket, expires_at: expiresAt };
+        if (response instanceof Error) throw response;
+        return response;
+      },
+      reportConnectedNow: item => reported.push(item),
+    });
+    await connector.handleCommand(org, frameFor('prepare'));
+    await new Promise(setImmediate);
+    assert.equal(calls.queue.length, 1);
+    assert.equal(calls.post.length, 1);
+    assert.deepEqual(reported, []);
+  }
+});
+
 test('installs a missing Remote once for concurrent valid requests', async () => {
   const installed = [];
   let unblock;

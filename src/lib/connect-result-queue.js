@@ -100,6 +100,45 @@ export function createConnectResultQueue({
   // queue exists to guarantee. The timer that drives it does not await anything,
   // so a run slower than the interval is not hypothetical.
   let inFlight = null;
+  const delivering = new Map();
+
+  function forget(identities) {
+    const current = read();
+    const remaining = current.filter(item => !identities.has(entryIdentity(item)));
+    if (remaining.length !== current.length) write(remaining);
+  }
+
+  function deliver(item) {
+    const identity = entryIdentity(item);
+    if (delivering.has(identity)) return delivering.get(identity);
+    if (!read().some(entry => entryIdentity(entry) === identity)) return true;
+    const attempt = (async () => {
+      try {
+        await sendResult(item);
+        forget(new Set([identity]));
+        log(`connect-result resend succeeded binding=${item.bindingId} status=${item.status}`);
+        return true;
+      } catch (e) {
+        warn(`connect-result resend failed binding=${item.bindingId}: ${e.message}`);
+        return false;
+      }
+    })().finally(() => delivering.delete(identity));
+    delivering.set(identity, attempt);
+    return attempt;
+  }
+
+  const expired = item => now() - (item.queuedAt || 0) > maxAgeMs;
+
+  // If the periodic attempt sampled the device before authentication, give
+  // the handshake one fresh attempt after that shared attempt fails.
+  const resendComputerConnection = async (source) => {
+    const item = read().find(entry => entry.kind === 'computer-connected'
+      && entryKey(entry) === entryKey(source) && entry.orgId === source.orgId && entry.memberId === source.memberId);
+    if (!item || expired(item)) return false;
+    const pending = delivering.get(entryIdentity(item));
+    if (pending && await pending) return true;
+    return expired(item) ? false : deliver(item);
+  };
 
   /**
    * Try every queued result once; keep the ones that still fail. Never throws —
@@ -117,29 +156,21 @@ export function createConnectResultQueue({
   const runResend = async () => {
     const items = read();
     if (!items.length) return { sent: 0, kept: 0, dropped: 0 };
-    // Entries this run finished with — delivered or aged out. Collected as
-    // identities (see entryIdentity) because the rewrite below must remove
-    // exactly these and nothing else.
-    const processed = [];
+    // Remove expired entries by exact queue identity, preserving entries
+    // written while delivery attempts were in flight.
+    const expiredIdentities = new Set();
     let sent = 0, dropped = 0, kept = 0;
     for (const item of items) {
-      if (now() - (item.queuedAt || 0) > maxAgeMs) {
+      if (expired(item)) {
         // Past this age the binding has almost certainly been re-driven by the
         // user; re-reporting a day-old result would be worse than dropping it.
         warn(`dropping connect-result older than 24h binding=${item.bindingId} status=${item.status}`);
-        processed.push(item);
+        expiredIdentities.add(entryIdentity(item));
         dropped++;
         continue;
       }
-      try {
-        await sendResult(item);
-        log(`connect-result resend succeeded binding=${item.bindingId} status=${item.status}`);
-        processed.push(item);
-        sent++;
-      } catch (e) {
-        warn(`connect-result resend failed binding=${item.bindingId}: ${e.message}`);
-        kept++;   // left on disk for the next tick, with its original stamp
-      }
+      if (await deliver(item)) sent++;
+      else kept++;
     }
     // Remove what this run finished with FROM THE CURRENT FILE, rather than
     // overwriting the file with the snapshot read at the top. Sending is async,
@@ -151,12 +182,9 @@ export function createConnectResultQueue({
     //
     // Nothing is written when this run finished with nothing, so a round where
     // every send failed leaves the file (and its queuedAt stamps) untouched.
-    if (processed.length) {
-      const done = new Set(processed.map(entryIdentity));
-      write(read().filter((x) => !done.has(entryIdentity(x))));
-    }
+    if (expiredIdentities.size) forget(expiredIdentities);
     return { sent, kept, dropped };
   };
 
-  return { queue, resend, read, file };
+  return { queue, resend, resendComputerConnection, read, file };
 }

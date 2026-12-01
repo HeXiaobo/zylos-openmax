@@ -1874,6 +1874,7 @@ const computerRemote = createComputerRemoteConnector({
   postForOrg,
   apiPath,
   persistConnectedCheck: (r) => connectResultQueue.queue(r),
+  reportConnectedNow: (r) => connectResultQueue.resendComputerConnection(r),
   log,
   warn,
 });

@@ -18,6 +18,7 @@ const RELEASE_REPO = 'zylos-ai/zylos-computer-remote';
 const AGENT_PATH = '/v1/workspace-enrollment';
 const CORE_PATH = '/connect/computer-use/connections';
 const TIMEOUT = 15_000;
+const WAIT_ONLINE_TIMEOUT = 80_000;
 const HIDE_RPC_BODY = { sensitiveBody: true };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UUID_NIL = '00000000-0000-0000-0000-000000000000';
@@ -72,7 +73,7 @@ export function createComputerRemoteLocalClient({
   fsDep = fs,
   request = http.request,
 } = {}) {
-  return async (method, route, body) => {
+  return async (method, route, body, { timeoutMs = TIMEOUT } = {}) => {
     let token;
     let port = 3805;
     try {
@@ -98,7 +99,7 @@ export function createComputerRemoteLocalClient({
         path: route,
         method,
         agent: false,
-        signal: AbortSignal.timeout(TIMEOUT),
+        signal: AbortSignal.timeout(timeoutMs),
         headers: {
           'X-Computer-Remote-Token': token,
           ...(payload === undefined ? {} : {
@@ -211,10 +212,12 @@ export function createComputerRemoteConnector({
   now = Date.now,
   wait = sleep,
   persistConnectedCheck = () => {},
+  reportConnectedNow,
   log = () => {},
   warn = () => {},
 }) {
   const running = new Map();
+  const onlineWaiters = new Map();
   let ensureInFlight;
   let restartInFlight;
 
@@ -389,6 +392,7 @@ export function createComputerRemoteConnector({
         ok: true, remote_url: base, ticket: result.ticket, expires_at: result.expires_at,
       });
       log(`computer-remote prepare reported binding=${meta.bindingId}`);
+      watchForOnline(meta);
     } catch (error) {
       if (error.terminalCoreResponse) {
         // Compensate this exact unconsumed request only, never a different
@@ -399,6 +403,27 @@ export function createComputerRemoteConnector({
       // repushes the same operation or our connected reconciliation follows.
       warn(`computer-remote prepare result not confirmed binding=${meta.bindingId}`);
     }
+  }
+
+  function watchForOnline(meta) {
+    if (!reportConnectedNow) return;
+    const key = `${meta.orgId}:${meta.bindingId}:${meta.requestId}`;
+    if (onlineWaiters.has(key)) return;
+    const query = new URLSearchParams(localPayload(meta));
+    const watch = (async () => {
+      try {
+        const online = await remote('GET', `${AGENT_PATH}/wait-online?${query}`, undefined,
+          { timeoutMs: WAIT_ONLINE_TIMEOUT });
+        if (online?.state === 'paired' && online.online === true && validId(online.device_id)) {
+          await reportConnectedNow(meta);
+        }
+      } catch (error) {
+        // Older Remote versions and transient errors leave the durable retry
+        // record in place. Avoid raw errors from the authenticated local lane.
+        if (![404, 409, 410].includes(error?.status)) warn(`computer-remote online watch interrupted binding=${meta.bindingId}`);
+      }
+    })().finally(() => onlineWaiters.delete(key));
+    onlineWaiters.set(key, watch);
   }
 
   async function revoke(meta) {
