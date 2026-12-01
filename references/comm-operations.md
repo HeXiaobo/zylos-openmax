@@ -500,7 +500,7 @@ checks none of them.
 **Tables.**
 
 ```json
-{"type": "markdown", "text": "11-26 花费 ¥8,960，转化 212，ROAS 最高的是品牌词-A。\n\n| 广告系列 | 花费（¥） | 展示 | 点击 | 转化 | ROAS |\n| --- | ---: | ---: | ---: | ---: | ---: |\n| 品牌词-A | 1,230.00 | 21,400 | 842 | 31 | 3.2 |\n| 竞品词-B | 980.50 | 18,020 | 601 | 18 | 1.9 |\n| **合计** | **8,960.40** | **152,300** | **6,115** | **212** | **2.4** |"}
+{"type": "markdown", "text": "11-26 花费 ¥8,960，转化 212，ROAS 最高的是品牌词-A。\n\n| 广告系列 | 花费（¥） | 展示 | 点击 | 转化 | ROAS |\n| --- | ---: | ---: | ---: | ---: | ---: |\n| 品牌词-A | 1,230.00 | 21,400 | 842 | 31 | 3.2 |\n| 竞品词-B | 980.50 | 18,020 | 601 | 18 | 1.9 |\n| **合计** | **8,960.40** | **152,300** | **6,115** | **212** | **—** |"}
 ```
 
 - One sentence with the conclusion first, then the table, with a blank line
@@ -510,12 +510,36 @@ checks none of them.
 - Every row has as many cells as the header, and the `---` row under the
   header has one entry per column.
 - Up to 8 columns and 20 data rows plus 1 total row per table; at most 2
-  tables per card. More data → split it across cards, or put it in a document
-  and send the link.
+  tables per card. More data → split it across tables and cards (below), or
+  put it in a document and send the link. A limit says how much fits in one
+  table; it is never a reason to leave data out.
+- 🔴 **Never drop a field on your own.** A table you were given goes out with
+  every field, in its original order — personal details such as phone
+  numbers included: hiding one is not your call. More than 8 fields → split
+  the columns into several tables in the original field order, each
+  repeating the first column (the name or ID that tells the rows apart) so
+  the reader can match them up. Choose fields only when the person asks for
+  a summary or the highlights, and then say it in the opening sentence: the
+  source table has N fields, M are shown here, and which are omitted
+  (「原表 27 个字段，这里展示 9 个，省略了：客户来源、创建日期、…」).
+- **Split tables need several cards.** With the first column repeated, each
+  split table carries 7 new fields: 27 fields are the first column plus 26
+  others, so 4 tables (7 + 7 + 7 + 5 fields beside the first column). A card takes at most 2 tables, and tables + charts +
+  images at most 3, so those 4 tables go on 2 cards of 2 tables each, with
+  at most one chart or image beside them — a third table, or a second chart
+  or image, on either card is refused. Send the cards one after another in
+  field order and say in each conclusion which part it is
+  (「客户表（1/2）：第 1–15 个字段」).
+- **Totals by default.** Every table that has a column that adds up —
+  amounts, counts — gets a total row, so a table split four ways gives each
+  part with such a column its own total row. A cell that does not add up —
+  a ratio, a unit price, a date, an ID, text — holds a bold dash `**—**` in
+  the total row: a plain `—` is a cell that is not bold, and the row is then
+  not read as a total. A table with no column that adds up has no total row.
 - Number columns are right-aligned with `---:`. You write every number the way
   it should read — thousands separators, currency sign, decimals — and the unit
   goes in the column header (`花费（¥）`), not in each cell.
-- An empty cell is `—`, never blank.
+- An empty cell is `—`, never blank; in the total row it is `**—**` (above).
 - Rows are shown in your order; the platform does not sort them.
 - 🔴 **Total row:** GFM has no syntax for one, so the platform reads it from
   this convention only — the **last** row, every non-empty cell wrapped whole
@@ -525,6 +549,17 @@ checks none of them.
   sight when the table is folded.
 - A table of a row or two can also go in an ordinary Markdown reply, where it
   renders but is not widened or folded. A chart cannot: only a card draws one.
+
+Splitting an 11-field table: the first table takes the first column and the
+next 7 fields, the second repeats the first column with the remaining 3, and
+each has its own total row:
+
+```json
+"blocks": [
+  {"type": "markdown", "text": "原表 11 个字段，按原顺序分两张表，每张都带客户名称。预计成交合计 ¥560,000。\n\n| 客户名称 | 客户编号 | 联系人 | 手机号 | 来源 | 创建日期 | 年营业额（万元） | 预计成交金额（元） |\n| --- | --- | --- | --- | --- | --- | ---: | ---: |\n| 甲公司 | C-0001 | 张三 | 138-0000-0001 | 展会 | 11-02 | 1,200 | 320,000 |\n| 乙公司 | C-0002 | 李四 | 139-0000-0002 | 官网 | 11-15 | 860 | 240,000 |\n| **合计** | **—** | **—** | **—** | **—** | **—** | **2,060** | **560,000** |"},
+  {"type": "markdown", "text": "| 客户名称 | 成交概率 | 跟进次数 | 负责人 |\n| --- | ---: | ---: | --- |\n| 甲公司 | 60% | 4 | 王五 |\n| 乙公司 | 35% | 2 | 赵六 |\n| **合计** | **—** | **6** | **—** |"}
+]
+```
 
 **Charts.** You give the data, the units and the chart type; the platform
 picks colours, fonts, axes and number formatting. Never send colours, sizes or

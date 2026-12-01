@@ -21,4 +21,15 @@ test('SKILL.md and comm-operations.md teach tables (with the total row) and char
   assert.match(ops, /Up to 8 columns and 20 data rows plus 1 total row per table; at most 2 tables per card/);
   assert.match(ops, /`null` is missing data and is drawn as a gap; `0` is a real zero/);
   assert.match(ops, /\*\*When it is refused\*\*/);
+
+  // A wide table is split, never trimmed, and each split table carries its own total.
+  for (const text of [skill, ops]) {
+    assert.match(text, /Never drop a field on your own/);
+    assert.match(text, /phone numbers/);
+  }
+  assert.match(skill, /each split table its own; a cell that does not add up \(ratio, unit price, date, ID\) is `\*\*—\*\*` there/);
+  assert.match(ops, /each repeating the first column/);
+  assert.match(ops, /those 4 tables go on 2 cards of 2 tables each/);
+  assert.match(ops, /holds a bold dash `\*\*—\*\*` in the total row: a plain `—` is a cell that is not bold/);
+  assert.match(ops, /\| \*\*合计\*\* \| \*\*8,960\.40\*\* \| \*\*152,300\*\* \| \*\*6,115\*\* \| \*\*212\*\* \| \*\*—\*\* \|/);
 });
