@@ -27,6 +27,8 @@ test('each rule fires on the mark it names', () => {
     ['heading', '# Upgrade'],
     ['heading', 'Intro\n### 关键步骤'],
     ['fence', 'Run:\n```\nnpm test\n```'],
+    ['table', '| a | b |\n|---|---|\n| 1 | 2 |'],
+    ['table', '结论\n\n| 系列 | 花费（¥） |\n| --- | ---: |\n| A | 1,230.00 |'],
   ];
   for (const [rule, text] of cases) {
     assert.ok(markdownMarks(text).includes(rule), `${rule} missed in ${JSON.stringify(text)}`);
@@ -47,7 +49,8 @@ test('ordinary prose is left alone', () => {
     'define __init__ and __main__',
     'use `npm test` then _maybe_ *this*',
     '> quoted reply',
-    '| a | b |\n|---|---|\n| 1 | 2 |',
+    'a | b\n---',
+    'pick one: core | lark',
     '- just one dash line',
     'score: 3 - 1\nnext: 4 - 2',
     'inline ``` in the middle',

@@ -370,3 +370,22 @@ test('display card: sent as the comm.send_card request, nothing recorded', async
   assert.deepEqual(recorded, []);
   assert.deepEqual(out, { ok: true, card: true, display: true, message_id: '7300000000000000111', action_ids: ['a1'], recorded: false });
 });
+
+test('display card without options: sent as a display request, nothing recorded', async () => {
+  const posts = [];
+  const recorded = [];
+  const blocks = [{ type: 'markdown', text: '11-26 花费 ¥8,960。\n\n| 系列 | 花费（¥） |\n| --- | ---: |\n| A | 1,230.00 |\n| B | 980.50 |' }];
+  const parsed = parseCardMessage(`${CARD_PREFIX}${JSON.stringify({ title: '投放日报 11-26', summary: '数据截至 11-27 09:00 (+08)', blocks })}`);
+  const out = await sendCardMessage('conv-display', parsed, {
+    post: async (p, body) => { posts.push({ p, body }); return { data: { message_id: '7300000000000000222', action_ids: [] } }; },
+    recordQuestion: (r) => recorded.push(r),
+  });
+  assert.match(posts[0].p, /\/conversations\/conv-display\/interaction-requests$/);
+  const { client_msg_id: id, ...sent } = posts[0].body;
+  assert.ok(id);
+  assert.deepEqual(sent, { interaction_type: 'display', display: { title: '投放日报 11-26', blocks, summary: '数据截至 11-27 09:00 (+08)' } });
+  assert.deepEqual(recorded, []);
+  assert.equal(out.display, true);
+  assert.equal(out.recorded, false);
+  assert.equal(out.message_id, '7300000000000000222');
+});

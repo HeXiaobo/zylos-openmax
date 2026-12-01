@@ -19,16 +19,16 @@ zylos install openmax
 
 ## Workspace Computer Use enrollment
 
-For a fresh Agent, set `COMPUTER_REMOTE_ENROLLMENT_VERSION` in the Agent process
-environment or in `~/zylos/.env` to the exact
-stable tag of an official `zylos-ai/zylos-computer-remote` GitHub release
-that the operator has verified includes Workspace enrollment. Releases
-through `v0.1.6` predate enrollment. Until a supported release is available,
-use a separately provisioned enrollment-capable Remote in a test environment.
-The pin opts the Agent into acquisition from the official GitHub repository
-on an authorized Workspace request. An already installed service keeps its
-version. The Agent also validates the HTTPS device route before returning a
-ticket.
+On an authorized Workspace pairing request, a fresh Agent installs the
+latest stable release published by the official
+`zylos-ai/zylos-computer-remote` GitHub repository. The Agent resolves the
+release through the configured Zylos GitHub upstream, then installs that
+exact tag. Automatic installation accepts stable `v0.x` releases after
+`v0.1.6`. A future major version needs an enrollment compatibility check
+before it can be installed automatically. Use a separately provisioned
+enrollment-capable Remote for tests while the latest stable release lacks
+enrollment. An already installed service keeps its version. The Agent also
+validates the HTTPS device route before returning a ticket.
 
 Revocation can restart a stopped installed Remote. If the enrollment route
 is absent and the authenticated device inventory is empty, a legacy Remote

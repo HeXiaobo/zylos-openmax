@@ -385,12 +385,13 @@ cws-comm's block vocabulary:
 | `type` | Carries | Keys besides `type` |
 |---|---|---|
 | `text` | a plain paragraph, shown verbatim | `text` |
-| `markdown` | a paragraph with inline marks, or a list | `text` |
+| `markdown` | a paragraph with inline marks, a list, or a GFM table | `text` |
 | `fields` | label→value rows, one per line | `items[]` of `{label, value, inline?}` |
 | `divider` | a horizontal rule | — |
 | `image` | an image | `artifact_id` \| `url`, `alt`, `width`, `height` |
 | `quote` | a quoted passage | `text`, `author`, `message_id` |
 | `artifact_list` | attached artifacts | `items[]` of `{artifact_id, name, meta, url}` |
+| `chart` | a line, bar or pie chart | `chart_type`, `labels`, `series`, `title?`, `x_label?`, `note?` (see "Tables and charts") |
 
 Every block also accepts `fallback_text`, the plain-text projection for a client
 that cannot render that type; cws-comm fills one in when it is omitted.
@@ -488,6 +489,189 @@ The output is `{ok, card, message_id, action_ids, recorded}`.
 order you supplied them, and they are how the answer is read back. Nothing else
 recovers which option was which.
 
+### Tables and charts
+
+A table is a GFM table inside a `markdown` block; a chart is a `chart` block.
+Both go in a card's `blocks`. The numbers below are written here, unlike the
+other limits (see "Limits live in cws-comm"), because you have to plan the
+split before you write the card; cws-comm still enforces them, and this CLI
+checks none of them.
+
+**Tables.**
+
+```json
+{"type": "markdown", "text": "11-26 花费 ¥2,210.50，转化 49，ROAS 最高的是品牌词-A。\n\n| 广告系列 | 花费（¥） | 展示 | 点击 | 转化 | ROAS |\n| --- | ---: | ---: | ---: | ---: | ---: |\n| 品牌词-A | 1,230.00 | 21,400 | 842 | 31 | 3.2 |\n| 竞品词-B | 980.50 | 18,020 | 601 | 18 | 1.9 |\n| **合计** | **2,210.50** | **39,420** | **1,443** | **49** | **—** |"}
+```
+
+- One sentence with the conclusion first, then the table, with a blank line
+  before and after it. A line written directly under the table, without the
+  blank line, becomes one more table row — and can push the table over its
+  row limit.
+- Every row has as many cells as the header, and the `---` row under the
+  header has one entry per column.
+- Up to 8 columns and 20 data rows plus 1 total row per table; at most 2
+  tables per card. More data → split it across tables and cards (below), or
+  put it in a document and send the link. A limit says how much fits in one
+  table; it is never a reason to leave data out.
+- **Never drop a field on your own.** A table you were given goes out with
+  every field, in its original order — personal details such as phone
+  numbers included: hiding one is not your call. More than 8 fields → split
+  the columns into several tables in the original field order, each
+  repeating the first column (the name or ID that tells the rows apart) so
+  the reader can match them up. Choose fields only when the person asks for
+  a summary or the highlights, and then say it in the opening sentence: the
+  source table has N fields, M are shown here, and which are omitted
+  (「原表 27 个字段，这里展示 9 个，省略了：客户来源、创建日期、…」).
+- **Split tables need several cards.** With the first column repeated, each
+  split table carries 7 new fields: 27 fields are the first column plus 26
+  others, so 4 tables (7 + 7 + 7 + 5 fields beside the first column). A card takes at most 2 tables, and tables + charts +
+  images at most 3, so those 4 tables go on 2 cards of 2 tables each, with
+  at most one chart or image beside them — a third table, or a second chart
+  or image, on either card is refused. Send the cards one after another in
+  field order and say in each conclusion which part it is
+  (「客户表（1/2）：第 1–15 个字段」).
+- **Totals by default.** Every table that has a column that adds up —
+  amounts, counts — gets a total row, so a table split four ways gives each
+  part with such a column its own total row. A table with no column that
+  adds up has no total row. Split by columns, every part has all the rows,
+  so each part's total row is the full total.
+- **A ratio in the total row is recomputed, never added up or averaged.** A
+  rate or ratio column — conversion rate, unit price, CPC, CPA, ROAS — gets
+  the overall value computed from the row's own totals: total conversions /
+  total clicks, total spend / total clicks, total spend / total conversions.
+  A unit price is recomputed only when every row counts the same thing
+  (clicks, conversions, one product); in an order table mixing products, an
+  average price across them means nothing, so that cell is `**—**`, and the
+  text says why. Adding the rows' ratios, or averaging them, gives a wrong
+  number: four channels converting at 3.43%, 3.53%, 3.33% and 5.00% average
+  3.82%, but 52 conversions over 1,495 clicks is 3.48%. A cell holds a bold dash `**—**`
+  only when nothing can be computed from the table's own totals: a date, an
+  ID, text, or a ratio whose numerator or denominator is not in the table
+  (ROAS without a revenue column). The dash is bold because a plain `—` is a
+  cell that is not bold, and the row is then not read as a total.
+- **Shares of one whole add up to exactly 100%.** Rounded one by one, shares
+  can add up to 100.1% or 99.9%. Round them with the largest-remainder
+  method: floor every share at the precision you show, then give the units
+  still missing, one each, to the shares with the largest remainders. Orders
+  华东 320 / 华南 210 / 华北 180 / 西南 95 of 805, to one decimal: in tenths
+  of a percent they are 397.52 / 260.87 / 223.60 / 118.01; the floors
+  397 / 260 / 223 / 118 make 998, so the 2 missing tenths go to the largest
+  remainders, .87 (华南) and .60 (华北): 39.7% / 26.1% / 22.4% / 11.8% =
+  100.0%, where rounding each one gives 39.8 + 26.1 + 22.4 + 11.8 = 100.1%.
+  华东 shows 39.7, not 39.8, because its remainder .52 is only the third
+  largest. Use the same figures wherever those shares appear — a table
+  column, a sentence, a `fallback_text` you write — and a share column's
+  total row says `**100.0%**` (at the precision shown). Two remainders that
+  tie go to the earlier row: 1 / 1 / 1 gives 33.4% / 33.3% / 33.3%. The
+  method needs every part of the whole in the table: when only some rows
+  are shown (the top N, or the highlights the person asked for), show their
+  shares as they are, do not make them add up to 100%, and do not write
+  100.0% in the total row.
+- **Split by rows, a part ends with a subtotal.** More than 20 rows → split
+  the rows, in their order, into tables of at most 20 that each repeat the
+  header (45 rows: 20 + 20 + 5, so 3 tables on 2 cards); no row is left out.
+  Each part's last row is a subtotal of its own rows, written like a total
+  row with `**小计**` in its first cell — never `**合计**`, which would pass a
+  part off as the whole. The full-table total goes in the opening
+  conclusion sentence (「共 45 行，预计成交合计 ¥2,350,000」). A ratio in a
+  subtotal row is recomputed from that part's own totals, when its numerator
+  and denominator are both columns of the part. Shares are not: they are
+  computed once against the whole table, so the rows show their share of
+  the whole, and a part's subtotal share is the sum of the shares shown in
+  that part — the parts' subtotals then add up to exactly 100.0%. A part's
+  subtotal never says 100.0%.
+- For a pie chart or a percentage series, write the chart's
+  `fallback_text` yourself, with the figures you report: the one the
+  platform generates averages percentages and rounds pie shares one by one
+  (three equal thirds read 99%).
+- Number columns are right-aligned with `---:`. You write every number the way
+  it should read — thousands separators, currency sign, decimals — and the unit
+  goes in the column header (`花费（¥）`), not in each cell.
+- An empty cell is `—`, never blank; in the total row it is `**—**` (above).
+- Rows are shown in your order; the platform does not sort them.
+- 🔴 **Total row:** GFM has no syntax for one, so the platform reads it from
+  this convention only — the **last** row, every non-empty cell wrapped whole
+  in `**…**`, and its first cell not empty; the table needs at least 2 body
+  rows besides it. A bold row anywhere else is an ordinary row. A total
+  written any other way is treated as a data row and can be collapsed out of
+  sight when the table is folded.
+- A table of a row or two can also go in an ordinary Markdown reply, where it
+  renders but is not widened or folded. A chart cannot: only a card draws one.
+
+In the first example the ROAS total stays `**—**`: ROAS is revenue / spend,
+and the table has no revenue column to total. With the totals at hand, the
+ratios are recomputed:
+
+```json
+{"type": "markdown", "text": "本周 4 个渠道共花费 ¥4,430.50、带来 52 个转化，整体转化率 3.48%。\n\n| 渠道 | 花费（¥） | 点击 | 转化 | 点击单价（¥） | 转化率 | 转化成本（¥） |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n| 短视频 | 2,310.00 | 905 | 31 | 2.55 | 3.43% | 74.52 |\n| 搜索 | 1,200.00 | 340 | 12 | 3.53 | 3.53% | 100.00 |\n| 信息流 | 800.50 | 210 | 7 | 3.81 | 3.33% | 114.36 |\n| 邮件 | 120.00 | 40 | 2 | 3.00 | 5.00% | 60.00 |\n| **合计** | **4,430.50** | **1,495** | **52** | **2.96** | **3.48%** | **85.20** |"}
+```
+
+Splitting an 11-field table: the first table takes the first column and the
+next 7 fields, the second repeats the first column with the remaining 3, and
+each has its own total row:
+
+```json
+"blocks": [
+  {"type": "markdown", "text": "原表 11 个字段，按原顺序分两张表，每张都带客户名称。预计成交合计 ¥560,000。\n\n| 客户名称 | 客户编号 | 联系人 | 手机号 | 来源 | 创建日期 | 年营业额（万元） | 预计成交金额（元） |\n| --- | --- | --- | --- | --- | --- | ---: | ---: |\n| 甲公司 | C-0001 | 张三 | 138-0000-0001 | 展会 | 11-02 | 1,200 | 320,000 |\n| 乙公司 | C-0002 | 李四 | 139-0000-0002 | 官网 | 11-15 | 860 | 240,000 |\n| **合计** | **—** | **—** | **—** | **—** | **—** | **2,060** | **560,000** |"},
+  {"type": "markdown", "text": "| 客户名称 | 成交概率 | 跟进次数 | 负责人 |\n| --- | ---: | ---: | --- |\n| 甲公司 | 60% | 4 | 王五 |\n| 乙公司 | 35% | 2 | 赵六 |\n| **合计** | **—** | **6** | **—** |"}
+]
+```
+
+**Charts.** You give the data, the units and the chart type; the platform
+picks colours, fonts, axes and number formatting. Never send colours, sizes or
+chart code.
+
+```json
+{"type": "chart", "chart_type": "line", "title": "近 7 天花费", "x_label": "日期",
+ "labels": ["11-20", "11-21", "11-22", "11-23", "11-24", "11-25", "11-26"],
+ "series": [{"name": "花费", "unit": "currency", "axis_label": "花费（元）",
+             "values": [8120.5, 8430, null, 7980, 9015.2, 8760, 8960.4]}],
+ "note": "数据截至 11-27 09:00 (+08) · 11-22 数据未回传"}
+```
+
+| Key | Rule |
+|---|---|
+| `chart_type` | `line`, `bar` or `pie` (drawn as a ring with the total in the middle). Any other type is refused for now |
+| `labels` | 1–31, each non-empty and ≤20 characters: dates (`11-24`) for a series over time, names for categories. Drawn in your order |
+| `series` | `line` / `bar`: 1–3; `pie`: exactly 1. Each is `{name, unit, values, axis_label?}`; `name` and `axis_label` ≤20 characters |
+| `unit` | `currency` (¥), `count`, `ratio` (ROAS 3.18), `percent` (`4.5` means 4.5%). One unit per chart, for every type: all series of a chart share it. Two different units → two charts |
+| `values` | as many as `labels`; raw numbers (`32150.5`, never `"¥3.2万"`), each within ±1e15, or `null`. `null` is missing data and is drawn as a gap; `0` is a real zero. Never write `0` for missing. `pie` takes no `null` and no negative value |
+| `title`, `x_label`, `note` | optional — leave one out rather than sending an empty string, which is refused; `title` / `x_label` ≤20 characters, `note` ≤120. Put the data cut-off time and why a point is missing in `note` — the chart is a snapshot |
+| `fallback_text` | optional, ≤512 characters: one or two sentences with the point, shown where the chart cannot be drawn. Left out, cws-comm writes one from the data |
+
+Per card: at most 2 charts, and tables + charts + images at most 3 together.
+
+Which type to pick (advice, not a rule — the platform only refuses what it
+cannot draw):
+
+| The data | Pick | Not |
+|---|---|---|
+| one number | say it in the conclusion sentence | a single bar |
+| one metric by day, 8 or more points | `line`; `bar` also fits when each day stands alone (spend) | `pie` |
+| one metric by day, 3–7 points | `bar` | — |
+| 2–3 metrics by day, same unit | `line`, one line each | — |
+| metrics by day with different units | one chart per unit, same-unit metrics together | mixing units in one chart |
+| categories compared, up to about 12 | `bar`, sorted largest first before you send it | `line` |
+| shares of a whole, up to 5 parts | `pie` | `pie` when the shares are nearly equal (use `bar`) |
+| details, more than 3 metrics, exact values to look up | a table | forcing it into a chart |
+
+Order inside the card: the conclusion (`markdown`) → charts → tables →
+images → anything else. Do not send the same data both as a chart and as a
+table: the reader can switch a chart to its table view.
+
+**When it is refused** (400, naming `blocks[i]` and the rule), change what the
+error says and send again: aggregate by week or split the period (more than
+31 labels), split into two charts (too many series or units), switch type
+(`bar` or `line` for negative values in a pie; for a type that is not
+supported yet, what the error says: `bar_line` → two line charts,
+`stacked_bar` → `bar`), drop a pie's category that has no data (or
+give it `0` if it really was zero), move a table or chart to a second card (too many per
+card), or send the data as a markdown table. Never drop the chart silently and
+send the rest of the card as if it were complete.
+
+To show the same data another way ("改成饼图"), send a new card; do not edit
+the old one.
+
 ### What you may not put in it
 
 Each of these is refused with the offending field named, not dropped:
@@ -495,7 +679,6 @@ Each of these is refused with the offending field named, not dropped:
 | You pass | Why it is refused |
 |---|---|
 | an option `id` | cws-comm generates ids and returns them as `action_ids`. A dropped `id` would leave you matching the answer against something the server never saw |
-| zero options | the protocol has no interaction type for a card with nothing to choose |
 | `replyTo` / `mentions` | the endpoint has no field for either. A reply-to that vanished looks exactly like one that was never asked for |
 | `fallbackText` | an argument of the retired card API. The card family is `cardKind` (see "Onboarding guide cards" below); `kind` means "what the question is for", consumed by `[CARD]` itself, never a card field |
 | `conversationId` / an org | the endpoint decides the conversation and its org |
@@ -560,7 +743,8 @@ EOF
 🔴 **The partner card is a display card: `[CARD]` without `kind` and
 `askedOf`.** Its only button opens a dialog; cws-comm refuses to record a click on
 it as an answer, so no receipt ever comes back. A display card — no `kind`, no
-`askedOf`, and no option that answers — is sent and nothing is recorded (the
+`askedOf`, and no option that answers, or no options at all — is sent and
+nothing is recorded (the
 output says `display: true, recorded: false`). A `[CARD]` that does carry `kind` /
 `askedOf` but on which no option answers is refused before anything is sent,
 because its pending question would wait forever; and a card without `kind` /
@@ -743,7 +927,7 @@ The same JSON minus `conversationId` goes after `[CARD]` on the reply path;
 
 | Level | Keys | Notes |
 |---|---|---|
-| card | `title`, `summary`, `text` or `blocks`, `fields`, `answerers?`, `group?`, `clientMsgId?` | `blocks` may be empty; block types `text` / `markdown` / `fields` / `quote` / `divider` |
+| card | `title`, `summary`, `text` or `blocks`, `fields`, `answerers?`, `group?`, `clientMsgId?` | `blocks` may be empty; block types `text` / `markdown` / `fields` / `quote` / `divider` / `chart` |
 | question | `key`, `label`, `options`, `description?`, `type?` (`choice`), `selection_mode?` (`single` \| `multiple`), `min_select?`, `max_select?`, `allow_other?` (default `true`, see below) | `key` is `[a-z][a-z0-9_]`, ≤32, unique on the card; `label` is the bare question — the client numbers a multi-question card itself, so never start it with `1.` / `Q1` / `①` / `(1)`. Leave `required` out (see below) |
 | text question | `key`, `type: "text"`, `label`, `description?`, `multiline?`, `min_length?`, `max_length?`, `placeholder?` | no `options`, `selection_mode`, `min_select`, `max_select`, `allow_other` or `recommended` (cws-comm refuses them by name); `allow_other` is not filled in. Single line `max_length` 1–500 (default 200), `multiline: true` 1–4000 (default 2000), ≤3 multi-line per card, all text questions ≤8000 together; lengths count visible characters |
 | option | `label` (or a bare string), `key?`, `description?`, `recommended?`, `exclusive?` | no `id` — cws-comm generates them |
