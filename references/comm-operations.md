@@ -2,13 +2,13 @@
 
 **Purpose**: Agent-initiated IM operations — creating conversations, sending messages, pulling history, checking unread, WS reconnect gap-fill, page search. All commands go through the cws-core BFF down to cws-comm.
 
-> The reply-form rule — **decide the form first: if what you need back is one of a few fixed options, ask it as a card; then the path: every message you send goes through `c4-send` — text as text, a card as `[CARD]{…}`, a structured message as `[STRUCTURED]{…}`** — lives in `SKILL.md` ("Replying: decide the FORM first, then the path"); which thread sends into which conversation is SKILL.md "Session Groups and Sending". Both are always loaded. This Layer-3 doc covers the mechanics.
+> The reply-form rule — **decide the form first: if what you need back is one of a few fixed options, ask it as a card; then the path: every message you send goes through `c4-send` — text as text, a card as `[CARD]{…}`, a structured message as `[STRUCTURED]{…}`** — lives in `SKILL.md` ("Replying: decide the FORM first, then the path", always loaded) with the details in [Reply Cards](reply-cards.md); which thread sends into which conversation is [Session Groups](session-groups.md). This Layer-3 doc covers the mechanics.
 >
 > 🔴 **`comm.send`, `comm.send_card`, `comm.ask` and `comm.ask_card` are deprecated.** They still send in openmax 2.35.x and print a warning; from 2.36.0 they refuse. They bypass C4 (no conversation-log row, no check of which thread owns the conversation). Their replacements: plain text or `[STRUCTURED]{…}` for `comm.send`, a display `[CARD]{…}` for `comm.send_card`, a question `[CARD]{…}` for `comm.ask` / `comm.ask_card` — all through `c4-send.js openmax '<endpoint>'`. Their parameters are documented below only as the payload fields of those bodies.
 
 **When to load this document**:
 
-- Want to proactively DM / create a group to communicate with a person or a group of people (`comm.create_dm` / `comm.create_group`, then the first message through that conversation's thread — SKILL.md "Session Groups and Sending")
+- Want to proactively DM / create a group to communicate with a person or a group of people (`comm.create_dm` / `comm.create_group`, then the first message through that conversation's thread — [Session Groups](session-groups.md))
 - Need to send a structured message, explicit mentions, metadata, a fallback text or already-uploaded files (`[STRUCTURED]{…}` through `c4-send`)
 - Pull historical message context (`comm.get_messages` / `comm.get_message`)
 - Check a conversation's unread count or fill gaps after a WS reconnect (`comm.unread` / `comm.sync`)
@@ -27,7 +27,7 @@
 - Before calling, first run `core.me` to get the current `member_id`; when creating a DM / Group it is the implicit "me"
 - Before a DM, first run `core.member_list` to find the other party's member_id
 - To send an image / file, prefer the outbound path `c4-send.js openmax <conv> "[MEDIA:image]/abs/path"` (see `as-operations.md`; the tag must start the message, and a `[MENTIONS]` line right after the path @s people with it — see "Sending a file or image that @s someone"). To attach a file already uploaded with `as.upload` (IM mode), reference the returned **`artifactId`** — not `mediaId` — in a `[STRUCTURED]` body (see "Sending a message with an attachment" below)
-- Full parameter dependency tree, see [`SKILL.md` Efficiency Shortcuts > Parameter Resolution](../SKILL.md)
+- Full parameter dependency tree, see [Message Context](message-context.md) "Parameter Resolution"
 
 ---
 
@@ -58,7 +58,7 @@ Real-time event push (`message.created`, etc.) goes over WebSocket, handled by `
 | ✅ | `comm.create_group` | Create a group; self + participantIds form the member list; name ≤200 characters (refused locally, cws-core 422 beyond) | `{title, participantIds[]}` | `POST /api/v1/conversations/groups` |
 | ✅ | `comm.get_conversation` | Get details of a single conversation | `{conversationId, org?}` | `GET /api/v1/conversations/{id}` |
 | ✅ | `comm.update_group` | Rename a group or change its description (group owner/admin only, enforced server-side: 403 otherwise, 404 if not a member or not a group; `name` at most 200 characters — refused locally, the server answers 422 beyond; `description: ""` clears it; at least one of `name` / `description`; never sends metadata) | `{conversationId, name?, description?, org?}` | `PATCH /api/v1/conversations/{id}` |
-| Available | `comm.set_topic_title` | Set a topic's title (SKILL.md "Topic Titles" says when and how to read the answer). Non-empty, at most 20 characters (refused locally). The server decides who may retitle and answers with a `code`, passed through in the error JSON: `SUBCONVERSATION_OWNER_NOT_ALLOWED` (403) for an app's conversation, `COMM_SUBCONVERSATION_ARCHIVED` (409) for an archived topic, 404 when it is not a sub-conversation you are in; where the platform protects a title a person set, an Agent's retitle is refused with `COMM_TOPIC_TITLE_SET_BY_USER` (409) | `{conversationId, title, org?}` | `PATCH /api/v1/subconversations/{id}` |
+| Available | `comm.set_topic_title` | Set a topic's title ("Topic titles: when to set one" below says when and how to read the answer). Non-empty, at most 20 characters (refused locally). The server decides who may retitle and answers with a `code`, passed through in the error JSON: `SUBCONVERSATION_OWNER_NOT_ALLOWED` (403) for an app's conversation, `COMM_SUBCONVERSATION_ARCHIVED` (409) for an archived topic, 404 when it is not a sub-conversation you are in; where the platform protects a title a person set, an Agent's retitle is refused with `COMM_TOPIC_TITLE_SET_BY_USER` (409) | `{conversationId, title, org?}` | `PATCH /api/v1/subconversations/{id}` |
 
 `participantIds` must be a UUID array. DM uses a single `participantId` (no `title`); group uses multiple + `title`.
 
@@ -290,7 +290,7 @@ options that need a description, a recommendation or "other", more than 5
 options, one particular person answering in a group, an answer that goes into
 long-term memory or decides a fair amount of follow-up work — is a choice form
 instead (see "Choice forms" below), which offers "other" by default. Nothing
-converts one into the other: the receipts differ, so the Agent picks (SKILL.md
+converts one into the other: the receipts differ, so the Agent picks ([Reply Cards](reply-cards.md)
 "Which card").
 
 You do not build the card. You state what you want — a title, a body, the
@@ -378,7 +378,7 @@ the `text` was dropped — which left the caller who passed both, and therefore
 believed both were shown, with no way to find out otherwise.
 
 A `text` block is shown verbatim, not as Markdown; for formatting use a
-`markdown` block (which block carries what: SKILL.md, "Writing the card").
+`markdown` block (which block carries what: [Reply Cards](reply-cards.md), "Writing the card").
 
 cws-comm's block vocabulary:
 
@@ -780,7 +780,7 @@ EOF
 ```
 
 A question you open yourself in another conversation is the same body, sent
-by that conversation's thread (SKILL.md "Session Groups and Sending").
+by that conversation's thread ([Session Groups](session-groups.md)).
 
 Upgrading is what this card is asking for, so that option declares
 `style: "primary"` and the other one declares nothing — which is what makes it
@@ -912,7 +912,7 @@ A choice form asks one or more questions and is submitted once: the member
 selects, then presses the platform's own Submit button. It is the card for any
 question with options — one single-select question is a one-question form —
 and for several questions at once, options that need a description or a
-"recommended" tag, or when only certain people may answer (see SKILL.md). Contract: wsb#602 / OPENM-833 form-card
+"recommended" tag, or when only certain people may answer (see [Reply Cards](reply-cards.md)). Contract: wsb#602 / OPENM-833 form-card
 contract v1, §2.1 (request) and §1.8 (receipt).
 
 ```bash
@@ -948,7 +948,7 @@ Since "其他" is always there, never add an option of your own that means
 "other" (「其他情况」, 「有问题要改（请在其他里说）」): it shows the same entry
 twice. An acceptance card offers 「验收通过」 and 「不通过」 (at least 2 options per
 question; "其他" does not count) with "其他" on for the reason
-(SKILL.md "Writing a choice form").
+([Reply Cards](reply-cards.md) "Writing a choice form").
 
 **No secrets in typed answers.** A text question, and a choice question with
 "other" (every one unless `allow_other: false`), whose `key`, `label`,
@@ -979,7 +979,7 @@ bracketed suffix on the label: not 「（选 2–3 项）」, 「至少 2 项，
 Every count and length limit is cws-comm's: 1–10 questions, 2–10 options on a
 one-question card and 2–5 per question otherwise, labels ≤80 / options ≤64.
 A refusal names the field and the limit; rephrase rather than truncate (see
-SKILL.md).
+[Reply Cards](reply-cards.md)).
 
 `kind`, `askedOf` and `meta` are `[CARD]`'s own, exactly as for choice cards.
 `askedOf` may be one member id or a list, and defaults to `answerers` (an
@@ -1065,7 +1065,7 @@ question with no text included), or
 counts; it does not say the answer is complete. What to do with gaps — one follow-up
 card with only those questions (or a question in the chat) when the answer is needed to
 continue, asked once; otherwise only the parts that do not depend on them, the rest left
-undecided — is in SKILL.md ("Acting on an answer").
+undecided — is in [Reply Cards](reply-cards.md) ("Acting on an answer").
 
 `actionable` means: the submitter is in `askedOf`, the answer arrived inside
 the 30-day window, every id, "other" key and text key belongs to the card
@@ -1102,15 +1102,30 @@ where a card that expired without any receipt shows up.
 Receipts are still de-duplicated on `origin.message_id`: one card, one
 receipt, whatever the number of questions.
 
+## Topic titles: when to set one
+
+Moved verbatim from SKILL.md "Topic Titles" (#868).
+
+A topic is a sub-conversation people open on a message (or as a new topic in a DM with you); the topic list shows its title, and until someone sets one, the start of the root message. A message carrying `<subconversation-context>` is a sub-conversation: a topic, or an app's own conversation, which has no title for you to set. On a multi-session Core the `reply via` endpoint tells them apart (`|type:group-topic` / `|type:dm-topic` is a topic, `|type:sub` an app's conversation); otherwise you cannot tell beforehand, and the answer to the call does.
+
+- **When:** after your first reply in a sub-conversation, and again when the discussion clearly turns to a different subject. One phrase of at most 20 characters, in the conversation's language, naming the subject of the whole topic (with a root message, cover the root message too, not just the latest turn): `comm.set_topic_title {"conversationId":"<topic id>","title":"<phrase>"}`. The topic id is the conversation id at the start of the `reply via` endpoint.
+- **Read the answer's `code`, not its status:**
+  - `COMM_TOPIC_TITLE_SET_BY_USER`: a person set this title. Theirs wins; never retitle this topic again.
+  - `SUBCONVERSATION_OWNER_NOT_ALLOWED`: not a topic (an app's conversation). Never call it for this conversation again.
+  - `COMM_SUBCONVERSATION_ARCHIVED`: the topic is read-only. Leave it.
+  - Anything else (another 4xx, a 5xx, no answer): skip it this time. Do not retry or reword; the next clear change of subject is the next chance.
+- Set the title silently; do not mention it in the chat.
+- Topics only. An ordinary DM or group has no topic title (renaming a group is `comm.update_group`, and only when someone asks for it).
+
 ## Relationship with SKILL.md
 
-This document is the Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible only for the **command mechanics** of the Comm CLI. The behavioral-surface content below is **in SKILL.md**; this document does not repeat it:
+This document is the Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible only for the **command mechanics** of the Comm CLI. The behavioral-surface content below is **in SKILL.md or the behavioral references it links**; this document does not repeat it:
 
-| What you want to see | Which section of SKILL.md to go to |
+| What you want to see | Where |
 |---|---|
-| When to communicate proactively vs. respond passively via the C4 bridge | [Role Model](../SKILL.md) (Lead can communicate with humans / Worker cannot) |
-| Parameter dependency tree / context anchoring | [Efficiency Shortcuts](../SKILL.md) |
-| General error safeguards (e.g. don't bypass the CLI to curl directly) | [Behavioral Guardrails > Common Mistakes](../SKILL.md) |
+| When to communicate proactively vs. respond passively via the C4 bridge | [Task Lifecycle > Role Model](task-lifecycle.md) (Lead can communicate with humans / Worker cannot) |
+| Parameter dependency tree / context anchoring | [Message Context > Efficiency Shortcuts](message-context.md) |
+| General error safeguards (e.g. don't bypass the CLI to curl directly) | [Common Mistakes](common-mistakes.md) |
 
 ## Comm-Specific Notes
 
