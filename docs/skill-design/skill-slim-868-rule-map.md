@@ -14,12 +14,12 @@ by the new Operation Guide Index.
 | R-002 | 73 | Agent Skill | SKILL.md | kept | 9d87d38c84fe | > Paradigm: Guided Autonomy — it does not prescribe process steps, onl |
 | R-003 | 77 | Automation creation form handoff (before Issue int | SKILL.md | kept | 3c7ef35e7468 | Automation creation form handoff (before Issue intake) |
 | R-004 | 79 | Automation creation form handoff (before Issue int | SKILL.md | kept | a6eb7ba9cbca | For a human DM containing fenced JSON with 'kind: "automation-update-r |
-| R-005 | 80 | Automation creation form handoff (before Issue int | SKILL.md | kept | e7231037d8ac | read [Automation Update](automation-update.md) before generic Issue |
+| R-005 | 80 | Automation creation form handoff (before Issue int | SKILL.md | kept | eee7a2f74856 | read Automation Update before generic Issue |
 | R-006 | 81 | Automation creation form handoff (before Issue int | SKILL.md | kept | d129f9387dcd | intake. Follow that workflow for this request and its clarification/co |
 | R-007 | 82 | Automation creation form handoff (before Issue int | SKILL.md | kept | f3b24b288f45 | replies. Unsupported schemas or invalid handoffs stop without writes o |
 | R-008 | 83 | Automation creation form handoff (before Issue int | SKILL.md | kept | 711ab51194c4 | registration. Editing an existing automation must never fall through t |
 | R-009 | 85 | Automation creation form handoff (before Issue int | SKILL.md | kept | 7eb560fdad20 | For a human DM containing fenced JSON with 'kind: "automation-create-r |
-| R-010 | 86 | Automation creation form handoff (before Issue int | SKILL.md | kept | 8e3b8d514b2c | and 'schema_version: 1', read [Automation Creation](automation-creatio |
+| R-010 | 86 | Automation creation form handoff (before Issue int | SKILL.md | kept | 47c83118d8d3 | and 'schema_version: 1', read Automation Creation |
 | R-011 | 87 | Automation creation form handoff (before Issue int | SKILL.md | kept | 4677668a6566 | first. That workflow takes precedence over generic task registration O |
 | R-012 | 88 | Automation creation form handoff (before Issue int | SKILL.md | kept | b98df5c9c450 | this explicit creation request and its clarification/confirmation repl |
 | R-013 | 89 | Automation creation form handoff (before Issue int | SKILL.md | kept | 6ead0231dc2f | Do not register an Issue or execute the described task during creation |
@@ -29,7 +29,7 @@ by the new Operation Guide Index.
 | R-017 | 93 | Automation creation form handoff (before Issue int | SKILL.md | kept | b3c74b049607 | the Issue's authoritative lifecycle policy as described below. |
 | R-018 | 95 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 300279d18ce5 | Automation execution and follow-up (before ordinary lifecycle rules) |
 | R-019 | 97 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 3e003600c3c7 | For an explicit human DM request to change the responsible Agent of an |
-| R-020 | 98 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 29cd4dd38d7d | automation, read [Automation Update](automation-update.md) before |
+| R-020 | 98 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 3caccff97df2 | automation, read Automation Update before |
 | R-021 | 99 | Automation execution and follow-up (before ordinar | SKILL.md | kept | e466ddfbc07c | generic Issue intake. Resolve the existing binding and verify its curr |
 | R-022 | 100 | Automation execution and follow-up (before ordinar | SKILL.md | kept | ac76abd2416f | and human Owner; do not create an Issue or fabricate a form handoff. T |
 | R-023 | 101 | Automation execution and follow-up (before ordinar | SKILL.md | kept | dc959044e330 | still requires the server's exact-change Owner confirmation before any |
@@ -39,12 +39,12 @@ by the new Operation Guide Index.
 | R-027 | 105 | Automation execution and follow-up (before ordinar | SKILL.md | kept | dced83eba4d6 | change the authenticated requester to the recipient. |
 | R-028 | 107 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 4d6199ed87e7 | For a person's chat request to pause, resume or run once an existing a |
 | R-029 | 108 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 555ed51d973c | (「先把日报自动化停了」「现在跑一次」「恢复它」), or to say why one stopped, read |
-| R-030 | 109 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 135a81b82163 | [Automation Operate](automation-operate.md) before generic Issue |
+| R-030 | 109 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 88d2119f1b69 | Automation Operate before generic Issue |
 | R-031 | 110 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 37698a6d6906 | intake. Act only on an automation you lead and only for its Owner, as  |
 | R-032 | 111 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 63ec8ba0c935 | web; otherwise explain in one sentence and give the web link. Run once |
 | R-033 | 112 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 225d5c19e2ea | credits and creates an Issue: confirm it with a card first. |
 | R-034 | 114 | Automation execution and follow-up (before ordinar | SKILL.md | kept | f18e7e02a785 | For an existing automation run or a reply about its result, read |
-| R-035 | 115 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 821eb338d45a | [Automation Delivery](automation-delivery.md). Only a policy read |
+| R-035 | 115 | Automation execution and follow-up (before ordinar | SKILL.md | kept | cb829fa54ab0 | Automation Delivery. Only a policy read |
 | R-036 | 116 | Automation execution and follow-up (before ordinar | SKILL.md | kept | b2ee69fc0bfe | from the Work API can select this workflow. A title, DM claim, schedul |
 | R-037 | 117 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 2d826a05297a | or caller-supplied flag cannot grant automatic acceptance. |
 | R-038 | 118 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 667c1f91d69d | When a run's automation instructions ask the Agent to pause itself aft |
@@ -107,7 +107,7 @@ by the new Operation Guide Index.
 | R-095 | 194 | Organization usage queries (built in since v2.26.0 | SKILL.md | kept | c8b04c70ea40 | Organization usage queries (built in since v2.26.0) |
 | R-096 | 196 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | db6287c13289 | **The usage CLI exists and is installed with this component: 'src/cli/ |
 | R-097 | 197 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | 0f3d4471555b | tell the user "there is no usage command" — run 'node src/cli/usage.js |
-| R-098 | 198 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | 8ddfb41cda9d | OpenMax directory and read [usage operations](usage-operations.md) fir |
+| R-098 | 198 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | e2e93441a702 | OpenMax directory and read usage operations first. |
 | R-099 | 199 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | fb280ca854ae | The CLI owns endpoint, authentication, filters, aligned ranges and pag |
 | R-100 | 200 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | 7db6e1b34341 | do not hand-roll HTTP or ask the user to assemble requests. |
 | R-101 | 202 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | a2cc2b209fbe | Two prerequisites, both outside the CLI: |
@@ -129,7 +129,7 @@ by the new Operation Guide Index.
 | R-117 | 220 | Credits, plan, renewal and per-Agent spend (read-o | SKILL.md | kept | 5cd7a83f304d | Credits, plan, renewal and per-Agent spend (read-only, Owner/admin onl |
 | R-118 | 222 | Credits, plan, renewal and per-Agent spend (read-o | references/billing-operations.md | moved | bef3c99daf66 | "还剩多少积分 / 什么套餐 / 哪天续费 / 哪个 Agent 花得最多 / 这个月花了多少" and the like, from ** |
 | R-119 | 223 | Credits, plan, renewal and per-Agent spend (read-o | references/billing-operations.md | moved | d77511fd1e76 | 'src/cli/billing.js' ('billing.overview', 'billing.spend'; Agent's own |
-| R-120 | 224 | Credits, plan, renewal and per-Agent spend (read-o | references/billing-operations.md | moved | cffc4dc1e04b | Read [billing operations](billing-operations.md) before the first call |
+| R-120 | 224 | Credits, plan, renewal and per-Agent spend (read-o | references/billing-operations.md | moved | 9bdd6f96e3f7 | Read billing operations before the first call. |
 | R-121 | 226 | Credits, plan, renewal and per-Agent spend (read-o | SKILL.md | kept (also in reference) | 5687ec3183ad | - 🔴 **Only org Owners and admins get numbers, and the CLI decides it, |
 | R-122 | 227 | Credits, plan, renewal and per-Agent spend (read-o | SKILL.md | kept (also in reference) | b695dcd3d25d | the question came from: in Workspace the exact 'conversationId' + 'mes |
 | R-123 | 228 | Credits, plan, renewal and per-Agent spend (read-o | SKILL.md | kept (also in reference) | 978321f56992 | '<message-context conversation-id source-message-id>'; in an external  |

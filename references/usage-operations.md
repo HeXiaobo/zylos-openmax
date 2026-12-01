@@ -179,7 +179,7 @@ Moved verbatim from SKILL.md "Organization usage queries" (#868).
 
 **The usage CLI exists and is installed with this component: `src/cli/usage.js`.** Do not
 tell the user "there is no usage command" — run `node src/cli/usage.js --help` from the
-OpenMax directory and read [usage operations](usage-operations.md) first.
+OpenMax directory and read usage operations first.
 The CLI owns endpoint, authentication, filters, aligned ranges and pagination:
 do not hand-roll HTTP or ask the user to assemble requests.
 

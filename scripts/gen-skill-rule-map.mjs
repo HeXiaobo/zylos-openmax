@@ -37,11 +37,14 @@ export const REWRITTEN = [
 
 /**
  * One comparable unit per line: no heading marks, no indentation, single
- * spaces, and a Markdown link to a reference written relative to its file
- * (`](references/x.md)` in SKILL.md is `](x.md)` inside references/).
+ * spaces, and a Markdown link to a `.md` file reduced to its label: where a
+ * link points is navigation, checked by the link test, not a rule (a moved
+ * line may drop a link to its own file, or spell it relative to references/).
  */
 export function normLine(line) {
-  return line.trim().replace(/^#{1,6}\s+/, '').replace(/\]\(references\//g, '](').replace(/\s+/g, ' ');
+  return line.trim().replace(/^#{1,6}\s+/, '')
+    .replace(/\[([^\]]+)\]\((?:\.\.\/|references\/)?[\w.-]+\.md(?:#[\w-]*)?\)/g, '$1')
+    .replace(/\s+/g, ' ');
 }
 
 /** Fence markers, table rules and other near-empty lines carry no rule. */

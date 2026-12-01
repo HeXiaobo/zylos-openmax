@@ -8,9 +8,8 @@ Everything about Issue-backed work after New-Issue Intake: roles, the Simple and
 
 ## When to load this document
 
-- **MUST** be read before the first `issue.create`, Blueprint or `task.create` of Issue-backed work.
-- When dispatching to another Agent, receiving a Task, or a scheduler event about an Issue / Task.
-- At delivery, acceptance, rejection, termination or activation.
+- **MUST** be read before any action on Issue-backed work (SKILL.md's 🔴 trigger): creating, planning, dispatching or claiming it; a scheduler or Lead ↔ Worker DM about it (dependencies ready, Task done, `issue.idle` — with [Access Control](access-control.md) "System Member" —, `issue.activated`, `issue.terminated`); delivery, acceptance or rejection.
+- Again in a new thread or session before acting on such work.
 
 ## Out of scope for this document
 

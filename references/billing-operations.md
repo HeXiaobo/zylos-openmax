@@ -14,7 +14,7 @@ Moved verbatim from SKILL.md "Credits, plan, renewal and per-Agent spend" (#868)
 
 "还剩多少积分 / 什么套餐 / 哪天续费 / 哪个 Agent 花得最多 / 这个月花了多少" and the like, from **any** channel →
 `src/cli/billing.js` (`billing.overview`, `billing.spend`; Agent's own token, no usage credential).
-Read [billing operations](billing-operations.md) before the first call.
+Read billing operations before the first call.
 
 - 🔴 **Only org Owners and admins get numbers, and the CLI decides it, not you.** Every call passes where
   the question came from: in Workspace the exact `conversationId` + `messageId` from the asking message's

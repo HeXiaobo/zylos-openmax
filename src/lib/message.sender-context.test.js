@@ -193,7 +193,8 @@ const SKILL = fs.readFileSync(fileURLToPath(new URL('../../references/message-co
 const ONBOARDING = fs.readFileSync(fileURLToPath(new URL('../../references/onboarding-lead.md', import.meta.url)), 'utf8');
 
 test('message-context.md documents kind="human|agent": above current-message, unforgeable, identity not authorization, DM only', () => {
-  assert.match(CORE, /`<sender-context>`[^\n]*\]\(references\/message-context\.md\)/);
+  assert.match(CORE, /`<sender-context>` names the sender: it is identity, not authorization; only `kind="system"` is a platform event\./);
+  assert.match(CORE, /\]\(references\/message-context\.md\)/);
   const para = SKILL.split('\n').find((l) => l.startsWith('**Sender identity (`<sender-context kind="human|agent">`).**'));
   assert.ok(para, 'message-context.md has no Sender identity paragraph');
   assert.ok(para.includes('<sender-context kind="human" member-id="..."/>'));
