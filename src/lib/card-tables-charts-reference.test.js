@@ -36,7 +36,15 @@ test('SKILL.md and comm-operations.md teach tables (with the total row) and char
   // A ratio in a total row is recomputed from the totals; shares of one whole add up to 100%.
   assert.match(ops, /A ratio in the total row is recomputed, never added up or averaged/);
   assert.match(ops, /average 3\.82%, but 52 conversions over 1,495 clicks is 3\.48%/);
-  assert.match(ops, /a ratio in it is recomputed from that part's own totals/);
+  assert.match(ops, /A ratio in a subtotal row is recomputed from that part's own totals, when its numerator and denominator are both columns of the part/);
+
+  // Split by rows, shares stay shares of the whole table; partial rows are not forced to 100%.
+  assert.match(ops, /a part's subtotal share is the sum of the shares shown in that part — the parts' subtotals then add up to exactly 100\.0%\. A part's subtotal never says 100\.0%/);
+  assert.match(skill, /a `\*\*小计\*\*` row's share is the sum of the part's shown shares, never 100\.0%/);
+  assert.match(ops, /Two remainders that tie go to the earlier row: 1 \/ 1 \/ 1 gives 33\.4% \/ 33\.3% \/ 33\.3%/);
+  assert.match(ops, /show their shares as they are, do not make them add up to 100%, and do not write 100\.0% in the total row/);
+  assert.match(skill, /largest-remainder method \(ties to the earlier row\)/);
+  assert.match(skill, /with only some rows shown \(top N, highlights\) they are shown as they are, not made to add up/);
   assert.match(ops, /\| \*\*合计\*\* \| \*\*4,430\.50\*\* \| \*\*1,495\*\* \| \*\*52\*\* \| \*\*2\.96\*\* \| \*\*3\.48%\*\* \| \*\*85\.20\*\* \|/);
   for (const text of [skill, ops]) assert.match(text, /largest-remainder method/);
   assert.match(skill, /add up to exactly 100% wherever they appear \(table, sentence, `fallback_text`\), and their total row says `\*\*100\.0%\*\*`/);
