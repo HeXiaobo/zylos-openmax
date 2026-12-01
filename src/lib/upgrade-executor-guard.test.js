@@ -265,13 +265,12 @@ describe('shouldRunMain (pm2 fork-mode entry gate)', () => {
   });
 });
 
-// The fork's versions are all prereleases (`official-3ai.N`), and zylos-core's
-// fetchLatestTag() drops every `-` version unless includePrerelease is set. So
-// discovery (auto-upgrade.js) can find 2.37.102 while an install step
-// without --beta sees nothing, reports "up to date", and fails the subsequent
-// verifyUpgrade(marker.to) — burning that tag into the failed-version cooldown.
+// Fork releases use numeric patch versions. Keep the existing --beta flag on
+// the installer invocation for compatibility with the core CLI's tag selection;
+// numeric patch releases such as 2.37.101 / 2.37.102 do not depend on
+// prerelease inclusion.
 describe('upgrade-executor install argv', () => {
-  it('passes --beta so the install step sees the same prerelease versions discovery found', () => {
+  it('retains --beta on the existing installer invocation', () => {
     const args = buildUpgradeArgs();
     assert.ok(args.includes('--beta'), `argv must include --beta, got ${JSON.stringify(args)}`);
   });

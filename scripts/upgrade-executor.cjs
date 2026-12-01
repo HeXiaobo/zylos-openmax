@@ -720,14 +720,13 @@ function buildFatalMarkerUpdate(err, currentMarker) {
 /**
  * Pure (exported for tests): argv for the install step of an upgrade.
  *
- * `--beta` is required, not optional. `fetchLatestTag()` in zylos-core filters
- * out every version containing `-` unless `{includePrerelease:true}` is passed,
- * and the fork's versions are all `official-3ai.N` — i.e. prereleases. Discovery
- * here (`auto-upgrade.js`) may therefore find `2.37.102` while the install
- * command below, without `--beta`, resolves nothing and reports "up to date".
- * The run would then fail verification on `marker.to` and burn that version into
- * the failed-version cooldown. Passing `--beta` makes the install step look at
- * the same population of versions that discovery looked at.
+ * Keep `--beta` on the existing install path for compatibility with the core
+ * tag-selection behavior. Fork releases now use numeric patch versions such as
+ * `2.37.102`; they are stable versions, not prereleases. Discovery in
+ * `auto-upgrade.js` finds fork tags from the fork repository, and the installer
+ * resolves the selected target through the core upgrade command. The flag is
+ * retained and covered here so future changes do not silently alter that CLI
+ * invocation.
  */
 function buildUpgradeArgs() {
   return ['upgrade', 'openmax', '--yes', '--beta', '--mode', 'overwrite'];

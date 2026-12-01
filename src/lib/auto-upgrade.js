@@ -47,9 +47,9 @@ const SEND_SCRIPT = path.resolve(new URL('../../scripts/send.js', import.meta.ur
 const EXECUTOR_SCRIPT = path.resolve(new URL('../../scripts/upgrade-executor.cjs', import.meta.url).pathname);
 const FAILED_VERSION_PATH = path.join(RUNTIME_DIR, 'upgrade-failed-version');
 // 3ai fork: releases/tags for THIS component are published on HeXiaobo/zylos-openmax,
-// not on the upstream zylos-ai/zylos-openmax. Version strings carry a `-3ai.N`
-// suffix (see compareSemver below). Pointing this at the upstream repo made every
-// box compare its fork build against an official version it never was.
+// not on the upstream zylos-ai/zylos-openmax. Fork builds use numeric patch
+// versions (for example, 2.37.101). Pointing this at the upstream repo made
+// every box compare its fork build against an official version it never was.
 const GITHUB_REPO = 'HeXiaobo/zylos-openmax';
 export const INITIAL_DELAY_MS = 60 * 1000;
 export const DEFAULT_INTERVAL_HOURS = 24;
