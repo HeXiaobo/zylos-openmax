@@ -27,10 +27,20 @@ test('SKILL.md and comm-operations.md teach tables (with the total row) and char
     assert.match(text, /Never drop a field on your own/);
     assert.match(text, /phone numbers/);
   }
-  assert.match(skill, /each split table its own; a cell that does not add up \(ratio, unit price, date, ID\) is `\*\*—\*\*` there/);
+  assert.match(skill, /each split table its own\. A ratio there \(conversion rate, unit price, CPC, ROAS\) is recomputed from the row's totals, never added up or averaged; `\*\*—\*\*`, bold like the rest of the row, only where nothing can be computed/);
   assert.match(ops, /each repeating the first column/);
   assert.match(ops, /those 4 tables go on 2 cards of 2 tables each/);
-  assert.match(ops, /holds a bold dash `\*\*—\*\*` in the total row: a plain `—` is a cell that is not bold/);
+  assert.match(ops, /A cell holds a bold dash `\*\*—\*\*` only when nothing can be computed from the table's own totals/);
+  assert.match(ops, /a plain `—` is a cell that is not bold, and the row is then not read as a total/);
+
+  // A ratio in a total row is recomputed from the totals; shares of one whole add up to 100%.
+  assert.match(ops, /A ratio in the total row is recomputed, never added up or averaged/);
+  assert.match(ops, /average 3\.82%, but 52 conversions over 1,495 clicks is 3\.48%/);
+  assert.match(ops, /a ratio in it is recomputed from that part's own totals/);
+  assert.match(ops, /\| \*\*合计\*\* \| \*\*4,430\.50\*\* \| \*\*1,495\*\* \| \*\*52\*\* \| \*\*2\.96\*\* \| \*\*3\.48%\*\* \| \*\*85\.20\*\* \|/);
+  for (const text of [skill, ops]) assert.match(text, /largest-remainder method/);
+  assert.match(skill, /add up to exactly 100% wherever they appear \(table, sentence, `fallback_text`\), and their total row says `\*\*100\.0%\*\*`/);
+  assert.match(ops, /39\.7% \/ 26\.1% \/ 22\.4% \/ 11\.8% = 100\.0%, where rounding each one gives 39\.8 \+ 26\.1 \+ 22\.4 \+ 11\.8 = 100\.1%/);
   assert.match(ops, /\| \*\*合计\*\* \| \*\*2,210\.50\*\* \| \*\*39,420\*\* \| \*\*1,443\*\* \| \*\*49\*\* \| \*\*—\*\* \|/);
   // A row split's parts are subtotals; the whole-table total goes in the opening sentence.
   for (const text of [skill, ops]) assert.match(text, /`\*\*小计\*\*`/);
