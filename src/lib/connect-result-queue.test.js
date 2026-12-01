@@ -41,6 +41,84 @@ const result = (over = {}) => ({
   requestId: 'req-1', status: 'connected', detail: '', ...over,
 });
 
+test('an online wake sends the exact Computer Use receipt once with a concurrent retry', async () => {
+  let finish;
+  const wait = new Promise(resolve => { finish = resolve; });
+  const sent = [];
+  const q = makeQueue({ async sendResult(item) { sent.push(item.bindingId); await wait; } });
+  const computer = result({ kind: 'computer-connected', memberId: 'agent-1' });
+  q.queue(computer);
+  q.queue(result({ bindingId: 'other' }));
+  assert.equal(await q.resendComputerConnection({ ...computer, memberId: 'another-agent' }), false);
+  const immediate = q.resendComputerConnection(computer);
+  const periodic = q.resend();
+  assert.deepEqual(sent, ['bind-1']);
+  finish();
+  assert.equal(await immediate, true);
+  await periodic;
+  assert.deepEqual(sent, ['bind-1', 'other']);
+  assert.deepEqual(q.read(), []);
+});
+
+test('a failed immediate report remains queued for the next retry', async () => {
+  const q = makeQueue({ failSend: true });
+  const computer = result({ kind: 'computer-connected', memberId: 'agent-1' });
+  q.queue(computer);
+  const stored = q.read();
+  assert.equal(await q.resendComputerConnection(computer), false);
+  assert.deepEqual(q.read(), stored);
+});
+
+test('online wakes share a fresh delivery when the periodic attempt already read offline', async () => {
+  let finishOfflineAttempt;
+  const finish = new Promise(resolve => { finishOfflineAttempt = resolve; });
+  let online = false;
+  const sampled = [];
+  const posted = [];
+  const q = makeQueue({ async sendResult(item) {
+    const wasOnline = online;
+    sampled.push(wasOnline);
+    if (!wasOnline) {
+      await finish;
+      throw new Error('Device not online yet');
+    }
+    posted.push(item.requestId);
+  } });
+  const computer = result({ kind: 'computer-connected', memberId: 'agent-1' });
+  q.queue(computer);
+  const periodic = q.resend();
+  assert.deepEqual(sampled, [false]);
+
+  online = true;
+  const firstWake = q.resendComputerConnection(computer);
+  const secondWake = q.resendComputerConnection(computer);
+  finishOfflineAttempt();
+  assert.deepEqual(await Promise.all([firstWake, secondWake]), [true, true]);
+  await periodic;
+  assert.deepEqual(sampled, [false, true]);
+  assert.deepEqual(posted, ['req-1']);
+  assert.deepEqual(q.read(), []);
+});
+
+test('a completed event delivery is skipped by a periodic retry with an older snapshot', async () => {
+  let finishOther;
+  const wait = new Promise(resolve => { finishOther = resolve; });
+  const sent = [];
+  const q = makeQueue({ async sendResult(item) {
+    sent.push(item.bindingId);
+    if (item.bindingId === 'other') await wait;
+  } });
+  const computer = result({ kind: 'computer-connected', memberId: 'agent-1' });
+  q.queue(result({ bindingId: 'other' }));
+  q.queue(computer);
+  const periodic = q.resend();
+  assert.equal(await q.resendComputerConnection(computer), true);
+  finishOther();
+  await periodic;
+  assert.deepEqual(sent, ['other', 'bind-1']);
+  assert.deepEqual(q.read(), []);
+});
+
 // --- persisting --------------------------------------------------------------
 
 test('missing queue file reads as empty and does not throw', () => {

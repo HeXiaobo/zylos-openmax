@@ -10,6 +10,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { configuredHttpsBaseUrl, publicBaseUrlFromEnv, readZylosEnvValue, resolveAgentBaseUrl } from './agent-domain.js';
+import { resolveReleasesUrl, shouldAttachToken } from './auto-upgrade.js';
 import { readPm2Statuses } from './channel-connector.js';
 
 const CHANNEL = 'computer-remote';
@@ -18,6 +19,7 @@ const RELEASE_REPO = 'zylos-ai/zylos-computer-remote';
 const AGENT_PATH = '/v1/workspace-enrollment';
 const CORE_PATH = '/connect/computer-use/connections';
 const TIMEOUT = 15_000;
+const WAIT_ONLINE_TIMEOUT = 80_000;
 const HIDE_RPC_BODY = { sensitiveBody: true };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UUID_NIL = '00000000-0000-0000-0000-000000000000';
@@ -72,7 +74,7 @@ export function createComputerRemoteLocalClient({
   fsDep = fs,
   request = http.request,
 } = {}) {
-  return async (method, route, body) => {
+  return async (method, route, body, { timeoutMs = TIMEOUT } = {}) => {
     let token;
     let port = 3805;
     try {
@@ -98,7 +100,7 @@ export function createComputerRemoteLocalClient({
         path: route,
         method,
         agent: false,
-        signal: AbortSignal.timeout(TIMEOUT),
+        signal: AbortSignal.timeout(timeoutMs),
         headers: {
           'X-Computer-Remote-Token': token,
           ...(payload === undefined ? {} : {
@@ -202,7 +204,6 @@ export function createComputerRemoteConnector({
   postForOrg,
   apiPath,
   env = process.env,
-  readEnrollmentVersion = () => readZylosEnvValue('COMPUTER_REMOTE_ENROLLMENT_VERSION'),
   resolvePublicBase = createPublicBaseResolver({ getForOrg, apiPath, env }),
   remote = createComputerRemoteLocalClient(),
   remoteStateAbsent = () => noLocalRemoteState(env),
@@ -211,11 +212,14 @@ export function createComputerRemoteConnector({
   now = Date.now,
   wait = sleep,
   persistConnectedCheck = () => {},
+  reportConnectedNow,
   log = () => {},
   warn = () => {},
 }) {
   const running = new Map();
-  let ensureInFlight;
+  const onlineWaiters = new Map();
+  let releaseInFlight;
+  let installInFlight;
   let restartInFlight;
 
   async function componentInfo() {
@@ -255,25 +259,59 @@ export function createComputerRemoteConnector({
     return restartInFlight;
   }
 
-  async function ensureService() {
-    if (!ensureInFlight) ensureInFlight = (async () => {
-      const info = await componentInfo();
-      if (!info) {
-        const version = env.COMPUTER_REMOTE_ENROLLMENT_VERSION ?? readEnrollmentVersion();
-        // Releases through 0.1.6 predate Workspace enrollment. The operator
-        // supplies an exact, reviewed version once a supported release exists.
-        if (typeof version !== 'string' || !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)
-            || /^v0\.(?:0\.\d+|1\.[0-6])$/.test(version)) {
-          throw localError('remote_install_version_required');
-        }
+  async function latestEnrollmentRelease() {
+    let release;
+    try {
+      const url = await resolveReleasesUrl({ repo: RELEASE_REPO, env, fetchFn: fetchImpl });
+      const headers = { Accept: 'application/vnd.github+json' };
+      const token = env.GITHUB_TOKEN || env.GH_TOKEN;
+      if (token && shouldAttachToken(url, env)) headers.Authorization = `Bearer ${token}`;
+      const response = await fetchImpl(url, {
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(TIMEOUT),
+      });
+      if (response.ok) release = await response.json();
+    } catch {
+      throw localError('remote_release_unavailable');
+    }
+    const version = release?.tag_name;
+    if (release?.draft !== false || release?.prerelease !== false ||
+        typeof version !== 'string' || !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)) {
+      throw localError('remote_release_unavailable');
+    }
+    // Releases through 0.1.6 predate enrollment. Qualify a future major
+    // release before allowing it in unattended Workspace pairing.
+    if (!version.startsWith('v0.') || /^v0\.(?:0\.\d+|1\.[0-6])$/.test(version)) {
+      throw localError('remote_enrollment_unsupported');
+    }
+    return version;
+  }
+
+  async function ensureService(confirmInstall) {
+    // Registration can become visible before the authorized installer starts Remote.
+    if (installInFlight) return installInFlight;
+    const info = await componentInfo();
+    if (installInFlight) return installInFlight;
+    if (info) {
+      if (info.service.status === 'stopped') return restartStopped();
+      return waitUntilHealthy();
+    }
+    releaseInFlight ??= latestEnrollmentRelease().finally(() => { releaseInFlight = null; });
+    const version = await releaseInFlight;
+    if (!await confirmInstall()) throw localError('invalid_prepare_input');
+    installInFlight ??= (async () => {
+      // Another authorized request may have finished installation during this
+      // request's confirmation. Read the service again before acting.
+      const installed = await componentInfo();
+      if (!installed) {
         await execFile('zylos', ['add', `${RELEASE_REPO}@${version}`, '--yes'], { timeout: 180_000 });
-      } else if (info.service.status === 'stopped') {
+      } else if (installed.service.status === 'stopped') {
         return restartStopped();
       }
-      // An already-online service is never restarted or automatically upgraded.
       await waitUntilHealthy();
-    })().finally(() => { ensureInFlight = null; });
-    return ensureInFlight;
+    })().finally(() => { installInFlight = null; });
+    return installInFlight;
   }
 
   // Keep terminal Core responses distinct from refusals from the local lane.
@@ -346,9 +384,16 @@ export function createComputerRemoteConnector({
     const current = await input(meta, 'prepare');
     if (current.public_key !== initial.public_key || current.device_name !== initial.device_name) return;
 
-    try { await ensureService(); }
+    try {
+      await ensureService(async () => {
+        const confirmed = await input(meta, 'prepare');
+        return confirmed.public_key === initial.public_key && confirmed.device_name === initial.device_name;
+      });
+    }
     catch (error) {
-      const refusal = error?.code === 'remote_install_version_required' ? error.code : prepareRefusal(error);
+      if (error?.terminalCoreResponse) throw error;
+      const refusal = ['remote_release_unavailable', 'remote_enrollment_unsupported', 'invalid_prepare_input'].includes(error?.code)
+        ? error.code : prepareRefusal(error);
       await failPrepare(meta, refusal || 'remote_unavailable');
       return;
     }
@@ -389,6 +434,7 @@ export function createComputerRemoteConnector({
         ok: true, remote_url: base, ticket: result.ticket, expires_at: result.expires_at,
       });
       log(`computer-remote prepare reported binding=${meta.bindingId}`);
+      watchForOnline(meta);
     } catch (error) {
       if (error.terminalCoreResponse) {
         // Compensate this exact unconsumed request only, never a different
@@ -399,6 +445,27 @@ export function createComputerRemoteConnector({
       // repushes the same operation or our connected reconciliation follows.
       warn(`computer-remote prepare result not confirmed binding=${meta.bindingId}`);
     }
+  }
+
+  function watchForOnline(meta) {
+    if (!reportConnectedNow) return;
+    const key = `${meta.orgId}:${meta.bindingId}:${meta.requestId}`;
+    if (onlineWaiters.has(key)) return;
+    const query = new URLSearchParams(localPayload(meta));
+    const watch = (async () => {
+      try {
+        const online = await remote('GET', `${AGENT_PATH}/wait-online?${query}`, undefined,
+          { timeoutMs: WAIT_ONLINE_TIMEOUT });
+        if (online?.state === 'paired' && online.online === true && validId(online.device_id)) {
+          await reportConnectedNow(meta);
+        }
+      } catch (error) {
+        // Older Remote versions and transient errors leave the durable retry
+        // record in place. Avoid raw errors from the authenticated local lane.
+        if (![404, 409, 410].includes(error?.status)) warn(`computer-remote online watch interrupted binding=${meta.bindingId}`);
+      }
+    })().finally(() => onlineWaiters.delete(key));
+    onlineWaiters.set(key, watch);
   }
 
   async function revoke(meta) {
