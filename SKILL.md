@@ -301,11 +301,11 @@ COCO_ORG_ID=<org-context org-id> node .../kb.js ...
 
 ## State Machine
 
-Issue: BACKLOG → IN_PROGRESS ⇄ PENDING_PLAN → DELIVERED → ACCEPTED, or TERMINATED (final). Task: PENDING → ASSIGNED (claim) → RUNNING (`task.start`, dependency gate) → DONE / FAILED / CANCELLED. Completion: `attempt.transition` → completion `comment.create` → `task.transition` → `issue.deliver`.
+Issue: BACKLOG → IN_PROGRESS ⇄ PENDING_PLAN; IN_PROGRESS → DELIVERED → ACCEPTED, or TERMINATED (final). Task: PENDING → ASSIGNED (claim) → RUNNING (`task.start`, dependency gate) → DONE / FAILED / CANCELLED. Completion: `attempt.transition` → completion `comment.create` → `task.transition` → `issue.deliver`.
 
 ## Behavioral Guardrails
 
-Hard actions (full text: Task Lifecycle): intake first; explicit Project / KB; notify every state change and result; continue by priority; owner acceptance, never on your own (rejected: clarify → `issue.resume` → re-plan); two-way DM permission before dispatch; a Blueprint per Issue; all Steps at once with `assigneeId`; read upstream completion comments before `task.start`; termination cleanup with the human; `issue.activated` = plan now, never ask whether to start; new backlog Issue = ask its owner for missing requirements.
+Issue-backed hard actions (full text: Task Lifecycle): intake first; explicit Project / KB; notify every state change and result; continue by priority; owner acceptance, never on your own (rejected: clarify → `issue.resume` → re-plan); two-way DM permission before dispatch; a Blueprint per Issue; all Steps at once with `assigneeId`; read upstream completion comments before `task.start`; termination cleanup with the human; `issue.activated` = plan now, never ask whether to start; new backlog Issue = ask its owner for missing requirements.
 
 On a CLI error, a 404 / 501 or a write into a deleted knowledge base, read [Common Mistakes](references/common-mistakes.md).
 

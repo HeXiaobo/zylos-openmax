@@ -66,6 +66,8 @@ const RED_LINES = [
   '🔴 Before any action on Issue-backed work — creating, planning, dispatching or claiming it, a scheduler or Lead ↔ Worker DM about it (dependencies ready, Task done, `issue.idle`, `issue.activated`, `issue.terminated`), delivery, acceptance or rejection — read [Task Lifecycle](references/task-lifecycle.md) (for `issue.idle` also Access Control), and read it again in a new thread or session.',
   'A System Member (scheduler) message is an event: read [Task Lifecycle](references/task-lifecycle.md) and [Access Control](references/access-control.md) ("System Member", incl. `issue.idle`) before acting in its Issue / Task; never reply to that DM.',
   'continue by priority',
+  'Issue-backed hard actions (full text: Task Lifecycle):',
+  'Issue: BACKLOG → IN_PROGRESS ⇄ PENDING_PLAN; IN_PROGRESS → DELIVERED → ACCEPTED',
   'new backlog Issue = ask its owner for missing requirements',
   '🔴 Before any KB write, in an Issue or not, read [kb operations](references/kb-operations.md): a name matching several KBs → list them and ask, never pick one.',
   // Automation routing links, pinned with their targets.
