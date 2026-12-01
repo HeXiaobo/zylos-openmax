@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **KB page bodies stay out of the `[rpc]` log and stdout echoes.** Page create, content write, content read, revision read, revision restore (`kb.page_restore`) and freeze (`kb.page_freeze`) hide the `body` field in the `[rpc]` request / response lines (stdout and `COCO_RPC_LOG_FILE`); content write, revision restore and freeze no longer print back the stored body: `body_bytes` stands in for it. `kb.page_get` / `kb.page_content` / `kb.page_revision` still print the body unless `saveTo` is given (that is what they are for).
 - **An empty `bodyFile` is refused.** An empty file or empty stdin (e.g. a failed command upstream) answers 400 and sends nothing, instead of writing an empty revision; clearing a page takes an explicit `body: ""`. `putForOrg` passes `logRedactKeys` through like `getForOrg` / `postForOrg`.
 
+## [2.39.1] - 2026-12-02
+
+### Summary
+
+- Fork release based on official OpenMax **2.39.0**. This is the fork's version `2.39.1`; it is not official OpenMax `2.39.1`.
+
+### Changed
+
+- **Merged upstream work in PR #15** (`446a4d9`): card split-table rules and rounding guidance from #341/#343, plus automatic installation of the latest stable Computer Remote from #342.
+- **Retained fork patches:** fork update discovery and numeric version ordering; updates target `HeXiaobo/zylos-openmax`; and scheduled-task inventory remains opt-in to avoid uploading machine-wide schedule data without an explicit deployment choice.
+
 ## [2.39.0] - 2026-11-28
 
 ### Summary
