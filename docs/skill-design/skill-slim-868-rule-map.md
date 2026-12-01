@@ -181,7 +181,7 @@ by the new Operation Guide Index.
 | R-169 | 291 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 513d4fd3ad59 | [CARD]{"kind":"component-upgrade","askedOf":"<member id>","title":"要升级 |
 | R-170 | 295 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | fa62df2e64dd | The JSON fields are 'kind', 'askedOf', 'meta?' and the card fields ('r |
 | R-171 | 297 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 287debda3635 | 🔴 **Inline JSON, never a path to a file holding it.** The reply path  |
-| R-172 | 299 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | c7df5670ab07 | - **A leading '[OM-RUN r_…]' on an inbound message is a transport mark |
+| R-172 | 299 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | c7df5670ab07 | - **A leading '[OM-RUN r_…]' on an inbound message is a transport mark |
 | R-173 | 301 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 94fc87e6d27e | - **A card in a conversation nothing routed you to** (a question you o |
 | R-174 | 303 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | ded36c49cda7 | Plain text is still right when the answer is NOT a fixed choice: a sin |
 | R-175 | 304 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 2ac88633a019 | nothing to choose next to it, a long list, or anything needing a typed |
