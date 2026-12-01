@@ -500,7 +500,7 @@ checks none of them.
 **Tables.**
 
 ```json
-{"type": "markdown", "text": "11-26 花费 ¥8,960，转化 212，ROAS 最高的是品牌词-A。\n\n| 广告系列 | 花费（¥） | 展示 | 点击 | 转化 | ROAS |\n| --- | ---: | ---: | ---: | ---: | ---: |\n| 品牌词-A | 1,230.00 | 21,400 | 842 | 31 | 3.2 |\n| 竞品词-B | 980.50 | 18,020 | 601 | 18 | 1.9 |\n| **合计** | **8,960.40** | **152,300** | **6,115** | **212** | **—** |"}
+{"type": "markdown", "text": "11-26 花费 ¥2,210.50，转化 49，ROAS 最高的是品牌词-A。\n\n| 广告系列 | 花费（¥） | 展示 | 点击 | 转化 | ROAS |\n| --- | ---: | ---: | ---: | ---: | ---: |\n| 品牌词-A | 1,230.00 | 21,400 | 842 | 31 | 3.2 |\n| 竞品词-B | 980.50 | 18,020 | 601 | 18 | 1.9 |\n| **合计** | **2,210.50** | **39,420** | **1,443** | **49** | **—** |"}
 ```
 
 - One sentence with the conclusion first, then the table, with a blank line
@@ -536,6 +536,15 @@ checks none of them.
   a ratio, a unit price, a date, an ID, text — holds a bold dash `**—**` in
   the total row: a plain `—` is a cell that is not bold, and the row is then
   not read as a total. A table with no column that adds up has no total row.
+  Split by columns, every part has all the rows, so each part's total row is
+  the full total.
+- **Split by rows, a part ends with a subtotal.** More than 20 rows → split
+  the rows, in their order, into tables of at most 20 that each repeat the
+  header (45 rows: 20 + 20 + 5, so 3 tables on 2 cards); no row is left out.
+  Each part's last row is a subtotal of its own rows, written like a total
+  row with `**小计**` in its first cell — never `**合计**`, which would pass a
+  part off as the whole. The full-table total goes in the opening conclusion
+  sentence (「共 45 行，预计成交合计 ¥2,350,000」).
 - Number columns are right-aligned with `---:`. You write every number the way
   it should read — thousands separators, currency sign, decimals — and the unit
   goes in the column header (`花费（¥）`), not in each cell.

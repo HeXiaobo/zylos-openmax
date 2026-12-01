@@ -31,5 +31,9 @@ test('SKILL.md and comm-operations.md teach tables (with the total row) and char
   assert.match(ops, /each repeating the first column/);
   assert.match(ops, /those 4 tables go on 2 cards of 2 tables each/);
   assert.match(ops, /holds a bold dash `\*\*—\*\*` in the total row: a plain `—` is a cell that is not bold/);
-  assert.match(ops, /\| \*\*合计\*\* \| \*\*8,960\.40\*\* \| \*\*152,300\*\* \| \*\*6,115\*\* \| \*\*212\*\* \| \*\*—\*\* \|/);
+  assert.match(ops, /\| \*\*合计\*\* \| \*\*2,210\.50\*\* \| \*\*39,420\*\* \| \*\*1,443\*\* \| \*\*49\*\* \| \*\*—\*\* \|/);
+  // A row split's parts are subtotals; the whole-table total goes in the opening sentence.
+  for (const text of [skill, ops]) assert.match(text, /`\*\*小计\*\*`/);
+  assert.match(skill, /each part ends with a `\*\*小计\*\*` row for its own rows \(never `\*\*合计\*\*`\), and the opening sentence gives the full-table total/);
+  assert.match(ops, /The full-table total goes in the opening conclusion sentence/);
 });
