@@ -116,8 +116,8 @@ const DEFAULT_API_BASE = 'https://api.github.com';
 // Build `<base>/repos/<repo>/releases/latest`, tolerating a trailing slash (or
 // several) on the base so both `https://host` and `https://host/gh-api/` join
 // cleanly.
-function releasesLatestUrl(base) {
-  return `${base.replace(/\/+$/, '')}/repos/${GITHUB_REPO}/releases/latest`;
+function releasesLatestUrl(base, repo) {
+  return `${base.replace(/\/+$/, '')}/repos/${repo}/releases/latest`;
 }
 
 // A single ZYLOS_UPSTREAM_TRUST_HOSTS entry is an exact `host[:port]` token:
@@ -137,8 +137,8 @@ function isValidHostToken(tok) {
 // force. An unset or blank env is the normal "no trust" case (empty set, no
 // warning). Warnings never echo the raw value. This mirrors the trust
 // convention catalog/runtime uses when injecting the mirror config.
-export function parseTrustHosts() {
-  const raw = process.env.ZYLOS_UPSTREAM_TRUST_HOSTS;
+export function parseTrustHosts(env = process.env) {
+  const raw = env.ZYLOS_UPSTREAM_TRUST_HOSTS;
   if (!raw || !raw.trim()) return new Set(); // unset / blank → no trust (normal)
   const hosts = [];
   for (const part of raw.split(',')) {
@@ -195,26 +195,26 @@ function isTrustedHost(urlStr, trusted) {
 // path into the query/fragment — or when it embeds credentials / is non-https.
 // Building from `origin + pathname` guarantees no un-normalized raw artifact
 // (stray whitespace, `?`, `#`) can ever reach the final target URL.
-function buildValidatedReleasesUrl(base) {
+function buildValidatedReleasesUrl(base, repo) {
   if (typeof base !== 'string') return null;
   if (base !== base.trim()) return null;                     // surrounding whitespace
   if (/[\s\x00-\x1f\x7f]/.test(base)) return null;           // any whitespace / control char
   if (base.includes('?') || base.includes('#')) return null; // query/fragment marker (even empty)
   const u = safeHttpsUrl(base);
   if (!u || u.search || u.hash) return null;
-  return releasesLatestUrl(`${u.origin}${u.pathname}`);
+  return releasesLatestUrl(`${u.origin}${u.pathname}`, repo);
 }
 
 // Token-attachment boundary. Attach GITHUB_TOKEN/GH_TOKEN ONLY when the resolved
 // target is (a) official GitHub (api.github.com) or (b) an explicitly
 // authorized https exact host[:port] in ZYLOS_UPSTREAM_TRUST_HOSTS. Never for
 // an http:// URL, a URL with embedded credentials, or an unauthorized host/port.
-export function shouldAttachToken(urlStr) {
+export function shouldAttachToken(urlStr, env = process.env) {
   const u = safeHttpsUrl(urlStr);
   if (!u) return false;
   const host = u.host.toLowerCase();
   if (host === 'api.github.com') return true;
-  return parseTrustHosts().has(host);
+  return parseTrustHosts(env).has(host);
 }
 
 /**
@@ -228,8 +228,8 @@ export function shouldAttachToken(urlStr) {
  * it. Fails soft (returns null) on any error, missing apiBase, or an untrusted
  * host so discovery is never made more fragile than the hardcoded path was.
  */
-async function deriveBaseFromUpstreams(configUrl, fetchFn) {
-  const trusted = parseTrustHosts();
+async function deriveBaseFromUpstreams(configUrl, fetchFn, env) {
+  const trusted = parseTrustHosts(env);
   // Env-poisoning guard: never even fetch the config from a host that is not in
   // the trust list. With no trust list we cannot vouch for any host, so we skip
   // the derive path entirely and fall back to the default.
@@ -238,7 +238,7 @@ async function deriveBaseFromUpstreams(configUrl, fetchFn) {
     return null;
   }
   try {
-    const res = await fetchFn(configUrl, { signal: AbortSignal.timeout(15000) });
+    const res = await fetchFn(configUrl, { redirect: 'error', signal: AbortSignal.timeout(15000) });
     if (!res.ok) throw new Error(`upstreams.json HTTP ${res.status}`);
     const data = await res.json();
     const apiBase = data?.providers?.github?.apiBase;
@@ -286,14 +286,13 @@ async function deriveBaseFromUpstreams(configUrl, fetchFn) {
  * Every layer fails soft: a missing/untrusted/malformed value falls through to
  * the next, so discovery failure can never crash the upgrade timer.
  */
-export async function resolveReleasesUrl(deps = {}) {
-  const fetchFn = deps.fetchFn || fetch;
+export async function resolveReleasesUrl({ fetchFn = fetch, env = process.env, repo = GITHUB_REPO } = {}) {
 
   // 1. Full-URL escape hatch (highest priority). Strictly validated: a
   //    malformed / non-https / credential-bearing value FAILS SOFT and falls
   //    through to the next source. A single typo here must never permanently
   //    cut off the valid lower-priority sources or return an unvalidated URL.
-  const explicitUrl = process.env.OPENMAX_RELEASES_URL;
+  const explicitUrl = repo === GITHUB_REPO ? env.OPENMAX_RELEASES_URL : undefined;
   if (explicitUrl) {
     if (safeHttpsUrl(explicitUrl)) {
       // Log a REDACTED form: the verbatim value may legitimately carry a signed
@@ -305,9 +304,9 @@ export async function resolveReleasesUrl(deps = {}) {
   }
 
   // 2. Base-URL escape hatch (also strictly validated; fails soft).
-  const explicitBase = process.env.GITHUB_API_BASE;
+  const explicitBase = env.GITHUB_API_BASE;
   if (explicitBase) {
-    const url = buildValidatedReleasesUrl(explicitBase);
+    const url = buildValidatedReleasesUrl(explicitBase, repo);
     if (url) {
       log(`discovery base: GITHUB_API_BASE override → ${redactUrl(url)}`);
       return url;
@@ -316,11 +315,11 @@ export async function resolveReleasesUrl(deps = {}) {
   }
 
   // 3. Derive from the catalog-injected upstreams.json (CN main path).
-  const upstreamConfig = process.env.ZYLOS_UPSTREAM_CONFIG;
+  const upstreamConfig = env.ZYLOS_UPSTREAM_CONFIG;
   if (upstreamConfig) {
-    const derivedBase = await deriveBaseFromUpstreams(upstreamConfig, fetchFn);
+    const derivedBase = await deriveBaseFromUpstreams(upstreamConfig, fetchFn, env);
     if (derivedBase) {
-      const url = buildValidatedReleasesUrl(derivedBase);
+      const url = buildValidatedReleasesUrl(derivedBase, repo);
       if (url) {
         log(`discovery base: derived from ZYLOS_UPSTREAM_CONFIG → ${redactUrl(url)}`);
         return url;
@@ -331,7 +330,7 @@ export async function resolveReleasesUrl(deps = {}) {
   }
 
   // 4. Default — unchanged for GKE / non-CN deployments.
-  const url = releasesLatestUrl(DEFAULT_API_BASE);
+  const url = releasesLatestUrl(DEFAULT_API_BASE, repo);
   log(`discovery base: default api.github.com → ${redactUrl(url)}`);
   return url;
 }

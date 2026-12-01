@@ -10,6 +10,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { configuredHttpsBaseUrl, publicBaseUrlFromEnv, readZylosEnvValue, resolveAgentBaseUrl } from './agent-domain.js';
+import { resolveReleasesUrl, shouldAttachToken } from './auto-upgrade.js';
 import { readPm2Statuses } from './channel-connector.js';
 
 const CHANNEL = 'computer-remote';
@@ -203,7 +204,6 @@ export function createComputerRemoteConnector({
   postForOrg,
   apiPath,
   env = process.env,
-  readEnrollmentVersion = () => readZylosEnvValue('COMPUTER_REMOTE_ENROLLMENT_VERSION'),
   resolvePublicBase = createPublicBaseResolver({ getForOrg, apiPath, env }),
   remote = createComputerRemoteLocalClient(),
   remoteStateAbsent = () => noLocalRemoteState(env),
@@ -218,7 +218,8 @@ export function createComputerRemoteConnector({
 }) {
   const running = new Map();
   const onlineWaiters = new Map();
-  let ensureInFlight;
+  let releaseInFlight;
+  let installInFlight;
   let restartInFlight;
 
   async function componentInfo() {
@@ -258,25 +259,59 @@ export function createComputerRemoteConnector({
     return restartInFlight;
   }
 
-  async function ensureService() {
-    if (!ensureInFlight) ensureInFlight = (async () => {
-      const info = await componentInfo();
-      if (!info) {
-        const version = env.COMPUTER_REMOTE_ENROLLMENT_VERSION ?? readEnrollmentVersion();
-        // Releases through 0.1.6 predate Workspace enrollment. The operator
-        // supplies an exact, reviewed version once a supported release exists.
-        if (typeof version !== 'string' || !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)
-            || /^v0\.(?:0\.\d+|1\.[0-6])$/.test(version)) {
-          throw localError('remote_install_version_required');
-        }
+  async function latestEnrollmentRelease() {
+    let release;
+    try {
+      const url = await resolveReleasesUrl({ repo: RELEASE_REPO, env, fetchFn: fetchImpl });
+      const headers = { Accept: 'application/vnd.github+json' };
+      const token = env.GITHUB_TOKEN || env.GH_TOKEN;
+      if (token && shouldAttachToken(url, env)) headers.Authorization = `Bearer ${token}`;
+      const response = await fetchImpl(url, {
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(TIMEOUT),
+      });
+      if (response.ok) release = await response.json();
+    } catch {
+      throw localError('remote_release_unavailable');
+    }
+    const version = release?.tag_name;
+    if (release?.draft !== false || release?.prerelease !== false ||
+        typeof version !== 'string' || !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)) {
+      throw localError('remote_release_unavailable');
+    }
+    // Releases through 0.1.6 predate enrollment. Qualify a future major
+    // release before allowing it in unattended Workspace pairing.
+    if (!version.startsWith('v0.') || /^v0\.(?:0\.\d+|1\.[0-6])$/.test(version)) {
+      throw localError('remote_enrollment_unsupported');
+    }
+    return version;
+  }
+
+  async function ensureService(confirmInstall) {
+    // Registration can become visible before the authorized installer starts Remote.
+    if (installInFlight) return installInFlight;
+    const info = await componentInfo();
+    if (installInFlight) return installInFlight;
+    if (info) {
+      if (info.service.status === 'stopped') return restartStopped();
+      return waitUntilHealthy();
+    }
+    releaseInFlight ??= latestEnrollmentRelease().finally(() => { releaseInFlight = null; });
+    const version = await releaseInFlight;
+    if (!await confirmInstall()) throw localError('invalid_prepare_input');
+    installInFlight ??= (async () => {
+      // Another authorized request may have finished installation during this
+      // request's confirmation. Read the service again before acting.
+      const installed = await componentInfo();
+      if (!installed) {
         await execFile('zylos', ['add', `${RELEASE_REPO}@${version}`, '--yes'], { timeout: 180_000 });
-      } else if (info.service.status === 'stopped') {
+      } else if (installed.service.status === 'stopped') {
         return restartStopped();
       }
-      // An already-online service is never restarted or automatically upgraded.
       await waitUntilHealthy();
-    })().finally(() => { ensureInFlight = null; });
-    return ensureInFlight;
+    })().finally(() => { installInFlight = null; });
+    return installInFlight;
   }
 
   // Keep terminal Core responses distinct from refusals from the local lane.
@@ -349,9 +384,16 @@ export function createComputerRemoteConnector({
     const current = await input(meta, 'prepare');
     if (current.public_key !== initial.public_key || current.device_name !== initial.device_name) return;
 
-    try { await ensureService(); }
+    try {
+      await ensureService(async () => {
+        const confirmed = await input(meta, 'prepare');
+        return confirmed.public_key === initial.public_key && confirmed.device_name === initial.device_name;
+      });
+    }
     catch (error) {
-      const refusal = error?.code === 'remote_install_version_required' ? error.code : prepareRefusal(error);
+      if (error?.terminalCoreResponse) throw error;
+      const refusal = ['remote_release_unavailable', 'remote_enrollment_unsupported', 'invalid_prepare_input'].includes(error?.code)
+        ? error.code : prepareRefusal(error);
       await failPrepare(meta, refusal || 'remote_unavailable');
       return;
     }
