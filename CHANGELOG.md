@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Reading KB page comments (batch 2: comments).** New read-only `kb.page_comments {pageId, cursor?, limit?, all?}` (`GET /api/v1/pages/{page_id}/comments`): one page of `limit` (1–200, default 50) with `next_cursor`, or `all: true` for every page of 200, up to 2000 comments (`next_cursor` stays set when more are left). Prints `{page_id, current_revision_id, total, next_cursor, comments}`; each comment carries `id`, `revision_id`, `outdated`, `author {id, type, name, left}`, `body`, `quote` (the selected text, `null` for a whole-page comment), `anchor` `{start, end}` (or `null`) and `created_at`, and nothing of the anchor internals (prefix / suffix / snapshot). The comments stay out of the `[rpc]` log lines. A server without the comments route (404 without an error code) prints its own message, `code: "KB_COMMENTS_UNSUPPORTED"` and a `hint`; 403 `KB_COMMENTS_DISABLED` gets a `hint` too: comments cannot be read there yet, the page is not missing, ask the person to paste them. `references/kb-operations.md` gains a command row and "Reading comments and revising a page from them" (what `outdated` and `quote` mean; revise with `kb.page_get saveTo` → edit the file → `kb.page_content_write {bodyFile, baseRevisionId}`; Agents cannot post comments, they answer in the chat); SKILL.md routes "look at / act on the comments on a KB page" there. `getForOrg` takes `keepEnvelope`. Needs the cws-core and cws-kb releases with page comments, switched on (`KB_COMMENTS_ENABLED`). Tests: `src/cli/kb.page-comments.test.js`, `src/lib/kb-errors.test.js`, `src/lib/client.cursor.test.js`, `src/lib/kb-page-comments-reference.test.js`.
+
 ## [2.40.0] - 2026-12-02
 
 ### Summary

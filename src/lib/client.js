@@ -388,7 +388,7 @@ export function frontendUrl(path) {
 // ============================================================================
 
 async function request(method, path, opts = {}) {
-  const { keepCursor, ...reqOpts } = opts;
+  const { keepCursor, keepEnvelope, ...reqOpts } = opts;
   const result = await doRequest(resolveBaseUrl(), method, path, {
     ...reqOpts,
     extraHeaders: { ...resolveCoreHeaders(), ...(opts.extraHeaders || {}) },
@@ -399,6 +399,10 @@ async function request(method, path, opts = {}) {
   //   - cursor:     { data, next_cursor?, request_id, server_time }
   // The cursor form is only surfaced to callers that opt in (keepCursor) so
   // every existing caller keeps receiving the bare `data` exactly as before.
+  // keepEnvelope returns the whole response, for a route that puts more than
+  // `data` / `pagination` at the top level (e.g. the page comments list's
+  // `current_revision_id`).
+  if (keepEnvelope) return result;
   if (keepCursor) {
     if (result && typeof result === 'object' && 'data' in result && 'request_id' in result) {
       return { data: result.data, next_cursor: result.next_cursor };
@@ -432,8 +436,9 @@ export const del   = (path)        => request('DELETE', path);
 // lines, like postForOrg's (e.g. billing numbers in billing.js reads).
 // `sensitiveBody` hides all request/response content and refuses redirects
 // on routes carrying credentials, including non-JSON upstream error bodies.
-export const getForOrg   = (orgId, path, query, { timeoutMs, extraHeaders, quietOnSuccess, quietStatuses, logRedactKeys, sensitiveBody } = {}) =>
-  request('GET', path, { query, orgId, timeoutMs, extraHeaders, quietOnSuccess, quietStatuses, logRedactKeys, sensitiveBody });
+// `keepEnvelope` returns the whole response instead of unwrapping `data`.
+export const getForOrg   = (orgId, path, query, { timeoutMs, extraHeaders, quietOnSuccess, quietStatuses, logRedactKeys, sensitiveBody, keepEnvelope } = {}) =>
+  request('GET', path, { query, orgId, timeoutMs, extraHeaders, quietOnSuccess, quietStatuses, logRedactKeys, sensitiveBody, keepEnvelope });
 // `extraHeaders` rides along like getForOrg's (e.g. Acquire's
 // X-Connect-Client-Capabilities); `logRedactKeys` hides whole fields from the
 // [rpc] log lines (see redactForLog).
