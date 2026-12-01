@@ -502,6 +502,17 @@ const TABLE_DELIMITER_RE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
  * closing line's start, or the text's end when it is never closed), and the
  * `opener` / `closer` lines that close and reopen it across two chunks.
  */
+/**
+ * The fence marker a line opens a fenced block with, or null. A backtick
+ * line whose info string has a backtick too (```npm test``` passed) is
+ * inline code, not a fence (CommonMark).
+ */
+function fenceOpener(line) {
+  const m = FENCE_RE.exec(line);
+  if (!m || (m[1][0] === '`' && line.slice(m[0].length).includes('`'))) return null;
+  return m[1];
+}
+
 function markdownBlocks(text) {
   const interior = new Set();
   const blocks = [];
@@ -522,8 +533,8 @@ function markdownBlocks(text) {
       } else {
         interior.add(end);
       }
-    } else if (FENCE_RE.test(line)) {
-      const mark = FENCE_RE.exec(line)[1];
+    } else if (fenceOpener(line)) {
+      const mark = fenceOpener(line);
       fence = { start: offset, end: text.length, openerEnd: end, closeStart: text.length, mark, opener: line, closer: line.slice(0, line.indexOf(mark)) + mark };
       blocks.push(fence);
       interior.add(end);
@@ -534,7 +545,7 @@ function markdownBlocks(text) {
       }
       if (table) {
         table.end = end;
-        if (next !== undefined && next.trim() && !FENCE_RE.test(next)) interior.add(end);
+        if (next !== undefined && next.trim() && !fenceOpener(next)) interior.add(end);
         else table = null;
       }
     }
@@ -598,8 +609,13 @@ export function splitMessage(text, maxLen = 3000) {
       if (inner - start > room * 0.4) {
         [cut, next] = [inner, inner + 1];
       } else {
-        // last resort: hard cut
-        const hard = limit - ((fenceBefore(limit)?.closer.length ?? -1) + 1);
+        // last resort: hard cut; one landing in a fence's closing line moves
+        // before it, so the fence is closed and reopened rather than its
+        // marker split, which would leave the prose after it in code
+        const closing = blocks.find((b) => b.opener && b.closeStart < limit && limit < b.end && fenceBefore(b.closeStart) === b
+          && b.closeStart - b.closer.length - 1 > start);
+        const at = closing ? closing.closeStart : limit;
+        const hard = at - ((fenceBefore(at)?.closer.length ?? -1) + 1);
         [cut, next, lineCut] = [hard, hard, false];
       }
     }
