@@ -55,11 +55,11 @@ test('SKILL.md: connector reflex points to the failed-write rule', () => {
   assert.match(text, /`references\/conn-operations\.md` → "A failed write: report it as-is, never retry with changed inputs"/);
 });
 
-test('CHANGELOG.md: the entry sits under Unreleased, not a released version', () => {
+test('CHANGELOG.md: the entry sits under 2.40.0, the release that shipped it', () => {
   const text = readFileSync(new URL('CHANGELOG.md', root), 'utf8');
   const entry = text.indexOf('**A failed connector write is reported as-is');
   assert.ok(entry >= 0, 'entry present');
-  const unreleased = text.indexOf('## [Unreleased]');
-  const firstRelease = text.search(/\n## \[\d+\.\d+\.\d+\]/);
-  assert.ok(entry > unreleased && entry < firstRelease, 'entry under [Unreleased]');
+  const release = text.indexOf('## [2.40.0]');
+  const nextRelease = text.indexOf('\n## [', release + 1);
+  assert.ok(release >= 0 && entry > release && entry < nextRelease, 'entry under [2.40.0]');
 });
