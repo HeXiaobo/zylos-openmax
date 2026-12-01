@@ -67,6 +67,10 @@ const RED_LINES = [
   'A System Member (scheduler) message is an event: read [Task Lifecycle](references/task-lifecycle.md) and [Access Control](references/access-control.md) ("System Member", incl. `issue.idle`) before acting in its Issue / Task; never reply to that DM.',
   'continue by priority',
   'new backlog Issue = ask its owner for missing requirements',
+  '🔴 Before any KB write, in an Issue or not, read [kb operations](references/kb-operations.md): a name matching several KBs → list them and ask, never pick one.',
+  // Automation routing links, pinned with their targets.
+  'read [Automation Operate](references/automation-operate.md) before generic Issue intake.',
+  'For an existing automation run or a reply about its result, read [Automation Delivery](references/automation-delivery.md).',
   '`issue.activated` = plan now, never ask whether to start',
   'read upstream completion comments before `task.start`',
   'rejected: clarify → `issue.resume` → re-plan',

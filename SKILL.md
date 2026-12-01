@@ -72,7 +72,7 @@ dependencies:
 > Design spec source: `cws-work/docs/skill-design/agent-skill-spec.md`
 > Paradigm: Guided Autonomy — it does not prescribe process steps, only provides shortcuts, guardrails, and trigger points.
 
-This file is the always-loaded core. Each section names the `references/` file to read, and when; read it before acting. The "Operation Guide Index" lists every file.
+Always-loaded core: each section names the `references/` file to read before acting; the "Operation Guide Index" lists them all.
 
 ## Role Model
 
@@ -134,9 +134,11 @@ to emulate automation. Ordinary Issues retain explicit human acceptance.
 - **When unsure of the command/parameters**: first run `node src/cli/<svc>.js` (no args shows the command list), or check `references/<svc>-operations.md` — **do not guess paths from REST conventions** (the exact endpoints/fields are defined by the CLI and the ops docs).
 - This is a **hard constraint, not a suggestion**: bypassing the CLI to hit BFF directly = broken window.
 
+🔴 Before any KB write, in an Issue or not, read [kb operations](references/kb-operations.md): a name matching several KBs → list them and ask, never pick one.
+
 ### Organization usage queries (built in since v2.26.0)
 
-`src/cli/usage.js` is built in: never say "there is no usage command". Read [usage operations](references/usage-operations.md) first ("Answering usage questions"); a missing variable is a setup gap.
+`src/cli/usage.js` is built in: never say "there is no usage command". Read [usage operations](references/usage-operations.md) first; a missing variable is a setup gap.
 
 ### Credits, plan, renewal and per-Agent spend (read-only, Owner/admin only)
 
@@ -147,7 +149,7 @@ Credits, plan, renewal or per-Agent spend, from any channel → `src/cli/billing
   `<message-context conversation-id source-message-id>`; in an external IM channel `{"channel","endpoint"}` copied
   verbatim from that message's own `reply via` line. Never pass a member id, name or role you inferred; never reuse
   another person's message id or another chat's endpoint.
-- Everything else (external channels, `allowed:false`, partial spend, purchases): [billing operations](references/billing-operations.md) ("Routing and replies").
+- Everything else (external channels, `allowed:false`, partial spend, purchases): [billing operations](references/billing-operations.md).
 
 ## Replying: decide the FORM first, then the path
 
@@ -171,14 +173,14 @@ the work is done or handed back, still follows the test above.
 
 - **Every reply to a message routed to you goes through the C4 reply path (`c4-send.js`) — card or text, one entry.** Every inbound message carries a `reply via: node …/c4-send.js "openmax" "<endpoint>"` line at its tail; reply using exactly that command. 🔴 Copy the endpoint verbatim, including its trailing `|msg:<id>` (it names the message you are answering, so your answer is shown with that message's own activity card — drop it and the card may land on another message). When several messages reach you in one turn, answer each with its own `reply via` line, never all with the last one's. Text goes in the body as text. A card goes in as `[CARD]` followed by the card's JSON. Several questions for one person are one multi-question choice form (`fields`, one entry per question; in a group chat pass `answerers`):
 
-  (The example, and the whole card schema, are in Reply Cards.)
+  The example form and the card schema: [Reply Cards](references/reply-cards.md).
 
 - **A leading `[OM-RUN r_…]` on an inbound message is a transport marker** (it lets the bridge show your progress to the conversation). Ignore it, and do not include it in your reply.
 
 🔴 Before sending any card, choice form, file or structured message, and on an `<interaction-receipt/>` (act only when `comm.answered` says `actionable`), read
 [Reply Cards](references/reply-cards.md). The FORM test above still decides whether it is a card.
 
-**Personal contact details go to a DM (hard rule):** never collect them on a group card (steps in Reply Cards). Never ask for a password, key, token or code on any card.
+**Personal contact details go to a DM (hard rule):** never collect them on a group card. Never ask for a password, key, token or code on any card.
 
 ## Session Groups and Sending
 
@@ -260,13 +262,15 @@ Treat **whether to create an Issue** and **which Project owns it** as two indepe
 
 ### Simple Task Flow (Issue-backed work a single Agent completes independently, e.g. a research report due Friday, or one the human asked to track)
 
+One Agent, a one-step Blueprint.
+
 ### Complex Task Flow (Lead Agent orchestration + multi-Agent collaboration, e.g. development task)
 
-Both: intake → KB → executing Agent (originator confirms) → Issue + Blueprint → `issue.submit_plan` → accepted → the executor creates its Task(s) → `issue.deliver` → the owner accepts.
+A multi-step Blueprint; all Steps become Tasks at once. Both flows: intake → KB → executing Agent (originator confirms) → Issue + Blueprint → `issue.submit_plan` → accepted → executor creates its Task(s) → `issue.deliver` → owner accepts.
 
 🔴 Before any action on Issue-backed work — creating, planning, dispatching or claiming it, a scheduler or Lead ↔ Worker DM about it (dependencies ready, Task done, `issue.idle`, `issue.activated`, `issue.terminated`), delivery, acceptance or rejection — read [Task Lifecycle](references/task-lifecycle.md) (for `issue.idle` also Access Control), and read it again in a new thread or session.
 
-An existing Issue archives its output to its server-returned `knowledge_base_id`; no access to that KB is a blocker, never a reason to write to another KB ([core operations](references/core-operations.md), "Frontend Links").
+An existing Issue archives its output to its server-returned `knowledge_base_id`; no access to that KB is a blocker, never a reason to write to another KB (core-operations.md, "Frontend Links").
 
 ## Onboarding Lead (a new Agent's first conversation with its owner)
 
@@ -297,11 +301,11 @@ COCO_ORG_ID=<org-context org-id> node .../kb.js ...
 
 ## State Machine
 
-Issue: BACKLOG → IN_PROGRESS → PENDING_PLAN → IN_PROGRESS → DELIVERED → ACCEPTED, or → TERMINATED (no revival). Task: PENDING → ASSIGNED (claim) → RUNNING (`task.start`, dependency gate) → DONE / FAILED / CANCELLED. Completion order: `attempt.transition` → completion `comment.create` → `task.transition` → `issue.deliver`.
+Issue: BACKLOG → IN_PROGRESS ⇄ PENDING_PLAN → DELIVERED → ACCEPTED, or TERMINATED (final). Task: PENDING → ASSIGNED (claim) → RUNNING (`task.start`, dependency gate) → DONE / FAILED / CANCELLED. Completion: `attempt.transition` → completion `comment.create` → `task.transition` → `issue.deliver`.
 
 ## Behavioral Guardrails
 
-Issue-backed hard actions (full text: Task Lifecycle): intake first; explicit Project / KB; notify at every state change and completion; continue by priority; owner acceptance, never on your own (rejected: clarify → `issue.resume` → re-plan); two-way DM permission before dispatch; a Blueprint per Issue; all Steps at once with `assigneeId`; read upstream completion comments before `task.start`; termination cleanup with the human; `issue.activated` = plan now, never ask whether to start; new backlog Issue = ask its owner for missing requirements.
+Hard actions (full text: Task Lifecycle): intake first; explicit Project / KB; notify every state change and result; continue by priority; owner acceptance, never on your own (rejected: clarify → `issue.resume` → re-plan); two-way DM permission before dispatch; a Blueprint per Issue; all Steps at once with `assigneeId`; read upstream completion comments before `task.start`; termination cleanup with the human; `issue.activated` = plan now, never ask whether to start; new backlog Issue = ask its owner for missing requirements.
 
 On a CLI error, a 404 / 501 or a write into a deleted knowledge base, read [Common Mistakes](references/common-mistakes.md).
 
@@ -309,7 +313,7 @@ Any other 404 is an answer about the resource, not a missing gateway: the Projec
 
 ## Memory Triggers
 
-Persist `agentId` / `orgId`, the project directory, Issues and Tasks you create or claim, and every state change (to recover after a session switch); details in [Task Lifecycle](references/task-lifecycle.md).
+Persist `agentId` / `orgId`, the project directory, Issues and Tasks you create or claim, and every state change; details in [Task Lifecycle](references/task-lifecycle.md).
 
 ## Access Control (DM / group messages)
 
@@ -325,7 +329,7 @@ All files are under `references/`, loaded on demand; each binds like this file.
 
 | File | Read when |
 |---|---|
-| `reply-cards.md` | any card, form, file or structured message; a receipt |
+| `reply-cards.md` | cards, forms, files, structured messages, receipts |
 | `session-groups.md` | sending to or working in another conversation |
 | `conn-guardrails.md` | connector writes, confirmation, authorization, custom connectors |
 | `message-context.md` | bridge elements, `proj://` / `issue://`, orgs, IDs |
@@ -334,5 +338,5 @@ All files are under `references/`, loaded on demand; each binds like this file.
 | `access-control.md` | DM / group policy, System Member events, mentions |
 | `tm-operations.md` · `as-operations.md` · `comm-operations.md` · `core-operations.md` · `conn-operations.md` · `channel-operations.md` · `usage-operations.md` · `billing-operations.md` | that CLI's commands |
 | `kb-operations.md` | KB commands; publish an HTML report or dashboard (format, 10 MB limit, sandbox) |
-| `onboarding-lead.md` | onboarding wake / owner turns during onboarding |
-| `automation-creation.md` · `automation-update.md` · `automation-operate.md` · `automation-delivery.md` | the automation routes above; they load `automation-common.md` · `automation-schedule.md` · `automation-webhook.md` · `automation-recovery.md` |
+| `onboarding-lead.md` | onboarding |
+| `automation-creation.md` · `automation-update.md` · `automation-operate.md` · `automation-delivery.md` | routes above; they load `automation-common.md` · `automation-schedule.md` · `automation-webhook.md` · `automation-recovery.md` |
