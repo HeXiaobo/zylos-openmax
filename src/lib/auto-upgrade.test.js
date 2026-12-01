@@ -1010,6 +1010,8 @@ describe('3ai fork release identity', () => {
   it('orders a fork release above its official base version', () => {
     assert.equal(compareSemver('2.37.101', '2.37.1'), 1);
     assert.equal(compareSemver('2.37.1', '2.37.101'), -1);
+    assert.equal(compareSemver('2.37.1-3ai.2', '2.37.101'), -1);
+    assert.equal(compareSemver('2.37.1-3ai.2', '2.37.1'), -1);
   });
 
   it('orders consecutive fork sequences numerically', () => {
