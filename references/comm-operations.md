@@ -532,19 +532,58 @@ checks none of them.
   (「客户表（1/2）：第 1–15 个字段」).
 - **Totals by default.** Every table that has a column that adds up —
   amounts, counts — gets a total row, so a table split four ways gives each
-  part with such a column its own total row. A cell that does not add up —
-  a ratio, a unit price, a date, an ID, text — holds a bold dash `**—**` in
-  the total row: a plain `—` is a cell that is not bold, and the row is then
-  not read as a total. A table with no column that adds up has no total row.
-  Split by columns, every part has all the rows, so each part's total row is
-  the full total.
+  part with such a column its own total row. A table with no column that
+  adds up has no total row. Split by columns, every part has all the rows,
+  so each part's total row is the full total.
+- **A ratio in the total row is recomputed, never added up or averaged.** A
+  rate or ratio column — conversion rate, unit price, CPC, CPA, ROAS — gets
+  the overall value computed from the row's own totals: total conversions /
+  total clicks, total spend / total clicks, total spend / total conversions.
+  A unit price is recomputed only when every row counts the same thing
+  (clicks, conversions, one product); in an order table mixing products, an
+  average price across them means nothing, so that cell is `**—**`, and the
+  text says why. Adding the rows' ratios, or averaging them, gives a wrong
+  number: four channels converting at 3.43%, 3.53%, 3.33% and 5.00% average
+  3.82%, but 52 conversions over 1,495 clicks is 3.48%. A cell holds a bold dash `**—**`
+  only when nothing can be computed from the table's own totals: a date, an
+  ID, text, or a ratio whose numerator or denominator is not in the table
+  (ROAS without a revenue column). The dash is bold because a plain `—` is a
+  cell that is not bold, and the row is then not read as a total.
+- **Shares of one whole add up to exactly 100%.** Rounded one by one, shares
+  can add up to 100.1% or 99.9%. Round them with the largest-remainder
+  method: floor every share at the precision you show, then give the units
+  still missing, one each, to the shares with the largest remainders. Orders
+  华东 320 / 华南 210 / 华北 180 / 西南 95 of 805, to one decimal: in tenths
+  of a percent they are 397.52 / 260.87 / 223.60 / 118.01; the floors
+  397 / 260 / 223 / 118 make 998, so the 2 missing tenths go to the largest
+  remainders, .87 (华南) and .60 (华北): 39.7% / 26.1% / 22.4% / 11.8% =
+  100.0%, where rounding each one gives 39.8 + 26.1 + 22.4 + 11.8 = 100.1%.
+  华东 shows 39.7, not 39.8, because its remainder .52 is only the third
+  largest. Use the same figures wherever those shares appear — a table
+  column, a sentence, a `fallback_text` you write — and a share column's
+  total row says `**100.0%**` (at the precision shown). Two remainders that
+  tie go to the earlier row: 1 / 1 / 1 gives 33.4% / 33.3% / 33.3%. The
+  method needs every part of the whole in the table: when only some rows
+  are shown (the top N, or the highlights the person asked for), show their
+  shares as they are, do not make them add up to 100%, and do not write
+  100.0% in the total row.
 - **Split by rows, a part ends with a subtotal.** More than 20 rows → split
   the rows, in their order, into tables of at most 20 that each repeat the
   header (45 rows: 20 + 20 + 5, so 3 tables on 2 cards); no row is left out.
   Each part's last row is a subtotal of its own rows, written like a total
   row with `**小计**` in its first cell — never `**合计**`, which would pass a
-  part off as the whole. The full-table total goes in the opening conclusion
-  sentence (「共 45 行，预计成交合计 ¥2,350,000」).
+  part off as the whole. The full-table total goes in the opening
+  conclusion sentence (「共 45 行，预计成交合计 ¥2,350,000」). A ratio in a
+  subtotal row is recomputed from that part's own totals, when its numerator
+  and denominator are both columns of the part. Shares are not: they are
+  computed once against the whole table, so the rows show their share of
+  the whole, and a part's subtotal share is the sum of the shares shown in
+  that part — the parts' subtotals then add up to exactly 100.0%. A part's
+  subtotal never says 100.0%.
+- For a pie chart or a percentage series, write the chart's
+  `fallback_text` yourself, with the figures you report: the one the
+  platform generates averages percentages and rounds pie shares one by one
+  (three equal thirds read 99%).
 - Number columns are right-aligned with `---:`. You write every number the way
   it should read — thousands separators, currency sign, decimals — and the unit
   goes in the column header (`花费（¥）`), not in each cell.
@@ -558,6 +597,14 @@ checks none of them.
   sight when the table is folded.
 - A table of a row or two can also go in an ordinary Markdown reply, where it
   renders but is not widened or folded. A chart cannot: only a card draws one.
+
+In the first example the ROAS total stays `**—**`: ROAS is revenue / spend,
+and the table has no revenue column to total. With the totals at hand, the
+ratios are recomputed:
+
+```json
+{"type": "markdown", "text": "本周 4 个渠道共花费 ¥4,430.50、带来 52 个转化，整体转化率 3.48%。\n\n| 渠道 | 花费（¥） | 点击 | 转化 | 点击单价（¥） | 转化率 | 转化成本（¥） |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n| 短视频 | 2,310.00 | 905 | 31 | 2.55 | 3.43% | 74.52 |\n| 搜索 | 1,200.00 | 340 | 12 | 3.53 | 3.53% | 100.00 |\n| 信息流 | 800.50 | 210 | 7 | 3.81 | 3.33% | 114.36 |\n| 邮件 | 120.00 | 40 | 2 | 3.00 | 5.00% | 60.00 |\n| **合计** | **4,430.50** | **1,495** | **52** | **2.96** | **3.48%** | **85.20** |"}
+```
 
 Splitting an 11-field table: the first table takes the first column and the
 next 7 fields, the second repeats the first column with the remaining 3, and
