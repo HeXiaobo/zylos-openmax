@@ -33,7 +33,7 @@
  */
 
 import { post, get, apiPath } from './client.js';
-import { assertAnswerable, buildChoiceRequest, buildFormRequest, isAnsweringOption, resolveInteractionType } from './interaction-request.js';
+import { assertAnswerable, buildChoiceRequest, buildDisplayRequest, buildFormRequest, isAnsweringOption, resolveInteractionType } from './interaction-request.js';
 import { recentQuickReplyTo, recordPendingQuestion, repeatQuickReplyWarning } from './pending-question.js';
 import { assertAllImChannels } from './onboarding-channel-guard.js';
 import { postWithRunMetadata } from './activity/reply.js';
@@ -108,12 +108,18 @@ export function parseCardMessage(message) {
   // type this is gets settled in sendCardMessage, by the shared rule.
   const askedOfGiven = hasAskedOf(askedOf) || card.fields === undefined ? askedOf : card.answerers;
   // A display card asks nothing: neither `kind` nor `askedOf`, no form, and no
-  // option that answers. With an answering option it is a question again and
-  // must say what it is for and whom it asks (below).
-  if (kind === undefined && askedOf === undefined && meta === undefined && interactionType === undefined
-      && isDisplayOnlyCard(card)) {
-    rejectEndpointOwnedKeys(card);
-    return { display: true, card };
+  // option that answers — or no options at all. With an answering option it is
+  // a question again and must say what it is for and whom it asks (below).
+  if (kind === undefined && askedOf === undefined && meta === undefined && interactionType === undefined) {
+    if (isDisplayOnlyCard(card)) {
+      rejectEndpointOwnedKeys(card);
+      return { display: true, card };
+    }
+    if (card.fields === undefined && (card.options === undefined || (Array.isArray(card.options) && card.options.length === 0))) {
+      rejectEndpointOwnedKeys(card);
+      const { options: _none, ...shown } = card;
+      return { display: true, noOptions: true, card: shown };
+    }
   }
   if (!kind || !hasAskedOf(askedOfGiven)) {
     throw new CardMessageError(
@@ -241,13 +247,14 @@ export async function sendCardMessage(conversationId, parsed, deps = {}) {
 }
 
 /**
- * Post a display card (see parseCardMessage): the same request comm.send_card
- * builds, with agent_run attached the same way, and no pending record —
- * nothing on it answers, so no receipt will come back to decode.
+ * Post a display card (see parseCardMessage), with agent_run attached the same
+ * way, and no pending record — nothing on it answers, so no receipt will come
+ * back to decode. One with options goes as the choice request comm.send_card
+ * builds; one without as a display request.
  */
 async function sendDisplayCard(conversationId, parsed, deps) {
   const postFn = deps.post || post;
-  const request = buildChoiceRequest(parsed.card);
+  const request = parsed.noOptions ? buildDisplayRequest(parsed.card) : buildChoiceRequest(parsed.card);
   const plan = deps.attachRun ? deps.attachRun(request) : null;
   const path = apiPath(`/conversations/${conversationId}/interaction-requests`);
   const res = plan

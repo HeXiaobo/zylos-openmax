@@ -18,13 +18,14 @@
  *   link     `[label](https://…)`
  *   heading  a line starting with 1–6 `#` and a space
  *   fence    a line starting with ```
+ *   table    a line with a `|` directly followed by a GFM delimiter row
+ *            that has a `|` too (`| --- | ---: |`)
  *
  * Not caught, on purpose: lists (a `text` block keeps its line breaks, so a
  * plain list reads fine), single `*`/`_` emphasis and `__bold__` (math,
- * identifiers like `__init__`), inline `code`, `>` quoting, tables (the
- * `markdown` block rejects them too), bare URLs, and links to anything but
- * https (the `markdown` block does not accept them, so there is nothing
- * better to suggest).
+ * identifiers like `__init__`), inline `code`, `>` quoting, bare URLs,
+ * and links to anything but https (the `markdown` block does not accept
+ * them, so there is nothing better to suggest).
  */
 
 // Inline code spans (a run of backticks up to a run of the same length on the
@@ -48,6 +49,7 @@ const RULES = [
   ['link', /\[[^\]\n]+\]\(https:\/\/[^\s)]+\)/],
   ['heading', /^ {0,3}#{1,6}[ \t]+\S/m],
   ['fence', /^ {0,3}```/m],
+  ['table', /^.*\|.*\n[ \t]*(?=[^\n]*\|)\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/m],
 ];
 
 /** The Markdown marks found in `text`, by rule name; empty when none. */
@@ -65,7 +67,7 @@ export function plainTextMarkdownProblem(text, blocks) {
   const at = (field, marks, fix) => ({
     field,
     message: `contains Markdown (${marks.join(', ')}), but a \`text\` block is shown verbatim. Nothing was sent. `
-      + `${fix} (a markdown block accepts https links only, and rejects raw HTML, images and tables)`,
+      + `${fix} (a markdown block accepts https links only, and rejects raw HTML and images)`,
   });
   if (typeof text === 'string') {
     const marks = markdownMarks(text);

@@ -486,33 +486,157 @@ export function parseMediaPrefix(message) {
   return { kind: m[1], localPath: m[2].trim(), caption: caption || undefined };
 }
 
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
+const TABLE_DELIMITER_RE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+/**
+ * The fenced blocks and GFM tables of `text`. Each chunk is rendered as its
+ * own message, so a cut inside one leaves an unclosed fence, or table rows
+ * without their header that render as plain text. Found once on the whole
+ * text: found again on the unsent rest after a fence had to be cut, the
+ * fence's closing line reads as an opener and the prose after it as code.
+ *
+ * `interior` holds the offsets of the newlines inside a block. A block is
+ * `{start, end}` (its first character, the end of its last line); a fence
+ * also has `openerEnd` (its opening line's newline), `closeStart` (its
+ * closing line's start, or the text's end when it is never closed), and the
+ * `opener` / `closer` lines that close and reopen it across two chunks.
+ */
+/**
+ * The fence marker a line opens a fenced block with, or null. A backtick
+ * line whose info string has a backtick too (```npm test``` passed) is
+ * inline code, not a fence (CommonMark).
+ */
+function fenceOpener(line) {
+  const m = FENCE_RE.exec(line);
+  if (!m || (m[1][0] === '`' && line.slice(m[0].length).includes('`'))) return null;
+  return m[1];
+}
+
+function markdownBlocks(text) {
+  const interior = new Set();
+  const blocks = [];
+  const lines = text.split('\n');
+  let offset = 0;
+  let fence = null;
+  let table = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const end = offset + line.length; // index of this line's '\n'
+    const next = lines[i + 1];
+    if (fence) {
+      const close = FENCE_RE.exec(line);
+      if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length && !line.slice(close[0].length).trim()) {
+        fence.closeStart = offset;
+        fence.end = end;
+        fence = null;
+      } else {
+        interior.add(end);
+      }
+    } else if (fenceOpener(line)) {
+      const mark = fenceOpener(line);
+      fence = { start: offset, end: text.length, openerEnd: end, closeStart: text.length, mark, opener: line, closer: line.slice(0, line.indexOf(mark)) + mark };
+      blocks.push(fence);
+      interior.add(end);
+    } else {
+      if (!table && line.includes('|') && next !== undefined && TABLE_DELIMITER_RE.test(next)) {
+        table = { start: offset, end };
+        blocks.push(table);
+      }
+      if (table) {
+        table.end = end;
+        if (next !== undefined && next.trim() && !fenceOpener(next)) interior.add(end);
+        else table = null;
+      }
+    }
+    offset = end + 1;
+  }
+  return { interior, blocks };
+}
+
 /**
  * Split a long message into chunks that fit within maxLen characters.
  * Tries to break at paragraph (double-newline) boundaries first, then
- * single-newline boundaries, then hard-cuts as a last resort.
+ * single-newline boundaries, never inside a fenced block or a table while
+ * another break fits. A block longer than maxLen is cut at a line break (a
+ * fence is closed at the end of the chunk and reopened, with its info
+ * string, at the start of the next); a hard cut is the last resort.
  */
 export function splitMessage(text, maxLen = 3000) {
   if (!text || text.length <= maxLen) return [text];
 
+  const { interior, blocks } = markdownBlocks(text);
+  // The fence whose body a chunk starting at `pos` would begin inside. Only a
+  // fence whose opening and closing lines fit in half a chunk is closed and
+  // reopened: a longer one would leave a chunk no room, and every round must
+  // move forward.
+  const fenceBefore = (pos) => blocks.find((b) => b.opener && b.opener.length + b.closer.length + 2 <= maxLen / 2
+    && b.openerEnd < pos && pos <= b.closeStart);
+
   const chunks = [];
-  let remaining = text;
+  let start = 0;
+  let reopen = ''; // the opening line of a fence cut at the end of the previous chunk
+  while (reopen.length + text.length - start > maxLen) {
+    const room = maxLen - reopen.length;
+    const limit = start + room;
+    const freeBreak = (sep) => {
+      for (let c = text.lastIndexOf(sep, limit); c > start; c = text.lastIndexOf(sep, c - 1)) {
+        if (!interior.has(c)) return c;
+      }
+      return -1;
+    };
+    let cut; // where this chunk ends
+    let next; // where the next one starts
+    let lineCut = true;
 
-  while (remaining.length > maxLen) {
-    let cut = -1;
+    const para = freeBreak('\n\n');
+    const line = freeBreak('\n');
+    const last = text.lastIndexOf('\n', limit);
+    const block = interior.has(last) && blocks.find((b) => b.start <= last && last < b.end);
+    if (para - start > room * 0.4) {
+      // prefer paragraph break
+      [cut, next] = [para, para];
+    } else if (line - start > room * 0.4) {
+      // fallback: single newline
+      [cut, next] = [line, line + 1];
+    } else if (line > start && block && block.end - block.start <= maxLen) {
+      // a short chunk before a table or fence beats cutting through it, when that block then fits whole
+      [cut, next] = [line, line + 1];
+    } else {
+      // the block alone is longer than maxLen: cut it at a line break, leaving room to close a fence
+      const reserve = (fenceBefore(last + 1)?.closer.length ?? -1) + 1;
+      const inner = text.lastIndexOf('\n', limit - reserve);
+      if (inner - start > room * 0.4) {
+        [cut, next] = [inner, inner + 1];
+      } else {
+        // last resort: hard cut; one landing in a fence's closing line moves
+        // before it, so the fence is closed and reopened rather than its
+        // marker split, which would leave the prose after it in code
+        const closing = blocks.find((b) => b.opener && b.closeStart < limit && limit < b.end && fenceBefore(b.closeStart) === b
+          && b.closeStart - b.closer.length - 1 > start);
+        const at = closing ? closing.closeStart : limit;
+        const hard = at - ((fenceBefore(at)?.closer.length ?? -1) + 1);
+        [cut, next, lineCut] = [hard, hard, false];
+      }
+    }
 
-    // prefer paragraph break
-    cut = remaining.lastIndexOf('\n\n', maxLen);
-    if (cut > maxLen * 0.4) { chunks.push(remaining.slice(0, cut).trimEnd()); remaining = remaining.slice(cut).trimStart(); continue; }
-
-    // fallback: single newline
-    cut = remaining.lastIndexOf('\n', maxLen);
-    if (cut > maxLen * 0.4) { chunks.push(remaining.slice(0, cut).trimEnd()); remaining = remaining.slice(cut + 1).trimStart(); continue; }
-
-    // last resort: hard cut at maxLen
-    chunks.push(remaining.slice(0, maxLen));
-    remaining = remaining.slice(maxLen);
+    const fence = fenceBefore(next);
+    let chunk = reopen + text.slice(start, cut);
+    if (lineCut) chunk = chunk.trimEnd();
+    if (fence) {
+      chunks.push(`${chunk}\n${fence.closer}`);
+      reopen = `${fence.opener}\n`;
+      start = next;
+    } else {
+      chunks.push(chunk);
+      reopen = '';
+      start = next;
+      if (lineCut) while (start < text.length && /\s/.test(text[start])) start++;
+    }
   }
 
-  if (remaining.trim()) chunks.push(remaining.trim());
+  const rest = text.slice(start);
+  if (reopen) chunks.push((reopen + rest).trimEnd());
+  else if (rest.trim()) chunks.push(rest.trim());
   return chunks;
 }
