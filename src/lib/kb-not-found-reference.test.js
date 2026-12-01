@@ -13,8 +13,16 @@ for (const name of readdirSync(new URL('references/', root)).filter(n => n.endsW
 // These check written guardrails (a page write into a deleted or unknown
 // knowledge base answers 404 KB_NOT_FOUND since cws-kb !290), not whether a
 // model follows them.
+// Since #868 "API Degradation" and "Writing into a deleted knowledge base" live
+// in common-mistakes.md and the Frontend Links KB paragraph in core-operations.md;
+// SKILL.md keeps the "any other 404" rule and links common-mistakes.md.
 const required = {
   'SKILL.md': [
+    /Any other 404 is an answer about the resource, not a missing gateway/,
+    /Never report it as "gateway not connected" or "temporarily unsupported", and do not degrade to the conversation flow for it/,
+    /\]\(references\/common-mistakes\.md\)/,
+  ],
+  'common-mistakes.md': [
     /Degrade only when the gateway itself does not serve the operation: a CLI command returns 501, or a command its operation guide marks ⏳ \(not yet available\) returns 404 \(cws-core gateway not yet connected\)/,
     /Any other 404 is an answer about the resource, not a missing gateway/,
     /Never report it as "gateway not connected" or "temporarily unsupported", and do not degrade to the conversation flow for it/,
@@ -26,6 +34,8 @@ const required = {
     /the knowledge base `<kbId>` was deleted, doesn't exist or is no longer accessible to you; ask them to restore your access, pick or re-create a knowledge base, or update the project's \(or automation's\) knowledge base/,
     /If only your access is gone, the documents are still in that knowledge base, so restoring your access is the fix, not a new knowledge base/,
     /In an automation run the run result is this notification: write it there and do not send a separate message/,
+  ],
+  'core-operations.md': [
     /A page write into it answered 404 `KB_NOT_FOUND` \(or a plain 404 from `kb\.page_create`\) means that KB was deleted, doesn't exist or is no longer accessible to you: the same blocker, handled as in "Writing into a deleted knowledge base", never "gateway not connected"/,
   ],
   'kb-operations.md': [
