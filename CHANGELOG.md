@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 2.37.101 - 2026-12-01
+
+### Changed
+
+- Set the fork version to `2.37.101`. Fork patch numbers now use `official patch × 100 + sequence` (for example, the first fork release on official `2.37.1` is `2.37.101`; the next is `2.37.102`). When upstream moves to `2.37.2`, the sequence starts at `2.37.201`. Do not use `+3ai.N`, because core version comparison can produce `NaN`.
+- Updated non-historical source and test examples from the legacy suffixed format to the numeric fork version scheme. Historical changelog entries remain unchanged.
+
 ### Added
 
 - **File uploads on connections that require request signing (TikTok Shop product listing, plan §4).** A `multipart_form` `request_spec` action (e.g. `POST /product/202309/images/upload`: file part `data` + text part `use_case`) now runs on a connection whose credential carries `request_signing`, instead of failing with 422 `request_signing_unsupported_path`. Order: the multipart body is assembled once (the boundary is fixed), then cws-core `POST /connect/connections/{id}/sign` gets the final URL and the `Content-Type` with that boundary and **no body** (the provider's algorithm excludes a multipart body from the signature; the server accepts an empty body for `multipart/form-data` and skips its body-size cap, and the plugin's local `max_body_bytes` check does not apply either), and the URL the server returns is sent with the assembled bytes — same origin check, header merge, auth placement, no-redirect rule and audit (method + host + path + status only) as the plain signed path, now shared in `signAndSend`. An already-expired signature and a provider 401 (re-acquire once) are re-signed with the same bytes, never reassembled. Every other `request_spec` shape on a signing connection (JSON / form bodies, `multipart_related`, `media`, resumable, batch, or `multipart_form` with a prefetch) and `_download` are still refused exactly as before. New client capability **`request_signing_multipart`**: advertised in `X-Connect-Client-Capabilities` (catalog requests and Acquire), optional in `request_spec.requires` and valid only on a single `multipart_form` send, so the catalog can hide signed upload actions from older plugin builds. Connections without `request_signing` send exactly as before.

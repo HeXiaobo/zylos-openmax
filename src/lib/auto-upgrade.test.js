@@ -512,13 +512,13 @@ describe('release discovery base resolution (issue #146)', () => {
         [DEFAULT_URL]: { ok: false, status: 404, statusText: 'Not Found' },
         [tagsUrl]: { body: [
           { name: 'v2.16.0' },
-          { name: 'v2.37.1-3ai.1' },
+          { name: 'v2.37.101' },
           { name: 'v2.36.1-3ai.1' },
           { name: 'not-a-version' },
         ] },
       });
       const rel = await fetchLatestRelease({ fetchFn });
-      assert.equal(rel.tag, '2.37.1-3ai.1', 'highest semver tag wins, not the stale 2.16.0');
+      assert.equal(rel.tag, '2.37.101', 'highest semver tag wins, not the stale 2.16.0');
       assert.deepEqual(fetchFn.calls.map((c) => c.url), [DEFAULT_URL, tagsUrl]);
     });
 
@@ -527,7 +527,7 @@ describe('release discovery base resolution (issue #146)', () => {
       const tagsUrl = DEFAULT_URL.replace(/\/releases\/latest$/, '/tags');
       const fetchFn = makeFetch({
         [DEFAULT_URL]: { ok: false, status: 404, statusText: 'Not Found' },
-        [tagsUrl + '?per_page=100']: { body: [{ name: 'v2.37.1-3ai.1' }] },
+        [tagsUrl + '?per_page=100']: { body: [{ name: 'v2.37.101' }] },
       });
       await fetchLatestRelease({ fetchFn });
       assert.equal(fetchFn.calls[1].options.headers.Authorization, 'Bearer secret-token');
@@ -541,10 +541,10 @@ describe('release discovery base resolution (issue #146)', () => {
       process.env.OPENMAX_RELEASES_URL = signed;
       const fetchFn = makeFetch({
         [signed]: { ok: false, status: 404, statusText: 'Not Found' },
-        [tagsUrl]: { body: [{ name: 'v2.37.1-3ai.1' }] },
+        [tagsUrl]: { body: [{ name: 'v2.37.101' }] },
       });
       const rel = await fetchLatestRelease({ fetchFn });
-      assert.equal(rel.tag, '2.37.1-3ai.1');
+      assert.equal(rel.tag, '2.37.101');
       assert.deepEqual(fetchFn.calls.map((c) => c.url), [signed, tagsUrl],
         'the fallback must switch to /tags and keep the caller-supplied query');
     });
@@ -560,7 +560,7 @@ describe('release discovery base resolution (issue #146)', () => {
       process.env.OPENMAX_RELEASES_URL = signed;
       const fetchFn = makeFetch({
         [signed]: { ok: false, status: 404, statusText: 'Not Found' },
-        [tagsUrl]: { body: [{ name: 'v2.37.1-3ai.2' }] },
+        [tagsUrl]: { body: [{ name: 'v2.37.102' }] },
       });
       await fetchLatestRelease({ fetchFn });
       assert.equal(fetchFn.calls[1].url, tagsUrl,
@@ -575,7 +575,7 @@ describe('release discovery base resolution (issue #146)', () => {
       process.env.OPENMAX_RELEASES_URL = signed;
       const fetchFn = makeFetch({
         [signed]: { ok: false, status: 404, statusText: 'Not Found' },
-        [tagsUrl]: { body: [{ name: 'v2.37.1-3ai.2' }] },
+        [tagsUrl]: { body: [{ name: 'v2.37.102' }] },
       });
       await fetchLatestRelease({ fetchFn });
       assert.equal(fetchFn.calls[1].url, tagsUrl);
@@ -595,10 +595,10 @@ describe('release discovery base resolution (issue #146)', () => {
       process.env.OPENMAX_RELEASES_URL = signed;
       const fetchFn = makeFetch({
         [signed]: { ok: false, status: 404, statusText: 'Not Found' },
-        [tagsUrl]: { body: [{ name: 'v2.37.1-3ai.2' }] },
+        [tagsUrl]: { body: [{ name: 'v2.37.102' }] },
       });
       const rel = await fetchLatestRelease({ fetchFn });
-      assert.equal(rel.tag, '2.37.1-3ai.2');
+      assert.equal(rel.tag, '2.37.102');
       assert.equal(fetchFn.calls[1].url, tagsUrl);
     });
 
@@ -606,10 +606,10 @@ describe('release discovery base resolution (issue #146)', () => {
       const tagsUrl = DEFAULT_URL.replace(/\/releases\/latest$/, '/tags?per_page=100');
       const fetchFn = makeFetch({
         [DEFAULT_URL]: { ok: false, status: 404, statusText: 'Not Found' },
-        [tagsUrl]: { body: [{ name: 'v2.37.1.backup' }, { name: 'v0.3.9.1' }, { name: 'v2.37.1-3ai.2' }] },
+        [tagsUrl]: { body: [{ name: 'v2.37.1.backup' }, { name: 'v0.3.9.1' }, { name: 'v2.37.102' }] },
       });
       const rel = await fetchLatestRelease({ fetchFn });
-      assert.equal(rel.tag, '2.37.1-3ai.2');
+      assert.equal(rel.tag, '2.37.102');
     });
 
     it('rejects tags semver forbids: empty prerelease identifiers, leading zeros, double v', async () => {
@@ -622,11 +622,11 @@ describe('release discovery base resolution (issue #146)', () => {
           { name: 'v2.37.1-01' },
           { name: 'v02.37.1' },
           { name: 'v2.37.1-' },
-          { name: 'v2.37.1-3ai.2' },
+          { name: 'v2.37.102' },
         ] },
       });
       const rel = await fetchLatestRelease({ fetchFn });
-      assert.equal(rel.tag, '2.37.1-3ai.2');
+      assert.equal(rel.tag, '2.37.102');
     });
 
     it('still throws when neither Releases nor tags exist', async () => {
@@ -1003,25 +1003,21 @@ describe('discovery trust/URL hardening (review P1/P2)', () => {
   });
 });
 
-// 3ai fork release numbering: package versions carry a `-3ai.N` suffix and the
-// discovery repo is our fork, not upstream. Both are load-bearing: pointing at
-// upstream made every box compare a fork build against an official version it
-// never had, and the old comparator DROPPED the `-3ai.N` suffix, so
-// `2.37.1-3ai.2` ranked BELOW `2.37.1` (the official release looked like an
-// upgrade) and `-3ai.1` vs `-3ai.2` ranked equal (the next fork build was
-// invisible).
+// 3ai fork release numbering uses an ordinary numeric patch field. The
+// discovery repo is our fork, not upstream, and the shared semver comparator
+// orders releases directly.
 describe('3ai fork release identity', () => {
-  it('compares a -3ai prerelease below the same official version', () => {
-    assert.equal(compareSemver('2.37.1-3ai.2', '2.37.1'), -1);
-    assert.equal(compareSemver('2.37.1', '2.37.1-3ai.2'), 1);
+  it('orders a fork release above its official base version', () => {
+    assert.equal(compareSemver('2.37.101', '2.37.1'), 1);
+    assert.equal(compareSemver('2.37.1', '2.37.101'), -1);
   });
 
-  it('orders consecutive -3ai builds numerically, not lexically', () => {
-    assert.equal(compareSemver('2.37.1-3ai.1', '2.37.1-3ai.2'), -1);
-    assert.equal(compareSemver('2.37.1-3ai.2', '2.37.1-3ai.1'), 1);
-    // 10 must not sort before 9.
-    assert.equal(compareSemver('2.37.1-3ai.9', '2.37.1-3ai.10'), -1);
-    assert.equal(compareSemver('2.37.1-3ai.2', '2.37.1-3ai.2'), 0);
+  it('orders consecutive fork sequences numerically', () => {
+    assert.equal(compareSemver('2.37.101', '2.37.102'), -1);
+    assert.equal(compareSemver('2.37.102', '2.37.101'), 1);
+    // Sequence 10 must sort after sequence 9.
+    assert.equal(compareSemver('2.37.109', '2.37.110'), -1);
+    assert.equal(compareSemver('2.37.102', '2.37.102'), 0);
   });
 
   it('still orders plain official versions by core numbers', () => {
@@ -1043,10 +1039,8 @@ describe('3ai fork release identity', () => {
     assert.equal(compareSemver('2.37.1-alpha', '2.37.1-alpha.1'), -1);
   });
 
-  it('treats a badge-less fork build as a DOWNGRADE relative to official, so the fork must move first', () => {
-    // Documents the ordering rule the version scheme depends on: the official
-    // release is never itself "an upgrade" for a fork build at the same core.
-    assert.equal(compareSemver('2.37.1', '2.37.1-3ai.2'), 1);
+  it('orders the official base below the fork release', () => {
+    assert.equal(compareSemver('2.37.1', '2.37.102'), -1);
   });
 
   it('points release discovery at the 3ai fork, never at upstream', async () => {
