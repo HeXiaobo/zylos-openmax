@@ -106,14 +106,8 @@ function readPkgVersion() {
 // Compare two version strings the way npm/semver does, so a fork build is never
 // mistaken for an official one nor for an older build.
 //
-// The 3ai fork publishes `official-3ai.N` (e.g. `2.37.1-3ai.2`), which is a
-// PRERELEASE of the official version: `2.37.1-3ai.2` < `2.37.1`. The previous
-// implementation did `.split('.').map(Number)` on the whole string, so
-// `Number('1-3ai')` was NaN, `(NaN || 0)` was 0, and the suffix was silently
-// DROPPED — the comparator only ever saw the core numbers. Two measured
-// consequences: `2.37.1-3ai.2` vs `2.37.1` returned -1 (a fork box was told the
-// official release was an upgrade) and `2.37.1-3ai.1` vs `2.37.1-3ai.2`
-// returned 0 (a fork build could not see its own next `-3ai.N` release).
+// Fork builds use numeric patch versions (for example, `2.37.101` and
+// `2.37.102`), so this standard semver comparison orders them without a suffix.
 //
 // Returns -1 / 0 / 1. Follows semver §11: numeric identifiers compare
 // numerically, alphanumerics lexically, a shorter set of identifiers has lower
@@ -122,7 +116,7 @@ function readPkgVersion() {
 export function compareSemver(a, b) {
   const parse = (v) => {
     // Drop build metadata (`+…`, never part of precedence), then split off the
-    // prerelease tail at the FIRST hyphen: `2.37.1-3ai.2` → core `2.37.1`, pre `3ai.2`.
+    // prerelease tail at the FIRST hyphen (for example, `2.37.1-beta.2`).
     const noBuild = String(v).replace(/^v/, '').split('+')[0];
     const dash = noBuild.indexOf('-');
     const core = dash === -1 ? noBuild : noBuild.slice(0, dash);
@@ -397,7 +391,7 @@ export async function resolveReleasesUrl(deps = {}) {
   return url;
 }
 
-// The 3ai fork publishes versions as git TAGS (`v2.37.1-3ai.2`) and not as GitHub
+// The 3ai fork publishes versions as git TAGS (for example, `v2.37.101`) and not as GitHub
 // Releases: `GET /releases/latest` on the fork answers 404. Upstream publishes
 // Releases, so the releases path is still tried first and unchanged. Falling back
 // to `/tags` keeps self-upgrade working on both, and the tag is picked with the

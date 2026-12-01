@@ -723,7 +723,7 @@ function buildFatalMarkerUpdate(err, currentMarker) {
  * `--beta` is required, not optional. `fetchLatestTag()` in zylos-core filters
  * out every version containing `-` unless `{includePrerelease:true}` is passed,
  * and the fork's versions are all `official-3ai.N` — i.e. prereleases. Discovery
- * here (`auto-upgrade.js`) may therefore find `2.37.1-3ai.2` while the install
+ * here (`auto-upgrade.js`) may therefore find `2.37.102` while the install
  * command below, without `--beta`, resolves nothing and reports "up to date".
  * The run would then fail verification on `marker.to` and burn that version into
  * the failed-version cooldown. Passing `--beta` makes the install step look at

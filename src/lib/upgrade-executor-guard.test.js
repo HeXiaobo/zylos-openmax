@@ -267,7 +267,7 @@ describe('shouldRunMain (pm2 fork-mode entry gate)', () => {
 
 // The fork's versions are all prereleases (`official-3ai.N`), and zylos-core's
 // fetchLatestTag() drops every `-` version unless includePrerelease is set. So
-// discovery (auto-upgrade.js) can find 2.37.1-3ai.2 while an install step
+// discovery (auto-upgrade.js) can find 2.37.102 while an install step
 // without --beta sees nothing, reports "up to date", and fails the subsequent
 // verifyUpgrade(marker.to) — burning that tag into the failed-version cooldown.
 describe('upgrade-executor install argv', () => {
