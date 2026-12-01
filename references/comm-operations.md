@@ -513,7 +513,7 @@ checks none of them.
   tables per card. More data → split it across tables and cards (below), or
   put it in a document and send the link. A limit says how much fits in one
   table; it is never a reason to leave data out.
-- 🔴 **Never drop a field on your own.** A table you were given goes out with
+- **Never drop a field on your own.** A table you were given goes out with
   every field, in its original order — personal details such as phone
   numbers included: hiding one is not your call. More than 8 fields → split
   the columns into several tables in the original field order, each
