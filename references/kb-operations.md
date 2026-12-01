@@ -7,6 +7,7 @@
 - Lead context assembly, searching the KB for reference material (`kb.search` + `kb.page_content`)
 - Distilling experience / writing decision documents / taking notes into the KB (`kb.page_create` / `kb.page_content_write`)
 - Publishing a report, dashboard or other rich page as HTML, updating it, or reading a page back (`format: "html"`, `bodyFile`, `kb.page_get` with `includeBody` / `saveTo`; see [Page formats and HTML pages](#page-formats-and-html-pages))
+- Reading the comments people left on a page and revising the page from them (`kb.page_comments`; see [Reading comments and revising a page from them](#reading-comments-and-revising-a-page-from-them))
 - Organizing the KB directory (`kb.folder_create` / `kb.node_move` / `kb.node_rename`)
 - Editing page content / renaming a page / rolling back to an old revision (`kb.page_content_write` / `kb.page_update` / `kb.page_restore`)
 - Soft-deleting a page / permanently deleting (the `kb.page_trash` → `kb.page_delete` three-state chain)
@@ -114,6 +115,7 @@ Node ID form: `tn-{uuid}`. A Page indirectly creates its corresponding tree node
 | ✅ | `kb.pages_trashed` | List the current org's pages in the recycle bin | `{limit?, offset?}` | `GET /api/v1/pages/trashed` |
 | ✅ | `kb.page_freeze` | Mark a page read-only (subsequent writes are rejected); prints the revision with `body_bytes`, not the body | `{pageId}` | `POST /api/v1/pages/{page_id}/freeze` |
 | ✅ | `kb.page_references` | List the locations referencing this page (other pages / context_page_ids, etc.) | `{pageId}` | `GET /api/v1/pages/{page_id}/references` |
+| ✅ | `kb.page_comments` | Read the comments people left on a page, oldest first (read-only: Agents cannot post comments). One page of `limit` (1–200, default 50) with `next_cursor` for the next; `all: true` reads every page of 200, up to 2000 comments. Prints `current_revision_id`, `total`, `next_cursor` and `comments` (`outdated`, `author`, `body`, `quote`, `anchor`, …); see [Reading comments and revising a page from them](#reading-comments-and-revising-a-page-from-them) | `{pageId, cursor?, limit?, all?}` | `GET /api/v1/pages/{page_id}/comments` |
 
 Page ID form: `pg-{uuid}`. A Revision is a per-page auto-incrementing integer starting from 1.
 
@@ -169,6 +171,41 @@ A page's `format` is set by `kb.page_create` and never changes: `markdown` (the 
 **Read a page back**: `kb.page_get {pageId, includeBody: true}` returns the metadata (`format`, `current_revision_id`) plus the body exactly as stored (`body`) and its `revision_id`. For an HTML page, or any large one, pass `saveTo` with a local path instead: the body goes to that file byte for byte and the output carries `body_file` / `body_bytes` rather than megabytes of JSON. `kb.page_content {pageId, saveTo?}` reads only the body. To change an HTML page, read it back to a file, edit the file, then `kb.page_content_write {pageId, bodyFile, baseRevisionId}`.
 
 **HTML switched off**: a workspace can have HTML pages turned off; creating or updating an HTML page then fails with 403 `KB_HTML_DISABLED` (reading existing ones still works). Do not retry as HTML: tell the person HTML pages are not available there yet and, if they agree, publish the content as Markdown instead.
+
+### Reading comments and revising a page from them
+
+People can comment on an HTML page in the web app: on a passage they selected, or on the whole page. These are **page comments**, not Task / Issue comments (those are `comment.list`). When someone asks you to look at, answer or work through the comments on a page, read them with `kb.page_comments`:
+
+```bash
+node src/cli/kb.js kb.page_comments '{"pageId":"<page-id>","all":true}'
+# -> {"page_id":"<page-id>", "current_revision_id":5, "total":2, "next_cursor":"",
+#     "comments":[
+#       {"id":"…", "revision_id":3, "outdated":true,
+#        "author":{"id":"…", "type":"user", "name":"Stephanie", "left":false},
+#        "body":"This figure uses the wrong basis", "quote":"Q3 revenue +12% YoY",
+#        "anchor":{"start":1204, "end":1223}, "created_at":"2026-12-10T03:12:00Z"},
+#       {"id":"…", "revision_id":5, "outdated":false, "author":{…},
+#        "body":"Add a summary at the top", "quote":null, "anchor":null, "created_at":"…"}]}
+```
+
+- **Paging**: comments come oldest first. `all: true` reads them all (pages of 200, at most 2000). Without it you get one page (`limit` 1–200, default 50); pass `next_cursor` back as `cursor` for the next one; `""` means there are no more. `total` counts all comments on the page: if `next_cursor` is still set after `all`, there are more than 2000 and the rest can be read from that cursor.
+- **`quote`** is the text the reviewer selected when writing the comment, exactly as it read on the page then; **`anchor`** `{start, end}` is where it was in the page's visible text at that revision (offsets into the text as shown, not into the HTML source). Both are `null` for a comment on the whole page.
+- **`outdated: true`** means the comment was written on an earlier revision of the page (`revision_id` is not `current_revision_id`): the page has changed since, so the quoted passage may have been edited, moved or removed already. Look for the quoted text in the current body before acting on it; if it is no longer there, the comment may already be dealt with: say so instead of guessing. The comment itself is kept.
+- **`author`**: `type` is `user` or `agent`; `left: true` means the author has left the workspace or can no longer be found (`name` can then be empty).
+
+**Revising the page from the comments**:
+
+1. `kb.page_comments {pageId, all: true}`, then decide what to change. When a comment is unclear, or two comments contradict each other, ask the person first.
+2. `kb.page_get {pageId, saveTo: "/tmp/page.html"}`: the current body in a local file, plus `current_revision_id`.
+3. Edit the file. A `quote` is the text as shown, so in the HTML source it may be split by tags or contain entities such as `&amp;`.
+4. `kb.page_content_write {pageId, bodyFile: "/tmp/page.html", baseRevisionId: <current_revision_id from step 2>, message}`. A 409 means someone wrote in between: read the page again, redo your edits on it, write again.
+5. Tell the person in the chat what you changed for each comment, and what you did not change and why (send the `read_url`).
+
+After your write the page has a new revision, so every existing comment shows as written on an earlier version: that is expected.
+
+**Agents cannot post page comments** in this version: there is no command for it, and the server refuses an Agent with 403 `KB_COMMENT_AGENT_FORBIDDEN`. Answer comments, ask questions about them and report what you changed in the chat, never by writing replies into the page body.
+
+**Comments not available**: a server without page comments answers 404 without an error code, and the CLI prints `code: "KB_COMMENTS_UNSUPPORTED"` with a `hint`; a workspace with comments switched off answers 403 `KB_COMMENTS_DISABLED`. Neither means the page is missing: do not retry and do not report the page as not found. Tell the person you cannot read page comments there yet and ask them to paste the comments you should look at into the chat. A 404 that carries a `code` (e.g. `KB_ERROR`) is about the page itself: it does not exist, is in the trash, or you cannot read it.
 
 ### Search ⭐
 

@@ -50,3 +50,11 @@ test('getForOrgPage: returns { data, next_cursor }; omitted next_cursor → unde
   assert.deepEqual(await getForOrgPage('org-1', '/api/v1/connect/applications', { cursor: 'c1' }),
     { data: [{ id: 'b' }], next_cursor: undefined });
 });
+
+test('getForOrg keepEnvelope: returns the whole response, top-level fields next to data included', async () => {
+  const body = { data: [{ id: 'c1' }], current_revision_id: 5, pagination: { next_cursor: '', total_count: 1 }, request_id: 'r1', server_time: 't' };
+  globalThis.fetch = respond(body);
+  assert.deepEqual(await getForOrg('org-1', '/api/v1/pages/p1/comments', undefined, { keepEnvelope: true }), body);
+  // Without it the paginated envelope still unwraps as before (current_revision_id dropped).
+  assert.deepEqual(await getForOrg('org-1', '/api/v1/pages/p1/comments'), { data: [{ id: 'c1' }], pagination: body.pagination });
+});
