@@ -530,6 +530,17 @@ checks none of them.
   or image, on either card is refused. Send the cards one after another in
   field order and say in each conclusion which part it is
   (「客户表（1/2）：第 1–15 个字段」).
+- **Never replace the user's numbers.** A table or chart shows the numbers
+  from the user's own table, including any summary or total it already has;
+  the totals, ratios and shares the rules below have you compute fill only
+  the cells the user's table does not give. When your own check finds that
+  the user's numbers do not agree (a summary that is not the sum of its
+  details), draw the original numbers unchanged and state the difference
+  separately in the conclusion for the user to check
+  (「F 汇总表 1,658.38，按明细算 6,012.26，差 4,353.88，请核对」). Use
+  recomputed numbers only when the user asks for a recompute from the
+  details, and then say in the summary line which basis they use
+  (「按明细重算」).
 - **Totals by default.** Every table that has a column that adds up —
   amounts, counts — gets a total row, so a table split four ways gives each
   part with such a column its own total row. A table with no column that
