@@ -4,7 +4,7 @@
  *
  *   node scripts/gen-skill-rule-map.mjs [<git ref of the pre-split SKILL.md>]
  *
- * The ref defaults to ddbd0bc (origin/main the split was last rebased on). Every
+ * The ref defaults to bdd1515 (origin/main the split was last rebased on). Every
  * non-trivial line of that SKILL.md body becomes one rule R-nnn with the file
  * that now holds it verbatim (SKILL.md when the core kept it, otherwise the
  * reference it moved to). Lines found nowhere are listed as "rewritten" with
@@ -22,7 +22,7 @@ import { fileURLToPath } from 'url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const MAP_PATH = 'docs/skill-design/skill-slim-868-rule-map.md';
-export const BASE_REF = 'ddbd0bc';
+export const BASE_REF = 'bdd1515';
 
 // Lines of the pre-split body that the core replaced with a summary on purpose
 // (the old Layer-3 index text, which described the old layout).
