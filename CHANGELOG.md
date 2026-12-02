@@ -7,12 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### 2.37.101 - 2026-12-01
+## [2.39.1] - 2026-12-02
+
+### Summary
+
+- 基于官方 2.39.0。本 fork 版本为 `2.39.1`，不代表官方 OpenMax `2.39.1`。
 
 ### Changed
 
-- Set the fork version to `2.37.101`. Fork patch numbers now use `official patch × 100 + sequence` (for example, the first fork release on official `2.37.1` is `2.37.101`; the next is `2.37.102`). When upstream moves to `2.37.2`, the sequence starts at `2.37.201`. Do not use `+3ai.N`, because core version comparison can produce `NaN`.
-- Updated non-historical source and test examples from the legacy suffixed format to the numeric fork version scheme. Historical changelog entries remain unchanged.
+- **Merged upstream work in PR #15** (`446a4d9`): card split-table rules and rounding guidance from #341/#343, plus automatic installation of the latest stable Computer Remote from #342.
+- **Retained fork patches:** fork update discovery and numeric version ordering; updates target `HeXiaobo/zylos-openmax`; and scheduled-task inventory remains opt-in to avoid uploading machine-wide schedule data without an explicit deployment choice.
 
 ### Added
 
@@ -26,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A failed connector write is reported as-is, never retried with changed inputs.** `references/conn-operations.md` (loaded before any `conn.invoke`) gains a paragraph after the `conn.invoke` step, and SKILL.md's connector reflex a one-line pointer to it: when a write or send (create, update, cancel, refund, ship, delete, send a message…) fails, tell the user what the provider said in plain words without changing its meaning and ask how to proceed (gate refusals follow "Gate errors"); never retry on your own with a different business choice (reason code, amount, recipient, target record, option or action), since that is a new operation the user never asked for. The fixes the file already prescribes for named errors (`CONNECT_SHOP_NOT_AUTHORIZED` cipher, declared params only, file copied into the allowed directory, `connectionId` after `needs_selection`) still apply. An identical retry only when the write certainly did not run (`sent: false`, 429, or an error row that says to retry); after a timeout, 5xx or no response, check the result or ask first, since the write may already have taken effect. `confirmation_required` goes through the write confirmation flow, and a confirmed write that fails needs a new card. Seen in TikTok Shop acceptance (OPENM-1364 S12): after a cancel failed, the Agent cancelled again with another reason on its own. Test `src/lib/conn-write-failure-reference.test.js`.
 - **KB page bodies stay out of the `[rpc]` log and stdout echoes.** Page create, content write, content read, revision read, revision restore (`kb.page_restore`) and freeze (`kb.page_freeze`) hide the `body` field in the `[rpc]` request / response lines (stdout and `COCO_RPC_LOG_FILE`); content write, revision restore and freeze no longer print back the stored body: `body_bytes` stands in for it. `kb.page_get` / `kb.page_content` / `kb.page_revision` still print the body unless `saveTo` is given (that is what they are for).
 - **An empty `bodyFile` is refused.** An empty file or empty stdin (e.g. a failed command upstream) answers 400 and sends nothing, instead of writing an empty revision; clearing a page takes an explicit `body: ""`. `putForOrg` passes `logRedactKeys` through like `getForOrg` / `postForOrg`.
+
+## [2.37.101] - 2026-12-01
+
+### Changed
+
+- Set the fork version to `2.37.101`. Fork patch numbers now use `official patch × 100 + sequence` (for example, the first fork release on official `2.37.1` is `2.37.101`; the next is `2.37.102`). When upstream moves to `2.37.2`, the sequence starts at `2.37.201`. Do not use `+3ai.N`, because core version comparison can produce `NaN`.
+- Updated non-historical source and test examples from the legacy suffixed format to the numeric fork version scheme. Historical changelog entries remain unchanged.
 
 ## [2.39.0] - 2026-11-28
 
