@@ -15,7 +15,7 @@ import {
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
 } from './pending-question.js';
-import { paramsDigest } from './conn-effect.js';
+import { classifyEffect, paramsDigest } from './conn-effect.js';
 
 const T0 = Date.parse('2026-11-23T10:00:00.000Z');
 const iso = (ms) => new Date(ms).toISOString();
@@ -871,4 +871,33 @@ test('expiry notice: rendered with the bridge\'s empty System sender id, it read
   assert.doesNotMatch(body, /System \(/);
   assert.doesNotMatch(body, /<message-context/);
   assert.match(body, /\n {2}- 草帽 89 → 80/);
+});
+
+// --- [READ-ONLY] marker vs the gate (acceptance #903) -------------------------------
+
+test('[READ-ONLY] managed POST is a read the gate lets through; with [IRREVERSIBLE] it is a write and always confirmed', () => {
+  const on = resolveConfirmPolicy({ enabled: true, scope: 'all' });
+  const off = resolveConfirmPolicy(undefined);
+  const call = { slug: 'tiktok-shop' };
+  const classify = (description, credentialSource = 'managed') => {
+    const actionDef = { method: 'POST', url_template: 'https://{shop_host}/x/search', description };
+    const { effect } = classifyEffect({ mode: 'direct', credentialSource, action: 'tiktok_shop_x/search', actionDef });
+    return { effect, irreversible: irreversibleCall({ actionDef, params: {}, catalog: [] }) };
+  };
+  const ro = classify('[READ-ONLY] Search creators.');
+  assert.deepEqual(ro, { effect: 'read', irreversible: false });
+  assert.equal(gateDecision(on, ro.effect, call, { irreversible: ro.irreversible }), 'read');
+  // Same action on a custom connector: write → confirm.
+  const custom = classify('[READ-ONLY] Search creators.', 'custom');
+  assert.equal(custom.effect, 'write');
+  assert.equal(gateDecision(on, custom.effect, call, { irreversible: custom.irreversible }), 'confirm');
+  // [READ-ONLY] + [IRREVERSIBLE]: write, irreversible, confirmed even with the switch off.
+  const both = classify('[READ-ONLY] [IRREVERSIBLE] Claims the result set.');
+  assert.deepEqual(both, { effect: 'write', irreversible: true });
+  assert.equal(gateDecision(on, both.effect, call, { irreversible: both.irreversible }), 'confirm');
+  assert.equal(gateDecision(off, both.effect, call, { irreversible: both.irreversible }), 'confirm');
+  // Lower-case [irreversible] counts too (write markers are case-insensitive).
+  const lower = classify('[READ-ONLY] [irreversible] Claims the result set.');
+  assert.deepEqual(lower, { effect: 'write', irreversible: true });
+  assert.equal(gateDecision(off, lower.effect, call, { irreversible: lower.irreversible }), 'confirm');
 });

@@ -1696,7 +1696,7 @@ export const externalC4Reader = {
 async function applyConnectorGate(trace, { actionDef, catalog = null }) {
   const entry = trace.entry || {};
   const callParams = params.params || {};
-  const cls = classifyEffect({ mode: trace.mode, slug: entry.slug, action: params.action, actionDef, params: callParams });
+  const cls = classifyEffect({ mode: trace.mode, credentialSource: entry.credentialSource ?? null, slug: entry.slug, action: params.action, actionDef, params: callParams });
   Object.assign(trace, { classified: true, effect: cls.effect, basis: cls.basis, verb: cls.verb });
   const policy = orgConfirmPolicy(trace.orgId);
   trace.policy = policy;
@@ -1753,7 +1753,7 @@ function effectLogFields(trace, result, error) {
   if (!trace.classified) {
     // Never reached the gate (resolution / credential / catalog failure,
     // needs_selection, unsupported mode): still classify by what is known.
-    const cls = classifyEffect({ mode: trace.mode, slug: entry.slug, action: params.action, actionDef: null, params: params.params || {} });
+    const cls = classifyEffect({ mode: trace.mode, credentialSource: entry.credentialSource ?? null, slug: entry.slug, action: params.action, actionDef: null, params: params.params || {} });
     Object.assign(trace, { effect: cls.effect, basis: cls.basis, verb: cls.verb });
   }
   let policy = trace.policy;
@@ -1900,7 +1900,7 @@ async function runConfirmPrepare() {
       }
     }
     const p = a.params || {};
-    const cls = classifyEffect({ mode: entry.credentialMode, slug: entry.slug, action: a.action, actionDef, params: p });
+    const cls = classifyEffect({ mode: entry.credentialMode, credentialSource: entry.credentialSource ?? null, slug: entry.slug, action: a.action, actionDef, params: p });
     const irreversible = irreversibleCall({ actionDef, params: p, catalog });
     const decision = gateDecision(policy, cls.effect, { slug: entry.slug, applicationId: entry.applicationId, connectionId: entry.id }, { irreversible });
     out.push({

@@ -103,6 +103,73 @@ test('direct REST: GET/HEAD read, everything else write; default method GET', ()
   for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) assert.equal(direct('x/y', { method: m, url_template: 'https://x' }).effect, 'write');
 });
 
+// --- [READ-ONLY] catalog marker (acceptance #903) ---------------------------------
+//
+// TikTok Shop search endpoints are POSTs with a JSON query body. A managed
+// connector's catalog may mark them [READ-ONLY]; nothing else may.
+
+const TT_SEARCH_URL = 'https://{shop_host}/affiliate_seller/202406/marketplace_creators/search';
+const ttDirect = (def, credentialSource) => classifyEffect({ mode: 'direct', credentialSource, slug: 'tiktok-shop', action: 'tiktok_shop_affiliate/search_creators', actionDef: def });
+const search = (description, method = 'POST') => ({ method, url_template: TT_SEARCH_URL, description });
+
+test('[READ-ONLY]: POST + leading marker on a managed connection → read (rest:POST:readonly_marker)', () => {
+  assert.deepEqual(ttDirect(search('[READ-ONLY] Search marketplace creators.'), 'managed'), { effect: 'read', basis: 'rest:POST:readonly_marker' });
+  // Seeds stack tags after it; leading whitespace is fine; method case does not matter.
+  assert.deepEqual(ttDirect(search('[READ-ONLY] [PII] Search orders.'), 'managed'), { effect: 'read', basis: 'rest:POST:readonly_marker' });
+  assert.equal(ttDirect(search('  \n[READ-ONLY] Search products.', 'post'), 'managed').effect, 'read');
+});
+
+test('[READ-ONLY]: only exact case at the start of the description is trusted', () => {
+  for (const d of ['[read-only] Search.', '[Read-Only] Search.', 'Search products. [READ-ONLY]', '[PII] [READ-ONLY] Search.', 'READ-ONLY Search.', '[READONLY] Search.']) {
+    assert.deepEqual(ttDirect(search(d), 'managed'), { effect: 'write', basis: 'rest:POST' }, d);
+  }
+});
+
+test('[READ-ONLY]: only POST is downgraded; PUT / PATCH / DELETE with the marker stay writes', () => {
+  for (const m of ['PUT', 'PATCH', 'DELETE', 'put']) {
+    assert.deepEqual(ttDirect(search('[READ-ONLY] x', m), 'managed'), { effect: 'write', basis: `rest:${m.toUpperCase()}` }, m);
+  }
+});
+
+test('[READ-ONLY]: not trusted unless the credential source is exactly "managed"', () => {
+  const def = search('[READ-ONLY] Search marketplace creators.');
+  for (const src of ['custom', 'composio', 'Managed', 'MANAGED', ' managed', '', null, undefined, 1, true]) {
+    assert.deepEqual(ttDirect(def, src), { effect: 'write', basis: 'rest:POST' }, `source ${JSON.stringify(src)}`);
+  }
+  // No credentialSource argument at all (legacy caller) → write.
+  assert.deepEqual(classifyEffect({ mode: 'direct', action: 'x/search', actionDef: def }), { effect: 'write', basis: 'rest:POST' });
+});
+
+test('[READ-ONLY] together with any write marker → write', () => {
+  for (const m of ['[WRITE]', '[IRREVERSIBLE]', '[SENDS MESSAGE]', '[SPENDS MONEY]', '[PUBLIC]', '[write]', '[irreversible]', '[Sends Message]', '[spends money]', '[public]']) {
+    assert.deepEqual(ttDirect(search(`[READ-ONLY] ${m} x`), 'managed'), { effect: 'write', basis: 'rest:POST' }, m);
+    assert.deepEqual(ttDirect(search(`${m} x [READ-ONLY]`), 'managed'), { effect: 'write', basis: 'rest:POST' }, m);
+  }
+});
+
+test('[READ-ONLY]: no marker → POST stays a write; [WRITE]-marked seeds unchanged; GET unchanged with or without it', () => {
+  assert.deepEqual(ttDirect(search('[WRITE] Update a product price.'), 'managed'), { effect: 'write', basis: 'rest:POST' });
+  assert.deepEqual(ttDirect(search('[WRITE] [IRREVERSIBLE] Cancel an order.'), 'managed'), { effect: 'write', basis: 'rest:POST' });
+  assert.deepEqual(ttDirect(search('Search marketplace creators.'), 'managed'), { effect: 'write', basis: 'rest:POST' });
+  assert.deepEqual(ttDirect(search('[PII] Search orders.'), 'managed'), { effect: 'write', basis: 'rest:POST' });
+  assert.deepEqual(ttDirect({ method: 'POST', url_template: TT_SEARCH_URL }, 'managed'), { effect: 'write', basis: 'rest:POST' });
+  assert.deepEqual(ttDirect({ method: 'POST', url_template: TT_SEARCH_URL, description: 42 }, 'managed'), { effect: 'write', basis: 'rest:POST' });
+  assert.deepEqual(ttDirect(search('[READ-ONLY] x', 'GET'), 'managed'), { effect: 'read', basis: 'rest:GET' });
+  assert.deepEqual(ttDirect(search('[READ-ONLY] x', 'GET'), 'custom'), { effect: 'read', basis: 'rest:GET' });
+  assert.deepEqual(ttDirect(search('x', 'GET'), null), { effect: 'read', basis: 'rest:GET' });
+});
+
+test('[READ-ONLY] does not touch GraphQL, proxy or outbound classification', () => {
+  // A GraphQL mutation stays a write whatever the description says.
+  assert.deepEqual(classifyEffect({ mode: 'direct', credentialSource: 'managed', action: 'x/m', actionDef: { method: 'POST', url_template: SHOPIFY_GQL_URL, request_spec: SPEC_UPDATE_VARIANT, description: '[READ-ONLY]' } }), { effect: 'write', basis: 'graphql:mutation' });
+  // Proxy is name-based.
+  assert.equal(classifyEffect({ mode: 'proxy', credentialSource: 'managed', slug: 'googlesheets', action: 'GOOGLESHEETS_BATCH_UPDATE', actionDef: { description: '[READ-ONLY]' } }).effect, 'write');
+  // Outbound constant wins.
+  assert.equal(classifyEffect({ mode: 'direct', credentialSource: 'managed', action: 'shopify-draft-orders/send-invoice', actionDef: { method: 'POST', description: '[READ-ONLY]' } }).effect, 'outbound_message');
+  // No catalog entry → fallback write.
+  assert.deepEqual(classifyEffect({ mode: 'direct', credentialSource: 'managed', action: 'x/y', actionDef: null }), { effect: 'write', basis: 'fallback_write' });
+});
+
 test('fallback: no catalog entry / unknown mode → write', () => {
   assert.deepEqual(classifyEffect({ mode: 'direct', action: 'x/unknown', actionDef: null }), { effect: 'write', basis: 'fallback_write' });
   assert.deepEqual(classifyEffect({ mode: undefined, action: 'gmail/messages-list' }), { effect: 'write', basis: 'fallback_write' });

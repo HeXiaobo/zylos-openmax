@@ -8,7 +8,8 @@
  * name-based Composio guesses later (`conn.effect_log`).
  *
  * Effects:
- *   read              — reads only (GET / GraphQL query / Composio read verb)
+ *   read              — reads only (GET / GraphQL query / Composio read verb /
+ *                       a managed connector's POST action marked [READ-ONLY])
  *   write             — changes data at the provider
  *   outbound_message  — sends something to a third party (an invoice email, a
  *                       chat message); a write that also reaches outside
@@ -44,6 +45,49 @@ export const COMPOSIO_READ_VERBS = Object.freeze([
 ]);
 
 const READ_METHODS = new Set(['GET', 'HEAD']);
+
+/**
+ * Catalog description marker of a direct REST POST action that only reads
+ * (e.g. TikTok Shop `search_creators` / `search_products`, POST with a JSON
+ * query body). The catalog has no structured read-only flag; like
+ * `[IRREVERSIBLE]` (connector-confirm.js) the description marker is the
+ * seeds' convention. Stricter than the write markers on purpose: it must open
+ * the description (leading whitespace aside), in exactly this case, as the
+ * seeds write it ("[READ-ONLY] [PII] …").
+ */
+export const READONLY_MARKER = '[READ-ONLY]';
+
+/** Description markers of an action that changes something (any case, anywhere): any one of them beats `[READ-ONLY]`. */
+export const WRITE_MARKERS = Object.freeze(['[WRITE]', '[IRREVERSIBLE]', '[SENDS MESSAGE]', '[SPENDS MONEY]', '[PUBLIC]']);
+
+/** The only method `[READ-ONLY]` can downgrade to a read: PUT / PATCH / DELETE stay writes. */
+const READONLY_MARKER_METHODS = new Set(['POST']);
+
+/**
+ * The only connection credential source whose catalog description is
+ * trusted for `[READ-ONLY]`: a platform-managed connector, whose catalog is
+ * seeded and reviewed by the platform. A custom connector's catalog is written
+ * by an org member or an Agent, so a marker there could talk a write out of
+ * its confirmation.
+ */
+export const READONLY_TRUSTED_SOURCE = 'managed';
+
+/**
+ * Whether a direct REST action may be classified as a read on its catalog
+ * marker: the method is POST, the description starts with `[READ-ONLY]`
+ * (exact case, after leading whitespace), contains none of WRITE_MARKERS (any
+ * case, anywhere), and the connection's credential source is exactly
+ * "managed". A missing source (legacy index entry, sparse WS event) is not
+ * trusted.
+ */
+export function readOnlyMarked(actionDef, credentialSource) {
+  if (credentialSource !== READONLY_TRUSTED_SOURCE) return false;
+  if (!actionDef || typeof actionDef.description !== 'string') return false;
+  if (!READONLY_MARKER_METHODS.has(String(actionDef.method || 'GET').toUpperCase())) return false;
+  if (!actionDef.description.trimStart().startsWith(READONLY_MARKER)) return false;
+  const d = actionDef.description.toUpperCase();
+  return !WRITE_MARKERS.some((m) => d.includes(m));
+}
 
 // ---------------------------------------------------------------------------
 //  GraphQL
@@ -398,13 +442,15 @@ function renderSpecQuery(template, spec, params) {
 /**
  * @param {object} call
  * @param {string} [call.mode]       credential mode: "direct" | "proxy" | other/unknown
+ * @param {string|null} [call.credentialSource]  the connection's credential source ("managed" | "custom" | …);
+ *                                   only "managed" lets a `[READ-ONLY]` catalog marker make a REST POST action a read
  * @param {string} [call.slug]       connection app slug (Composio prefix stripping)
  * @param {string} call.action       the action name passed to conn.invoke
  * @param {object|null} [call.actionDef]  the direct catalog entry (method, url_template, request_spec)
  * @param {object} [call.params]     the call's params (GraphQL documents: params.query, or a templated request_spec body.query rendered from them)
  * @returns {{effect: string, basis: string, verb?: string}}
  */
-export function classifyEffect({ mode, slug, action, actionDef = null, params = {} } = {}) {
+export function classifyEffect({ mode, credentialSource = null, slug, action, actionDef = null, params = {} } = {}) {
   const name = String(action || '');
   if (OUTBOUND_ACTIONS.some((suffix) => name === suffix || name.endsWith(`-${suffix}`) || name.endsWith(`/${suffix}`))) {
     return { effect: 'outbound_message', basis: 'outbound_const' };
@@ -447,7 +493,11 @@ export function classifyEffect({ mode, slug, action, actionDef = null, params = 
     const g = classifyGraphqlDocument(params.query);
     return { effect: g.effect, basis: `graphql:param_doc:${g.kind}` };
   }
-  return { effect: READ_METHODS.has(method) ? 'read' : 'write', basis: `rest:${method}` };
+  if (READ_METHODS.has(method)) return { effect: 'read', basis: `rest:${method}` };
+  // A query sent as POST (search endpoints with a JSON body): read only when a
+  // managed connector's catalog marks it [READ-ONLY] and nothing marks it a write.
+  if (readOnlyMarked(actionDef, credentialSource)) return { effect: 'read', basis: `rest:${method}:readonly_marker` };
+  return { effect: 'write', basis: `rest:${method}` };
 }
 
 // ---------------------------------------------------------------------------

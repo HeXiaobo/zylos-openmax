@@ -108,6 +108,14 @@ function toEntry(conn) {
     // event may not, so it defaults to null and is filled additively by a later
     // refresh.
     credentialMode: conn.credential_mode || conn.credentialMode || null,
+    // Credential source (cws-connect): "managed" (platform connector, seeded
+    // catalog) | "custom" (org/Agent-defined connector) | …. Not used for
+    // routing (that is credentialMode); only the effect classifier reads it, to
+    // trust a `[READ-ONLY]` catalog marker on managed connectors only
+    // (conn-effect.js). Like credentialMode, a sparse WS event may omit it, so it
+    // defaults to null (= marker not trusted) and is filled additively by a later
+    // conn.list / conn.status refresh.
+    credentialSource: conn.credential_source || conn.credentialSource || null,
     // Connector taxonomy (cws-connect, Route A): connector_kind is "http" | "mcp"
     // (default "http" server-side; empty is treated as http). It is orthogonal to
     // credentialMode — an MCP connector is still credential_mode=direct — and tells
@@ -153,6 +161,9 @@ export function upsertConnection(conn, indexPath = INDEX_PATH) {
     // Additive like the rest: a sparse event (slug only, no credential_mode)
     // must never null a value a richer conn.list record already captured.
     credentialMode: entry.credentialMode ?? prev.credentialMode ?? null,
+    // Additive like credentialMode: a sparse event without credential_source
+    // must never null a value a richer conn.list record already captured.
+    credentialSource: entry.credentialSource ?? prev.credentialSource ?? null,
     // Additive like the rest: a sparse event (e.g. credential_updated, which does
     // not carry connector_kind) must never null a value a richer authorize event /
     // conn.list record already captured — the MCP teardown path depends on it.

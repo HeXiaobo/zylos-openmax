@@ -136,9 +136,12 @@ test('toEntry 保留 createdAt（用于空/重名连接的兜底标签）', () =
   assert.equal(readIndex(idx).connections.c1.createdAt, '2026-01-05T10:00:00Z');
 });
 
-// --- connector taxonomy: credentialMode（credentialSource 已彻底移除）---------
+// --- connector taxonomy: credentialMode + credentialSource ------------------------
+// credentialSource is NOT used for routing (credentialMode is); only the effect
+// classifier reads it, to trust a [READ-ONLY] catalog marker on managed
+// connectors only (conn-effect.js, acceptance #903).
 
-test('toEntry 捕获 credentialMode（direct 与 proxy 都认），且不再写入 credentialSource', () => {
+test('toEntry 捕获 credentialMode（direct 与 proxy 都认）与 credentialSource', () => {
   const idx = tmpIndex();
   upsertConnection(
     { connection_id: 'c1', application_slug: 'gmail', credential_mode: 'direct', credential_source: 'managed', status: 'active' },
@@ -152,43 +155,54 @@ test('toEntry 捕获 credentialMode（direct 与 proxy 都认），且不再写�
   const b = readIndex(idx).connections.c2;
   assert.equal(a.credentialMode, 'direct');
   assert.equal(b.credentialMode, 'proxy');
-  // credential_source 即便在入参里出现，也绝不落入索引条目
-  assert.ok(!('credentialSource' in a));
-  assert.ok(!('credentialSource' in b));
+  assert.equal(a.credentialSource, 'managed');
+  assert.equal(b.credentialSource, 'composio');
 });
 
-test('toEntry 缺 credentialMode → null（不臆造）', () => {
+test('toEntry 缺 credentialMode / credentialSource → null（不臆造）', () => {
   const idx = tmpIndex();
   upsertConnection({ connection_id: 'c1', application_slug: 'gmail', status: 'active' }, idx);
   const e = readIndex(idx).connections.c1;
   assert.equal(e.credentialMode, null);
-  assert.ok(!('credentialSource' in e));
+  assert.equal(e.credentialSource, null);
 });
 
-test('upsert 叠加：稀疏事件（无 credential_mode）不清空已知的 proxy', () => {
+test('upsert 叠加：稀疏事件（无 credential_mode / credential_source）不清空已知值', () => {
   const idx = tmpIndex();
   upsertConnection(
-    { connection_id: 'c1', application_id: 'app-1', application_slug: 'notion', credential_mode: 'proxy', status: 'active' },
+    { connection_id: 'c1', application_id: 'app-1', application_slug: 'notion', credential_mode: 'proxy', credential_source: 'composio', status: 'active' },
     idx,
   );
   assert.equal(readIndex(idx).connections.c1.credentialMode, 'proxy');
   // 后续只带 slug 的事件不得把分类冲成 null
   upsertConnection({ connection_id: 'c1', provider: 'notion', status: 'active' }, idx);
   assert.equal(readIndex(idx).connections.c1.credentialMode, 'proxy');
-  assert.ok(!('credentialSource' in readIndex(idx).connections.c1));
+  assert.equal(readIndex(idx).connections.c1.credentialSource, 'composio');
 });
 
-test('replaceIndexFromList 整体重建也捕获 credentialMode（走 toEntry），不写 credentialSource', () => {
+test('upsert 叠加：旧索引条目（无 credentialSource）由后续 conn.list 记录补上；新值覆盖旧值', () => {
+  const idx = tmpIndex();
+  upsertConnection({ connection_id: 'c1', application_slug: 'tiktok-shop', credential_mode: 'direct', status: 'active' }, idx);
+  assert.equal(readIndex(idx).connections.c1.credentialSource, null);
+  upsertConnection({ connection_id: 'c1', application_slug: 'tiktok-shop', credential_mode: 'direct', credential_source: 'managed', status: 'active' }, idx);
+  assert.equal(readIndex(idx).connections.c1.credentialSource, 'managed');
+  upsertConnection({ connection_id: 'c1', credentialSource: 'custom', status: 'active' }, idx);
+  assert.equal(readIndex(idx).connections.c1.credentialSource, 'custom');
+});
+
+test('replaceIndexFromList 整体重建也捕获 credentialMode 与 credentialSource（走 toEntry）', () => {
   const idx = tmpIndex();
   replaceIndexFromList([
     { id: 'c1', application_id: 'app-1', application_slug: 'gmail', credential_mode: 'direct', credential_source: 'managed', status: 'active' },
     { id: 'c2', application_id: 'app-2', application_slug: 'notion', credentialMode: 'proxy', credentialSource: 'composio', status: 'active' },
+    { id: 'c3', application_id: 'app-3', application_slug: 'lin', credential_mode: 'direct', status: 'active' },
   ], idx);
   assert.equal(readIndex(idx).connections.c1.credentialMode, 'direct');
   // camelCase 别名也认
   assert.equal(readIndex(idx).connections.c2.credentialMode, 'proxy');
-  assert.ok(!('credentialSource' in readIndex(idx).connections.c1));
-  assert.ok(!('credentialSource' in readIndex(idx).connections.c2));
+  assert.equal(readIndex(idx).connections.c1.credentialSource, 'managed');
+  assert.equal(readIndex(idx).connections.c2.credentialSource, 'composio');
+  assert.equal(readIndex(idx).connections.c3.credentialSource, null);
 });
 
 // --- connector taxonomy: connectorKind（Route A：MCP 分流字段）----------------

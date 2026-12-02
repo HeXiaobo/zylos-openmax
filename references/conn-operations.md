@@ -1235,7 +1235,18 @@ and reads the file again, so a change applies from the next call.
 Every call is first classified as `read`, `write` or `outbound_message`:
 
 - Shopify `…draft-orders/send-invoice` (REST and GraphQL) → `outbound_message`.
-- Direct REST: `GET`/`HEAD` → `read`, any other method → `write`.
+- Direct REST: `GET`/`HEAD` → `read`, any other method → `write`, with one
+  exception: a `POST` action (e.g. TikTok Shop `search_creators` /
+  `search_products`, queries with a JSON body) is a `read` (basis
+  `rest:POST:readonly_marker`) when its catalog `description` **starts with**
+  `[READ-ONLY]` (exact case, e.g. `[READ-ONLY] [PII] …`), contains none of
+  `[WRITE]`, `[IRREVERSIBLE]`, `[SENDS MESSAGE]`, `[SPENDS MONEY]`, `[PUBLIC]`
+  (any case, anywhere), **and** the connection's credential source is
+  `managed` (a platform connector, reviewed catalog). `PUT`/`PATCH`/`DELETE`
+  stay `write` whatever the description says. A custom connector's marker, or
+  a connection whose index entry has no credential source yet (older index,
+  sparse event; filled by the next `conn.list`), is not trusted → `write`.
+  GraphQL, proxy and outbound rules ignore the marker.
 - Direct GraphQL (from the action's `request_spec.body.query`, or the caller's
   `params.query` on a `POST …/graphql` action without a spec): `read` only
   when every operation is a query. A mutation, a subscription or an
@@ -1592,7 +1603,7 @@ overrides the path). At 5 MB the file rolls to `.1`, and one rolled copy is
 kept. Params and their values are never logged. Fields: `ts`, `event`
 (`invoke` | `confirm_config`), `org_id`, `agent_member_id`, `connection_id`,
 `app`, `application_id`, `mode`, `action`, `effect`, `basis` (e.g.
-`rest:POST`, `graphql:mutation`, `composio_name:read_verb`, `fallback_write`),
+`rest:POST`, `rest:POST:readonly_marker`, `graphql:mutation`, `composio_name:read_verb`, `fallback_write`),
 `verb`, `confirm_enabled`, `in_scope`, `irreversible` (`true` when the action,
 a prefetch step or a batch item is marked `[IRREVERSIBLE]`; absent otherwise), `gate` (`off`, `out_of_scope`, `read`,
 `confirmed`, `external_confirmed`, `rejected:<code>[:<reason>]`, `not_reached`),
