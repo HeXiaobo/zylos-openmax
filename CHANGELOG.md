@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **CLI stdout is JSON only again: `[token]` log lines go to stderr.** On a call that exchanged or refreshed the token (or auto-filled `self.member_id`, or fetched a ws-ticket), the service CLIs printed `[token] …` lines on stdout ahead of the JSON result, so a caller parsing stdout as JSON failed on exactly that call and succeeded on the retry (seen as the INT smoke `01-auth` first-call failure). They now go to stderr, as the CLI contract says (JSON on stdout, diagnostics on stderr). Only the output stream changes, not the text; for the PM2 service they move from the out log to the error log. `[rpc]` lines (opt-in `COCO_RPC_LOG` stdout echo) are unchanged. Tests: `src/cli/comm.local-time.test.js` and `src/cli/comm.dm-answerers.test.js` now require stdout to be pure JSON (they fail with the old logging).
+- **Connector write confirmation: the "switch changed" notice no longer says 「未注明 / unspecified」 (OPENM-1239 acceptance).** Turning the switch on or widening it needs no check, so the asker was never looked up and the notice named a placeholder. `conn.confirm_config set` now makes the same owner lookup for a tightening too, best effort and never blocking: a verified Agent owner is named in `notice` and `requested_by`; anyone else, or a failed lookup, gets a notice that names nobody (「连接器写操作确认开关已改为：…」 / "Connector write confirmation changed to: …"). Loosening is unchanged. Tests: `src/cli/conn.confirm-config.test.js`.
 
 ## [2.40.1] - 2026-12-02
 
