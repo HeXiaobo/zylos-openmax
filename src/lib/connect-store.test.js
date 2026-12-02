@@ -180,7 +180,7 @@ test('upsert 叠加：稀疏事件（无 credential_mode / credential_source）�
   assert.equal(readIndex(idx).connections.c1.credentialSource, 'composio');
 });
 
-test('upsert 叠加：旧索引条目（无 credentialSource）由后续 conn.list 记录补上；新值覆盖旧值', () => {
+test('upsert 合并（仅存储层）：旧条目无 credentialSource 时由后续更完整的记录补上；新值覆盖旧值', () => {
   const idx = tmpIndex();
   upsertConnection({ connection_id: 'c1', application_slug: 'tiktok-shop', credential_mode: 'direct', status: 'active' }, idx);
   assert.equal(readIndex(idx).connections.c1.credentialSource, null);

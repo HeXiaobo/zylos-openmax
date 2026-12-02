@@ -113,8 +113,11 @@ function toEntry(conn) {
     // routing (that is credentialMode); only the effect classifier reads it, to
     // trust a `[READ-ONLY]` catalog marker on managed connectors only
     // (conn-effect.js). Like credentialMode, a sparse WS event may omit it, so it
-    // defaults to null (= marker not trusted) and is filled additively by a later
-    // conn.list / conn.status refresh.
+    // defaults to null (= marker not trusted). It is filled additively by an
+    // index refresh from the agent-connections list: the connection.authorized
+    // warm-up, `conn.index {refresh:true}`, or the one-time refresh conn.invoke /
+    // conn.confirm_prepare do when a [READ-ONLY]-marked action meets a null
+    // source. conn.list / conn.status do not write the index.
     credentialSource: conn.credential_source || conn.credentialSource || null,
     // Connector taxonomy (cws-connect, Route A): connector_kind is "http" | "mcp"
     // (default "http" server-side; empty is treated as http). It is orthogonal to

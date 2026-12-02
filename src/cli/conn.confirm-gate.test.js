@@ -835,23 +835,97 @@ test('[READ-ONLY] managed POST, switch on (all) → passes the gate as a read, n
   assert.equal(line.irreversible, undefined);
 });
 
-for (const [label, connections, connectionId] of [
-  ['custom connector', { 'c-tc': TC }, 'c-tc'],
-  ['legacy index entry without credentialSource', { 'c-tl': TL }, 'c-tl'],
+test('[READ-ONLY] POST on a custom connector, switch on → write, confirmation_required, nothing sent', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tc': TC } });
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.invoke', SEARCH('c-tc'), url);
+    assert.equal(r.code, 1);
+    assert.equal(lastJsonLine(r.stderr).code, 'confirmation_required');
+    assert.equal(providerCalls(seen).length, 0);
+    assert.equal(listRefreshes(seen).length, 0, 'a known source needs no refresh');
+  }, { routes: ttRoRoutes });
+  const [line] = effectLog(home);
+  assert.equal(line.effect, 'write');
+  assert.equal(line.basis, 'rest:POST');
+});
+
+// Legacy index entry (no credentialSource): conn.invoke / conn.confirm_prepare
+// refresh the index once from the agent-connections list for a marked action.
+const listRefreshes = (seen) => seen.filter((s) => s.url.includes('/connect/agents/me/connections'));
+const TT_LISTED = { id: 'c-tt', application_id: 'app-tt', application_slug: 'tiktok-shop', application_name: 'TikTok Shop', status: 'active', credential_mode: 'direct', credential_source: 'managed' };
+const TL_LISTED = (source) => ({
+  id: 'c-tl', application_id: 'app-tt', application_slug: 'tiktok-shop', application_name: 'TikTok Shop', status: 'active',
+  credential_mode: 'direct', ...(source ? { credential_source: source } : {}),
+});
+const withList = (source) => ({ ...ttRoRoutes, '/connect/agents/me/connections': [TT_LISTED, TL_LISTED(source)] });
+
+test('[READ-ONLY] POST on a legacy entry without credentialSource: one index refresh fills "managed" → read, no confirmation', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tl': TL } });
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.invoke', SEARCH('c-tl'), url);
+    const err = r.code ? lastJsonLine(r.stderr) : {};
+    assert.ok(!err.gate && err.code !== 'confirmation_required', r.stderr);
+    assert.equal(listRefreshes(seen).length, 1);
+    assert.equal(providerCalls(seen).length, 0);
+  }, { routes: withList('managed') });
+  const [line] = effectLog(home);
+  assert.equal(line.effect, 'read');
+  assert.equal(line.basis, 'rest:POST:readonly_marker');
+  assert.equal(line.gate, 'read');
+  const idx = JSON.parse(fs.readFileSync(path.join(home, `zylos/components/openmax/runtime/connect/connections-index.${ORG}.json`), 'utf8'));
+  assert.equal(idx.connections['c-tl'].credentialSource, 'managed');
+});
+
+for (const [label, routes] of [
+  ['the refresh still returns no source', withList(null)],
+  ['the refresh fails', ttRoRoutes],
 ]) {
-  test(`[READ-ONLY] POST on a ${label}, switch on → write, confirmation_required, nothing sent`, async () => {
-    const home = setupHome({ confirm: ALL_ON, connections });
+  test(`[READ-ONLY] POST on a legacy entry, ${label} → still write, confirmation_required, nothing sent`, async () => {
+    const home = setupHome({ confirm: ALL_ON, connections: { 'c-tl': TL } });
     await withServer(async (url, seen) => {
-      const r = await runConn(home, 'conn.invoke', SEARCH(connectionId), url);
+      const r = await runConn(home, 'conn.invoke', SEARCH('c-tl'), url);
       assert.equal(r.code, 1);
       assert.equal(lastJsonLine(r.stderr).code, 'confirmation_required');
+      assert.equal(listRefreshes(seen).length, 1);
       assert.equal(providerCalls(seen).length, 0);
-    }, { routes: ttRoRoutes });
+    }, { routes });
     const [line] = effectLog(home);
     assert.equal(line.effect, 'write');
     assert.equal(line.basis, 'rest:POST');
   });
 }
+
+test('legacy entry, unmarked [WRITE] action → no extra index refresh', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tl': TL } });
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.invoke', { ...PRICE, connectionId: 'c-tl' }, url);
+    assert.equal(lastJsonLine(r.stderr).code, 'confirmation_required');
+    assert.equal(listRefreshes(seen).length, 0);
+  }, { routes: withList('managed') });
+});
+
+test('conn.confirm_prepare on a legacy entry: the refresh fills "managed" → the [READ-ONLY] search needs no confirmation', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tl': TL } });
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions: [{ ...SEARCH('c-tl'), summary: '搜达人' }] }, url);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.actions[0].effect, 'read');
+    assert.equal(out.actions[0].needs_confirmation, false);
+    assert.equal(listRefreshes(seen).length, 1);
+  }, { routes: withList('managed') });
+});
+
+test('conn.confirm_prepare on a legacy entry, refresh returns no source → still needs confirmation', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tl': TL } });
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions: [{ ...SEARCH('c-tl'), summary: '搜达人' }] }, url);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.actions[0].effect, 'write');
+    assert.equal(out.actions[0].needs_confirmation, true);
+  }, { routes: withList(null) });
+});
 
 test('[READ-ONLY] gate, switch on: [WRITE] and [READ-ONLY]+[IRREVERSIBLE] actions still need confirmation', async () => {
   const home = setupHome({ confirm: ALL_ON });

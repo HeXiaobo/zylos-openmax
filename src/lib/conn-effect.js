@@ -58,7 +58,7 @@ const READ_METHODS = new Set(['GET', 'HEAD']);
 export const READONLY_MARKER = '[READ-ONLY]';
 
 /** Description markers of an action that changes something (any case, anywhere): any one of them beats `[READ-ONLY]`. */
-export const WRITE_MARKERS = Object.freeze(['[WRITE]', '[IRREVERSIBLE]', '[SENDS MESSAGE]', '[SPENDS MONEY]', '[PUBLIC]']);
+export const WRITE_MARKERS = Object.freeze(['[WRITE]', '[IRREVERSIBLE]', '[SENDS MESSAGE]', '[SPENDS MONEY]', '[PUBLIC]', '[SHARES DATA]']);
 
 /** The only method `[READ-ONLY]` can downgrade to a read: PUT / PATCH / DELETE stay writes. */
 const READONLY_MARKER_METHODS = new Set(['POST']);
@@ -73,20 +73,37 @@ const READONLY_MARKER_METHODS = new Set(['POST']);
 export const READONLY_TRUSTED_SOURCE = 'managed';
 
 /**
- * Whether a direct REST action may be classified as a read on its catalog
- * marker: the method is POST, the description starts with `[READ-ONLY]`
- * (exact case, after leading whitespace), contains none of WRITE_MARKERS (any
- * case, anywhere), and the connection's credential source is exactly
- * "managed". A missing source (legacy index entry, sparse WS event) is not
- * trusted.
+ * Whether a catalog entry carries everything `[READ-ONLY]` needs EXCEPT the
+ * connection's credential source: the method is POST, the description starts
+ * with `[READ-ONLY]` (exact case, after leading whitespace), contains none of
+ * WRITE_MARKERS (any case, anywhere), and the request_spec has no batch,
+ * prefetch or files (their sub-requests are not covered by the marker, so the
+ * marker does not apply — fail closed). conn.js uses this to decide whether
+ * an index entry still missing its credential source is worth one refresh.
  */
-export function readOnlyMarked(actionDef, credentialSource) {
-  if (credentialSource !== READONLY_TRUSTED_SOURCE) return false;
-  if (!actionDef || typeof actionDef.description !== 'string') return false;
+export function readOnlyMarkerCandidate(actionDef) {
+  if (!actionDef || typeof actionDef !== 'object' || typeof actionDef.description !== 'string') return false;
   if (!READONLY_MARKER_METHODS.has(String(actionDef.method || 'GET').toUpperCase())) return false;
   if (!actionDef.description.trimStart().startsWith(READONLY_MARKER)) return false;
   const d = actionDef.description.toUpperCase();
-  return !WRITE_MARKERS.some((m) => d.includes(m));
+  if (WRITE_MARKERS.some((m) => d.includes(m))) return false;
+  if (actionDef.request_spec !== undefined && actionDef.request_spec !== null && actionDef.request_spec !== '') {
+    const spec = parseSpec(actionDef.request_spec);
+    // An unparseable spec is not trusted either.
+    if (!spec) return false;
+    if (spec.batch || spec.prefetch || spec.files) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a direct REST action may be classified as a read on its catalog
+ * marker: readOnlyMarkerCandidate, and the connection's credential source is
+ * exactly "managed". A missing source (legacy index entry, sparse WS event)
+ * is not trusted.
+ */
+export function readOnlyMarked(actionDef, credentialSource) {
+  return credentialSource === READONLY_TRUSTED_SOURCE && readOnlyMarkerCandidate(actionDef);
 }
 
 // ---------------------------------------------------------------------------

@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import {
   classifyEffect, classifyGraphqlDocument, graphqlTopLevelOperations, composioWords, canonicalJson, paramsDigest,
-  appendEffectLog, readEffectLog, summarizeEffectLog, buildEffectLogRecord,
+  appendEffectLog, readEffectLog, summarizeEffectLog, buildEffectLogRecord, readOnlyMarkerCandidate, readOnlyMarked,
 } from './conn-effect.js';
 
 // Real request_spec snippets from cws-connect seeds (000120 / 000121 / 000122).
@@ -141,7 +141,7 @@ test('[READ-ONLY]: not trusted unless the credential source is exactly "managed"
 });
 
 test('[READ-ONLY] together with any write marker → write', () => {
-  for (const m of ['[WRITE]', '[IRREVERSIBLE]', '[SENDS MESSAGE]', '[SPENDS MONEY]', '[PUBLIC]', '[write]', '[irreversible]', '[Sends Message]', '[spends money]', '[public]']) {
+  for (const m of ['[WRITE]', '[IRREVERSIBLE]', '[SENDS MESSAGE]', '[SPENDS MONEY]', '[PUBLIC]', '[write]', '[irreversible]', '[Sends Message]', '[spends money]', '[public]', '[SHARES DATA]', '[shares data]']) {
     assert.deepEqual(ttDirect(search(`[READ-ONLY] ${m} x`), 'managed'), { effect: 'write', basis: 'rest:POST' }, m);
     assert.deepEqual(ttDirect(search(`${m} x [READ-ONLY]`), 'managed'), { effect: 'write', basis: 'rest:POST' }, m);
   }
@@ -157,6 +157,31 @@ test('[READ-ONLY]: no marker → POST stays a write; [WRITE]-marked seeds unchan
   assert.deepEqual(ttDirect(search('[READ-ONLY] x', 'GET'), 'managed'), { effect: 'read', basis: 'rest:GET' });
   assert.deepEqual(ttDirect(search('[READ-ONLY] x', 'GET'), 'custom'), { effect: 'read', basis: 'rest:GET' });
   assert.deepEqual(ttDirect(search('x', 'GET'), null), { effect: 'read', basis: 'rest:GET' });
+});
+
+test('[READ-ONLY]: not applied when the request_spec has a batch, prefetch or files (fail closed)', () => {
+  const marked = (request_spec) => ({ ...search('[READ-ONLY] Search.'), request_spec });
+  const batch = { version: 1, requires: ['batch'], encoding: 'batch_mixed', batch: { items_param: 'requests', max_items: 10, allowed_actions: ['x/delete'], part_format: 'application_http' } };
+  const prefetch = { version: 1, requires: ['body_template', 'prefetch'], encoding: 'json', prefetch: [{ as: 'o', action: 'x/get', params: {} }], body: { q: '{{q}}' } };
+  const files = { version: 1, requires: ['files'], encoding: 'multipart', files: { file: { param: 'path' } } };
+  for (const spec of [batch, prefetch, files, JSON.stringify(batch), '{not json', 42]) {
+    assert.deepEqual(ttDirect(marked(spec), 'managed'), { effect: 'write', basis: 'rest:POST' }, JSON.stringify(spec));
+  }
+  // A plain body template (no batch / prefetch / files) keeps the marker.
+  const body = { version: 1, requires: ['body_template'], encoding: 'json', body: { keyword: '{{keyword}}' } };
+  assert.deepEqual(ttDirect(marked(body), 'managed'), { effect: 'read', basis: 'rest:POST:readonly_marker' });
+  assert.deepEqual(ttDirect(marked(JSON.stringify(body)), 'managed'), { effect: 'read', basis: 'rest:POST:readonly_marker' });
+  assert.deepEqual(ttDirect(marked(null), 'managed'), { effect: 'read', basis: 'rest:POST:readonly_marker' });
+});
+
+test('readOnlyMarkerCandidate ignores the credential source; readOnlyMarked needs "managed"', () => {
+  const def = search('[READ-ONLY] Search.');
+  assert.equal(readOnlyMarkerCandidate(def), true);
+  assert.equal(readOnlyMarked(def, 'managed'), true);
+  assert.equal(readOnlyMarked(def, null), false);
+  assert.equal(readOnlyMarkerCandidate(search('[WRITE] x')), false);
+  assert.equal(readOnlyMarkerCandidate(search('[READ-ONLY] x', 'PUT')), false);
+  assert.equal(readOnlyMarkerCandidate(null), false);
 });
 
 test('[READ-ONLY] does not touch GraphQL, proxy or outbound classification', () => {

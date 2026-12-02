@@ -1240,13 +1240,18 @@ Every call is first classified as `read`, `write` or `outbound_message`:
   `search_products`, queries with a JSON body) is a `read` (basis
   `rest:POST:readonly_marker`) when its catalog `description` **starts with**
   `[READ-ONLY]` (exact case, e.g. `[READ-ONLY] [PII] …`), contains none of
-  `[WRITE]`, `[IRREVERSIBLE]`, `[SENDS MESSAGE]`, `[SPENDS MONEY]`, `[PUBLIC]`
-  (any case, anywhere), **and** the connection's credential source is
-  `managed` (a platform connector, reviewed catalog). `PUT`/`PATCH`/`DELETE`
-  stay `write` whatever the description says. A custom connector's marker, or
-  a connection whose index entry has no credential source yet (older index,
-  sparse event; filled by the next `conn.list`), is not trusted → `write`.
-  GraphQL, proxy and outbound rules ignore the marker.
+  `[WRITE]`, `[IRREVERSIBLE]`, `[SENDS MESSAGE]`, `[SPENDS MONEY]`, `[PUBLIC]`,
+  `[SHARES DATA]` (any case, anywhere), its `request_spec` (if any) has no
+  `batch`, `prefetch` or `files` (their sub-requests are not covered by the
+  marker), **and** the connection's credential source is `managed` (a
+  platform connector, reviewed catalog). `PUT`/`PATCH`/`DELETE` stay `write`
+  whatever the description says. A custom connector's marker is not trusted
+  → `write`. When the connection's index entry has no credential source yet
+  (older index, sparse event; `conn.list` / `conn.status` do not write the
+  index), `conn.invoke` / `conn.confirm_prepare` refresh the index once for
+  such a marked action; if the source is still missing, or the refresh fails,
+  the action stays `write`. GraphQL, proxy and outbound rules ignore the
+  marker.
 - Direct GraphQL (from the action's `request_spec.body.query`, or the caller's
   `params.query` on a `POST …/graphql` action without a spec): `read` only
   when every operation is a query. A mutation, a subscription or an
@@ -1626,7 +1631,7 @@ The comm-bridge automatically maintains the index for all modes, and (for `direc
 
 | Event | Action |
 |-------|--------|
-| `connection.authorized` | Upsert into `connections-index.<orgId>.json` (recording the connector taxonomy `credentialMode` — the index no longer records `credentialSource`; classification keys purely on `credentialMode`), then **refresh that org's index from the authoritative agent-connections list** so `applicationId`/`slug`/`name` are correct immediately — the event payload carries only `connection_id` + `provider` (slug), so a bare upsert alone would leave `applicationId`/`name` null until the next `conn.list`. Then, **by mode**: a **`direct`** connection **warms the action-catalog cache** (`action-catalog/{applicationId}.json`, from `/connect/applications/{id}/actions`) and **acquires the credential** → cache to `runtime/connect/credentials/{id}.json`; a **`proxy`/composio** connection does **neither** (it holds no local token and executes server-side, so no credential is acquired and no full catalog is warmed). The identity refresh + catalog warm are **best-effort** (a failure never blocks the credential/index path). **Also enqueues a one-line session notice to the agent** (`🔌 [Connection authorized] …`, via the C4 control queue) so the bot learns it can act via `conn.*` right away, instead of only discovering the connection by chance on a later `conn.list`. |
+| `connection.authorized` | Upsert into `connections-index.<orgId>.json` (recording the connector taxonomy `credentialMode`, plus `credentialSource`; routing keys purely on `credentialMode`, `credentialSource` only decides whether a `[READ-ONLY]` catalog marker is trusted), then **refresh that org's index from the authoritative agent-connections list** so `applicationId`/`slug`/`name` are correct immediately — the event payload carries only `connection_id` + `provider` (slug), so a bare upsert alone would leave `applicationId`/`name` null until the next `conn.list`. Then, **by mode**: a **`direct`** connection **warms the action-catalog cache** (`action-catalog/{applicationId}.json`, from `/connect/applications/{id}/actions`) and **acquires the credential** → cache to `runtime/connect/credentials/{id}.json`; a **`proxy`/composio** connection does **neither** (it holds no local token and executes server-side, so no credential is acquired and no full catalog is warmed). The identity refresh + catalog warm are **best-effort** (a failure never blocks the credential/index path). **Also enqueues a one-line session notice to the agent** (`🔌 [Connection authorized] …`, via the C4 control queue) so the bot learns it can act via `conn.*` right away, instead of only discovering the connection by chance on a later `conn.list`. |
 | `connection.revoked` | Remove from index + delete cached credential |
 | `connection.disconnected` | Remove from index + delete cached credential |
 | `connection.credential_updated` | Upsert index; **only when a local credential file already exists** (i.e. a `direct` connection) re-acquire and rewrite the cached token so the local `access_token` stays current. A `proxy`/composio connection has no local file, so this is a no-op for it. |
@@ -1642,7 +1647,7 @@ boundary is enforced server-side by cws-connect; this table is only the
 
 | Trigger (endpoint) → event | agent does / stores |
 |---|---|
-| **Authorize to agent** → `connection.authorized` | Upsert the org index (`connections-index.<orgId>.json`, incl. `credentialMode`; `credentialSource` is no longer recorded), then **refresh it from the agent-connections list** so `{applicationId, slug, name, status:active}` is correct despite the sparse event payload. Then, **for a `direct` connection only**: **warm the action-catalog cache** (`action-catalog/<applicationId>.json`) **and** `acquire` the credential and write the real `access_token` to `connect/credentials/<connectionId>.json` (file `0600`, dir `0700`). A **`proxy`/composio** connection skips both — no local credential file and no full catalog (it executes server-side). |
+| **Authorize to agent** → `connection.authorized` | Upsert the org index (`connections-index.<orgId>.json`, incl. `credentialMode` and `credentialSource`), then **refresh it from the agent-connections list** so `{applicationId, slug, name, status:active}` is correct despite the sparse event payload. Then, **for a `direct` connection only**: **warm the action-catalog cache** (`action-catalog/<applicationId>.json`) **and** `acquire` the credential and write the real `access_token` to `connect/credentials/<connectionId>.json` (file `0600`, dir `0700`). A **`proxy`/composio** connection skips both — no local credential file and no full catalog (it executes server-side). |
 | **Revoke this agent** (`DELETE /connections/{id}/agents/{memberId}`) → `connection.revoked` | Remove from the org index **and** delete `connect/credentials/<connectionId>.json` (the cached token). |
 | **Disconnect the connection** (`POST /connections/{id}/disconnect`) → `connection.disconnected` | Same as revoke: remove from the org index **and** delete the cached token file. |
 | Token refreshed → `connection.credential_updated` | Re-`acquire` and rewrite the cached token so the local `access_token` stays current — **only when a local credential file exists** (`direct`); a `proxy`/composio connection has no local file and is skipped. |
