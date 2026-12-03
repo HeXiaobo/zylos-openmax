@@ -213,7 +213,7 @@ function writeBackMemberId(orgId, jwt) {
       if (!o.self) o.self = { member_id: '', name: '' };
       if (!o.self.member_id) {
         o.self.member_id = memberId;
-        console.log(`${LOG} auto-filled orgs.${slug}.self.member_id from JWT claims: ${memberId}`);
+        console.error(`${LOG} auto-filled orgs.${slug}.self.member_id from JWT claims: ${memberId}`);
       }
     });
     return;
@@ -264,7 +264,7 @@ export async function exchange(orgIdArg) {
     const apiKey = resolveApiKey();
     if (!apiKey) throw new Error('token.exchange: config.agent.api_key not set');
     const body = oid ? { org_id: oid } : {};
-    console.log(`${LOG} exchange org=${oid || '(identity-only)'}`);
+    console.error(`${LOG} exchange org=${oid || '(identity-only)'}`);
     const raw = await corePost('/auth/agent/token', body, apiKey);
     const d = (raw && typeof raw === 'object' && raw.data) ? raw.data : raw;
     const state = {
@@ -276,7 +276,7 @@ export async function exchange(orgIdArg) {
     _stateByOrg.set(oid, state);
     writeDisk(oid, state);
     if (oid) writeBackMemberId(oid, state.access_token);
-    console.log(`${LOG} exchange ok org=${oid || '(identity-only)'} exp=${new Date(state.access_token_expires_at).toISOString()}`);
+    console.error(`${LOG} exchange ok org=${oid || '(identity-only)'} exp=${new Date(state.access_token_expires_at).toISOString()}`);
     return state.access_token;
   });
 }
@@ -292,7 +292,7 @@ export async function refresh(orgIdArg) {
     try {
       const body = oid ? { refresh_token: s.refresh_token, org_id: oid }
                        : { refresh_token: s.refresh_token };
-      console.log(`${LOG} refresh org=${oid || '(identity-only)'}`);
+      console.error(`${LOG} refresh org=${oid || '(identity-only)'}`);
       const raw = await corePost('/auth/refresh', body, s.access_token);
       const d = (raw && typeof raw === 'object' && raw.data) ? raw.data : raw;
       const state = {
@@ -304,7 +304,7 @@ export async function refresh(orgIdArg) {
       _stateByOrg.set(oid, state);
       writeDisk(oid, state);
       if (oid) writeBackMemberId(oid, state.access_token);
-      console.log(`${LOG} refresh ok org=${oid || '(identity-only)'} exp=${new Date(state.access_token_expires_at).toISOString()}`);
+      console.error(`${LOG} refresh ok org=${oid || '(identity-only)'} exp=${new Date(state.access_token_expires_at).toISOString()}`);
       return state.access_token;
     } catch (err) {
       console.warn(`${LOG} refresh(${oid || '_identity'}) failed, re-exchanging with api_key:`, err.message);
@@ -345,11 +345,11 @@ export async function getWsTicket(orgIdArg) {
   const oid = resolveOrgId(orgIdArg);
   if (!oid) throw new Error('token.getWsTicket: org_id required (no default org configured)');
   const accessToken = await getAccessToken(oid);
-  console.log(`${LOG} ws-ticket org=${oid}`);
+  console.error(`${LOG} ws-ticket org=${oid}`);
   const raw = await corePost('/auth/ws-ticket', { org_id: oid }, accessToken);
   const d = (raw && typeof raw === 'object' && raw.data) ? raw.data : raw;
   if (!d.ticket) throw new Error('token.getWsTicket: server returned no ticket');
-  console.log(`${LOG} ws-ticket ok org=${oid}`);
+  console.error(`${LOG} ws-ticket ok org=${oid}`);
   return d.ticket;
 }
 
