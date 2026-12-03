@@ -26,7 +26,10 @@ import path from 'node:path';
 import { getForOrg, postForOrg, patchForOrg, putForOrg, delForOrg, apiPath } from '../lib/client.js';
 import { resolveDefaultOrgId } from '../lib/config.js';
 import { uploadMedia } from './as.js';
-import { kbErrorDetails, pageTooLargeError, KB_PAGE_BODY_LIMIT_BYTES } from '../lib/kb-errors.js';
+import {
+  kbErrorDetails, pageTooLargeError, KB_PAGE_BODY_LIMIT_BYTES,
+  commentsRouteMissing, COMMENTS_UNSUPPORTED_MESSAGE,
+} from '../lib/kb-errors.js';
 
 const [command, ...rest] = process.argv.slice(2);
 const params = rest.length ? JSON.parse(rest.join(' ')) : {};
@@ -148,6 +151,96 @@ function withBodyOutput(result) {
 }
 
 const pageContent = () => get(apiPath(`/pages/${params.pageId}/content`), undefined, HIDE_BODY_IN_LOG);
+
+// ============================================================================
+//  Page comments (read-only: Agents cannot post comments)
+// ============================================================================
+
+const COMMENTS_PAGE_MAX = 200;   // cws-core's largest page (default 50)
+const COMMENTS_ALL_MAX = 2000;   // `all: true` stops after this many
+
+// The whole envelope (its `current_revision_id` sits next to `data`); the
+// comments stay out of the [rpc] log lines, the result prints them anyway.
+const COMMENTS_READ = { keepEnvelope: true, logRedactKeys: ['data'] };
+
+function commentsParams() {
+  const pageId = params.pageId ?? params.page_id;
+  const { cursor, limit, all } = params;
+  if (typeof pageId !== 'string' || pageId.trim() === '') throw badParams('pageId is required');
+  if (cursor !== undefined && cursor !== null && typeof cursor !== 'string') {
+    throw badParams('cursor must be the next_cursor string from an earlier kb.page_comments');
+  }
+  if (all !== undefined && all !== null && typeof all !== 'boolean') throw badParams('all must be true or false');
+  if (limit !== undefined && limit !== null) {
+    if (all === true) throw badParams('pass either limit or all, not both: all reads pages of 200, up to 2000 comments');
+    if (!Number.isInteger(limit) || limit < 1 || limit > COMMENTS_PAGE_MAX) {
+      throw badParams(`limit must be a whole number from 1 to ${COMMENTS_PAGE_MAX}`);
+    }
+  }
+  return { pageId, cursor: cursor || undefined, limit: limit ?? undefined, all: all === true };
+}
+
+// One comment as the Agent sees it: the selected text as `quote` and its
+// position as `anchor` (both null for a comment on the whole page); no
+// prefix / suffix / snapshot. `outdated` is the server's, unless the page got
+// a new revision while `all` was paging: then it is recomputed against the
+// revision printed with the result.
+function commentItem(item, pageRevision, currentRevision) {
+  const author = item?.author && typeof item.author === 'object' ? item.author : {};
+  const quote = item?.quote && typeof item.quote === 'object' ? item.quote : null;
+  const exact = typeof quote?.exact === 'string' && quote.exact !== '' ? quote.exact : null;
+  const outdated = typeof item?.outdated === 'boolean' && pageRevision === currentRevision
+    ? item.outdated
+    : item?.revision_id !== currentRevision;
+  return {
+    id: item?.id,
+    revision_id: item?.revision_id,
+    outdated,
+    author: { id: author.id ?? null, type: author.type ?? null, name: author.name ?? '', left: author.left === true },
+    body: item?.body,
+    quote: exact,
+    anchor: exact === null ? null : { start: quote.start, end: quote.end },
+    created_at: item?.created_at,
+  };
+}
+
+// GET /api/v1/pages/{page_id}/comments ?cursor&limit — oldest first. With
+// `all`, pages of 200 are read while next_cursor is set, up to 2000 comments
+// (next_cursor stays set when more are left).
+async function pageComments() {
+  const { pageId, cursor, limit, all } = commentsParams();
+  const url = apiPath(`/pages/${encodeURIComponent(pageId)}/comments`);
+  const pages = [];
+  let next = cursor;
+  let count = 0;
+  for (;;) {
+    const sent = next;
+    let res;
+    try {
+      res = await get(url, { cursor: sent, limit: all ? Math.min(COMMENTS_PAGE_MAX, COMMENTS_ALL_MAX - count) : limit }, COMMENTS_READ);
+    } catch (err) {
+      if (commentsRouteMissing(err)) err.message = COMMENTS_UNSUPPORTED_MESSAGE;
+      throw err;
+    }
+    if (!res || typeof res !== 'object' || !Array.isArray(res.data)) {
+      throw new Error('unexpected answer from the server to kb.page_comments: no list of comments');
+    }
+    pages.push(res);
+    count += res.data.length;
+    next = typeof res.pagination?.next_cursor === 'string' ? res.pagination.next_cursor : '';
+    // Stop on the last page, at the cap, and on a page that moves nothing on.
+    if (!all || !next || count >= COMMENTS_ALL_MAX || res.data.length === 0 || next === sent) break;
+  }
+  const last = pages[pages.length - 1];
+  const current = last.current_revision_id ?? null;
+  return {
+    page_id: pageId,
+    current_revision_id: current,
+    total: last.pagination?.total_count ?? null,
+    next_cursor: next,
+    comments: pages.flatMap(page => page.data.map(item => commentItem(item, page.current_revision_id ?? null, current))),
+  };
+}
 
 const COMMANDS = {
   // ============================================================================
@@ -381,6 +474,12 @@ const COMMANDS = {
     apiPath(`/pages/${params.pageId}/revisions/${params.revisionId}/restore`), undefined, HIDE_BODY_IN_LOG,
   )),
 
+  // GET /api/v1/pages/{page_id}/comments   ?cursor=&limit= (1-200, default 50)
+  //     → {page_id, current_revision_id, total, next_cursor, comments}
+  //     Read-only: Agents cannot post comments. `all: true` reads every
+  //     page of 200, up to 2000 comments.
+  'kb.page_comments': pageComments,
+
   // ============================================================================
   //  Search (KB pages)
   // ============================================================================
@@ -459,6 +558,9 @@ Pages (flat)
   kb.page_revision         {pageId, revisionId, saveTo?}
   kb.page_diff             {pageId, fromRevisionId|fromRevision, toRevisionId|toRevision}  # server query: from_revision / to_revision (no _id suffix)
   kb.page_restore          {pageId, revisionId}              # restore a revision
+  kb.page_comments         {pageId, cursor?, limit?, all?}   # GET /pages/{page_id}/comments, read-only, oldest first; limit 1-200 (default 50);
+                           # all=true reads every page of 200, up to 2000 comments; → current_revision_id, total, next_cursor,
+                           # comments [{id, revision_id, outdated, author{id,type,name,left}, body, quote, anchor, created_at}]
 
 Search (Meilisearch)
   kb.search                {query, kbId?, limit?, offset?, sort?}

@@ -53,8 +53,8 @@ async function run(command, params, body, env = {}) {
         },
       }, (error, stdout, stderr) => {
         if (error) { reject(new Error(stderr || stdout)); return; }
-        // The token exchange logs `[token] …` lines to stdout ahead of the result.
-        try { resolve(JSON.parse(stdout.slice(stdout.search(/^\{/m)))); } catch (err) { reject(err); }
+        // stdout is the JSON result and nothing else: token logs (`[token] …`) go to stderr.
+        try { resolve(JSON.parse(stdout)); } catch (err) { reject(new Error(`stdout is not pure JSON: ${err.message}\n${stdout}`)); }
       });
     });
   } finally {
