@@ -19,6 +19,14 @@
  * large before cws-core checked the page (a 413 without that code: a lower
  * transport cap or a proxy) each get a hint too.
  *
+ * Reading page comments (`kb.page_comments`) on a server without them is not
+ * "page not found": an older cws-core has no comments route and answers a
+ * 404 without an error code (chi's "404 page not found"), and a workspace with
+ * comments switched off answers 403 `KB_COMMENTS_DISABLED`. Both get a hint
+ * that the server cannot show comments yet; the route-missing 404 also gets
+ * the CLI's own code `KB_COMMENTS_UNSUPPORTED` and a message of its own (see
+ * commentsRouteMissing). A 404 with a code is about the page itself.
+ *
  * Returned fields (all optional, added next to `error` / `status`):
  *   code        — cws-core's stable error code, when the response carried one
  *   kbId        — the knowledge base the write was aimed at
@@ -30,6 +38,10 @@
 export const KB_NOT_FOUND = 'KB_NOT_FOUND';
 export const KB_PAGE_CONTENT_TOO_LARGE = 'KB_PAGE_CONTENT_TOO_LARGE';
 export const KB_HTML_DISABLED = 'KB_HTML_DISABLED';
+export const KB_COMMENTS_DISABLED = 'KB_COMMENTS_DISABLED';
+// Not a cws-core code: the CLI's name for a server without the page comments
+// route (a 404 without an error code on kb.page_comments).
+export const KB_COMMENTS_UNSUPPORTED = 'KB_COMMENTS_UNSUPPORTED';
 
 // Page body limit, every format: 10 MiB counted as UTF-8 bytes of the body.
 export const KB_PAGE_BODY_LIMIT_BYTES = 10 * 1024 * 1024;
@@ -115,11 +127,45 @@ const TRANSPORT_TOO_LARGE_HINT = 'The server refused the request as too large be
   + '(its request size limit is below the 10 MiB page limit: a server without HTML page support, or a proxy). Nothing was written. '
   + 'Do not retry the same body: make the page smaller or split it, and tell the owner if a page of this size should fit.';
 
+// Message for the route-missing 404; the server's own text there is chi's
+// "404 page not found", which reads as if the KB page did not exist.
+export const COMMENTS_UNSUPPORTED_MESSAGE = 'This server does not support page comments yet (it has no page comments route), so no comments were read.';
+
+const COMMENTS_NOT_AVAILABLE = 'The page itself is not missing: do not report it as not found and do not retry. '
+  + 'Tell the person you cannot read the page\'s comments here yet and ask them to paste the comments you should look at into the chat.';
+
+const COMMENTS_UNSUPPORTED_HINT = 'This server does not support page comments yet (an older server without the comments route), so no comments were read. '
+  + COMMENTS_NOT_AVAILABLE
+  + ' (If other KB commands also fail without a cws-core error body, it is a connection or configuration problem instead.)';
+
+const COMMENTS_DISABLED_HINT = 'Page comments are not switched on in this workspace yet, so no comments were read. ' + COMMENTS_NOT_AVAILABLE;
+
+function errorCode(err) {
+  const envelope = err?.body?.error && typeof err.body.error === 'object' ? err.body.error : null;
+  return str(envelope?.code);
+}
+
+// kb.page_comments answered 404 without a cws-core error code: the server has
+// no comments route (an older cws-core), not a missing page.
+export function commentsRouteMissing(err) {
+  return err?.status === 404 && !errorCode(err);
+}
+
 export function kbErrorDetails(command, params, err) {
   const envelope = err?.body?.error && typeof err.body.error === 'object' ? err.body.error : null;
   const code = str(envelope?.code);
   const out = {};
   if (code) out.code = code;
+
+  if (code === KB_COMMENTS_DISABLED) {
+    out.hint = COMMENTS_DISABLED_HINT;
+    return out;
+  }
+  if (command === 'kb.page_comments' && commentsRouteMissing(err)) {
+    out.code = KB_COMMENTS_UNSUPPORTED;
+    out.hint = COMMENTS_UNSUPPORTED_HINT;
+    return out;
+  }
   const kbId = str(envelope?.meta?.kb_id) ?? str(params?.kbId) ?? str(params?.kb_id);
 
   if (code === KB_PAGE_CONTENT_TOO_LARGE) {

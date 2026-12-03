@@ -39,6 +39,16 @@
  * Fail closed: an enabled config with a malformed scope gates EVERYTHING (as
  * "all") and warns; it never silently passes.
  *
+ * Irreversible actions (OPENM-1364): an action whose catalog description
+ * carries the `[IRREVERSIBLE]` marker ALWAYS needs a confirmation, whatever
+ * the switch and scope say (off, out of scope, or loosened by
+ * conn.confirm_config) and whatever its effect classification (a mislabelled
+ * method must not let it through). Only the catalog can say so: the marker
+ * is read from the direct catalog entry conn.invoke resolves; proxy actions
+ * carry no catalog description and keep the switch / scope rule. An action
+ * whose request_spec prefetch lists a marked action, or a batch with a marked
+ * item in this call, counts as irreversible too (irreversibleCall).
+ *
  * The answer the gate trusts is the one the bridge wrote from the system-sent
  * interaction receipt (`outcome.source === "receipt"`), never anything the
  * agent passed to comm.answered.
@@ -48,7 +58,8 @@ import {
   CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_EXTERNAL_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS, PENDING_QUESTIONS_PATH,
   PENDING_QUESTIONS_MAX, askedOfList, mutatePendingQuestions, trimPendingQuestions,
 } from './pending-question.js';
-import { DIGEST_RE } from './conn-effect.js';
+import { DIGEST_RE, parseSpec } from './conn-effect.js';
+import { resolveActionDef } from './direct-exec.js';
 import crypto from 'node:crypto';
 
 export { CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_EXTERNAL_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS };
@@ -193,12 +204,71 @@ export function describeConfirmPolicy(policy) {
   };
 }
 
+/** The catalog description marker of an action that cannot be undone. */
+export const IRREVERSIBLE_MARKER = '[IRREVERSIBLE]';
+
+/**
+ * Whether a catalog action entry is marked irreversible: its description
+ * contains `[IRREVERSIBLE]` (any case). The catalog has no structured flag
+ * for this; the description marker is the connector seeds' convention
+ * (e.g. "[WRITE] [IRREVERSIBLE] Cancel an order …").
+ */
+export function isIrreversibleAction(actionDef) {
+  return isObj(actionDef) && typeof actionDef.description === 'string'
+    && actionDef.description.toUpperCase().includes(IRREVERSIBLE_MARKER);
+}
+
+/** The catalog entry with exactly this "toolkit/action" (how prefetch and batch items resolve). */
+function exactActionDef(catalog, name) {
+  if (typeof name !== 'string' || !name) return null;
+  const def = resolveActionDef(catalog, name);
+  return def && `${def.toolkit}/${def.action}` === name ? def : null;
+}
+
+/** Nesting cap for irreversibleCall: deeper levels cannot run (see below) and a cycle stops here. */
+const IRREVERSIBLE_DEPTH = 3;
+
+/**
+ * Whether THIS call of a direct action is irreversible, i.e. whether anything
+ * it can send is marked [IRREVERSIBLE] in the catalog:
+ *   - the action itself;
+ *   - any `request_spec.prefetch[].action` — every listed step counts, its
+ *     `when` is ignored (it may run). The steps are GETs sent BEFORE the
+ *     action, so a marked one would run with no card otherwise;
+ *   - for a batch (`request_spec.batch`), any item in
+ *     `params[batch.items_param]` — the whole batch then needs the card.
+ * Prefetch steps and batch items resolve exactly as their senders do: the
+ * same catalog, exact "toolkit/action" (runPrefetch / sendBatch). Each
+ * resolved entry is checked the same way (its own prefetch / batch), although
+ * today neither can nest: a prefetch target and a batch item must not carry a
+ * request_spec, and a batch spec cannot carry a prefetch (spec validation and
+ * the senders refuse it, 4xx). Entries that do not resolve are not counted:
+ * their sender refuses them (400 / 422) before they are sent.
+ */
+export function irreversibleCall({ actionDef, params, catalog } = {}, depth = 0) {
+  if (!isObj(actionDef)) return false;
+  if (isIrreversibleAction(actionDef)) return true;
+  if (depth >= IRREVERSIBLE_DEPTH) return false;
+  const spec = parseSpec(actionDef.request_spec);
+  if (!isObj(spec)) return false;
+  const nested = (name, p) => irreversibleCall({ actionDef: exactActionDef(catalog, name), params: p, catalog }, depth + 1);
+  if (Array.isArray(spec.prefetch) && spec.prefetch.some((step) => isObj(step) && nested(step.action, {}))) return true;
+  const batch = spec.batch;
+  if (!isObj(batch) || typeof batch.items_param !== 'string') return false;
+  const items = isObj(params) ? params[batch.items_param] : undefined;
+  if (!Array.isArray(items)) return false;
+  return items.some((it) => isObj(it) && nested(it.action, isObj(it.params) ? it.params : {}));
+}
+
 /**
  * What the gate does with a classified call:
  *   off | out_of_scope | read  → run as today
  *   confirm                     → a confirmation is required
+ * `irreversible` (isIrreversibleAction) → always confirm, before the switch,
+ * the scope and the effect are looked at.
  */
-export function gateDecision(policy, effect, call) {
+export function gateDecision(policy, effect, call, { irreversible = false } = {}) {
+  if (irreversible) return 'confirm';
   if (!policy?.enabled) return 'off';
   if (!inScope(policy, call)) return 'out_of_scope';
   if (effect === 'read') return 'read';
@@ -276,15 +346,21 @@ export const GATE_HINTS = Object.freeze({
   confirmation_malformed: 'confirmation must be the card message id (string), {cardMessageId}, or {external:true, id, by, at, text}.',
 });
 
-export function gateError(code, reason, { effect, cardMessageId } = {}) {
+export function gateError(code, reason, { effect, cardMessageId, irreversible = false } = {}) {
   const hint = code === 'confirmation_required'
     ? REQUIRED_HINT.replace('%EFFECT%', effect || 'write')
     : GATE_HINTS[reason] || '';
-  const msg = code === 'confirmation_required'
-    ? `confirmation required: this connector action is a ${effect || 'write'} and the connector is in the write-confirmation scope — nothing was sent`
-    : `confirmation rejected (${reason})${cardMessageId ? ` for card ${cardMessageId}` : ''} — nothing was sent`;
+  let msg;
+  if (code !== 'confirmation_required') {
+    msg = `confirmation rejected (${reason})${cardMessageId ? ` for card ${cardMessageId}` : ''} — nothing was sent`;
+  } else if (irreversible) {
+    msg = `confirmation required: this connector action is marked ${IRREVERSIBLE_MARKER} in its catalog and always needs the requester's confirmation, whatever the connector_confirm switch says — nothing was sent`;
+  } else {
+    msg = `confirmation required: this connector action is a ${effect || 'write'} and the connector is in the write-confirmation scope — nothing was sent`;
+  }
   return Object.assign(new Error(msg), {
     status: 403, code, ...(reason ? { reason } : {}), hint, sent: false, gate: true,
+    ...(irreversible ? { irreversible: true } : {}),
     ...(reason === 'digest_mismatch' ? { user_message: DIGEST_MISMATCH_USER_TEXT } : {}),
   });
 }
@@ -329,7 +405,7 @@ function matches(a, call) {
  *
  * @param {object} args
  * @param {*} args.confirmation       as passed to conn.invoke
- * @param {object} args.call          { app, slug, applicationId, connectionId, action, digest, effect }
+ * @param {object} args.call          { app, slug, applicationId, connectionId, action, digest, effect, irreversible? }
  * @param {string} args.requesterMemberId  required: the member who asked for the task
  * @param {string} [args.conversationId]   the Workspace conversation of the call, when there is one
  * @param {object[]|null} [args.externalRows]  inbound C4 rows (external confirmations only; see findExternalReply)
@@ -341,7 +417,7 @@ export function checkConfirmation({
   confirmation, call, requesterMemberId, conversationId, externalRows = null, now = Date.now(), file = PENDING_QUESTIONS_PATH,
 }) {
   const c = normalizeConfirmation(confirmation);
-  if (!c) throw gateError('confirmation_required', null, { effect: call.effect });
+  if (!c) throw gateError('confirmation_required', null, { effect: call.effect, irreversible: !!call.irreversible });
   if (c.malformed) throw gateError('confirmation_invalid', 'confirmation_malformed');
   if (!nonEmptyString(requesterMemberId)) throw gateError('confirmation_invalid', 'requester_missing');
   if (c.external) {

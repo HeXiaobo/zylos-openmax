@@ -54,8 +54,8 @@ async function run(home, params, convType) {
           COCO_RPC_LOG: '0',
         },
       }, (error, stdout, stderr) => {
-        const start = stdout.search(/^[[{]/m);
-        resolve({ code: error ? error.code : 0, out: start >= 0 ? JSON.parse(stdout.slice(start)) : null, err: stderr, requests });
+        // stdout is the JSON result and nothing else: token logs ("[token] ...") go to stderr.
+        resolve({ code: error ? error.code : 0, out: stdout.trim() ? JSON.parse(stdout) : null, err: stderr, requests });
       });
     });
   } finally {
@@ -159,10 +159,9 @@ async function runOrg(home, params, { convType = 'dm', hangGet = false } = {}) {
         },
         timeout: 20000,
       }, (error, stdout, stderr) => {
-        // The result is the last JSON object on stdout; token log lines ("[token] ...") may precede it.
-        const start = [...stdout.matchAll(/^\{/gm)].pop()?.index;
+        // stdout is the JSON result and nothing else: token logs ("[token] ...") go to stderr.
         let out = null;
-        try { out = start === undefined ? null : JSON.parse(stdout.slice(start)); } catch { /* reported via code/err */ }
+        try { out = stdout.trim() ? JSON.parse(stdout) : null; } catch { /* reported via code/err */ }
         resolve({ code: error ? (error.code ?? 1) : 0, out, err: stderr + stdout, requests, t0 });
       });
     });
