@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **CLI stdout is JSON only again: `[token]` log lines go to stderr.** On a call that exchanged or refreshed the token (or auto-filled `self.member_id`, or fetched a ws-ticket), the service CLIs printed `[token] …` lines on stdout ahead of the JSON result, so a caller parsing stdout as JSON failed on exactly that call and succeeded on the retry (seen as the INT smoke `01-auth` first-call failure). They now go to stderr, as the CLI contract says (JSON on stdout, diagnostics on stderr). Only the output stream changes, not the text; for the PM2 service they move from the out log to the error log. `[rpc]` lines (opt-in `COCO_RPC_LOG` stdout echo) are unchanged. Tests: `src/cli/comm.local-time.test.js` and `src/cli/comm.dm-answerers.test.js` now require stdout to be pure JSON (they fail with the old logging).
+
 ## [2.40.1] - 2026-12-02
 
 ### Summary
