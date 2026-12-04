@@ -49,7 +49,7 @@ import {
 } from '../lib/pending-question.js';
 import {
   buildSendBody, readNoRun, readSendExtras, readSourceMessageId,
-  assertMayBroadcast, rethrowMentionAllNotAllowed,
+  assertMayBroadcast, rethrowMentionAllNotAllowed, assertMentionsInText, mentionVisibleText,
 } from '../lib/send-body.js';
 import { convRecordFields, registerConvOrg } from '../lib/conv-org.js';
 import { loadConfig, updateConfig, enabledOrgs, getOrgByOrgId, setOwner } from '../lib/config.js';
@@ -688,6 +688,8 @@ const COMMANDS = {
     // An explicit broadcast is checked against can_mention_all before any run
     // claim or send (see assertMayBroadcast).
     await assertMayBroadcast(params, body.mentions, 'comm.send', { get, apiPath });
+    // Every mention must show as "@name" in the text (see assertMentionsInText).
+    await assertMentionsInText(params.conversationId, body.mentions, mentionVisibleText(body), 'comm.send', { get, apiPath });
     // Agent activity: a send into a conversation with a live run is that run's
     // reply, exactly like scripts/send.js — agent_run attached here
     // (never by the caller), claim keyed by this body's client_msg_id.
@@ -1065,6 +1067,12 @@ Messages
                             #   Checked against the conversation's can_mention_all first; refused (exit 1,
                             #   code mention_all_not_allowed) when not allowed — never silently dropped.
                             #   Same gate on [STRUCTURED]
+                            # every mention must be VISIBLE in the text (content.body.text + fallback_text):
+                            #   member → "@<display name>" from the conversation roster (case-insensitive,
+                            #   whole name: "@luna.coco" is not "@luna"); all → "@所有人"/"@everyone"/"@all";
+                            #   all_agents → "@所有Agent"/"@all agents". Name unreadable → at least one "@".
+                            #   Missing → refused (exit 1, code mention_not_in_text), nothing sent, never
+                            #   inserted for you. Same check on [STRUCTURED] and [MEDIA]+[MENTIONS]
   comm.ask                  {conversationId, interactionType?, kind, askedOf?, meta?, noRun?, sourceMessageId?, ...card}
                             # THE entry for a question you intend to act on.
                             #   interactionType "form"   — choice form (select, then submit once):

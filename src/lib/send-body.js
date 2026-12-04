@@ -171,6 +171,106 @@ export async function assertMayBroadcast(params, mentions, verb, { get, apiPath 
   }
 }
 
+// A mention must be visible in the text. `mentions` is what notifies people,
+// but readers only see the text: a member_id in `mentions` with no "@name" in
+// the text pings someone with no visible reason (seen in a review venue: a
+// reply carried an Agent's member_id and no "@"). So every mention needs its
+// "@" in the text before anything is sent (checked before the upload of a
+// [MEDIA:…] message):
+//   - {type:"member"}: "@<display name>" (the conversation roster's
+//     display_name, case-insensitive, not followed by a letter, digit, "_",
+//     "-" or "."+letter/digit, so "@luna.coco" does not count for "luna");
+//   - {type:"all"}: "@所有人" / "@everyone" / "@all" (not "@all agents" …);
+//   - {type:"all_agents"}: "@所有Agent" / "@all agents" / "@all_agents" / "@allagents".
+// When a member's name cannot be read (failed roster lookup, or the member is
+// not in the roster) the text must still contain at least one "@". The text
+// is never changed: a missing "@name" fails the send, it is not inserted.
+// The text checked is content.body.text plus fallback_text.
+const ALL_WORD_RE = /@(?:所有人|everyone|all(?![\s_-]*agents?))(?![A-Za-z0-9_-])/i;
+const ALL_AGENTS_WORD_RE = /@(?:所有\s*agents?|all[\s_-]*agents?)(?![A-Za-z0-9_-])/i;
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function textHasAtName(text, name) {
+  if (typeof text !== 'string' || typeof name !== 'string' || !name.trim()) return false;
+  const re = new RegExp(`@${escapeRegExp(name.trim())}(?![A-Za-z0-9_-])(?!\\.[A-Za-z0-9])`, 'i');
+  return re.test(text);
+}
+
+export function mentionVisibleText(body) {
+  const parts = [];
+  const t = body?.content?.body?.text;
+  if (typeof t === 'string') parts.push(t);
+  if (typeof body?.fallback_text === 'string') parts.push(body.fallback_text);
+  return parts.join('\n');
+}
+
+function rosterOf(res) {
+  const list = Array.isArray(res) ? res
+    : Array.isArray(res?.data) ? res.data
+    : Array.isArray(res?.members) ? res.members
+    : Array.isArray(res?.data?.members) ? res.data.members
+    : null;
+  if (!list) return null;
+  const names = new Map();
+  for (const m of list) {
+    if (m && typeof m.member_id === 'string' && typeof m.display_name === 'string' && m.display_name.trim()) {
+      names.set(m.member_id, m.display_name.trim());
+    }
+  }
+  return names;
+}
+
+export function mentionsNotVisibleError(verb, missing) {
+  return Object.assign(
+    new Error(`${verb}: every mention must be visible in the text, but the text has no ${missing.join(', ')}. `
+      + 'Nothing was sent. Add the missing "@name" to the text (e.g. "@luna.coco 请看下") and send again, '
+      + 'or remove that mention.'),
+    { status: 400, code: 'mention_not_in_text' },
+  );
+}
+
+/**
+ * Refuse a send whose `mentions` (wire form, normalizeMentions) are not all
+ * visible in `text` (see the rule above). Reads the conversation roster
+ * (GET /conversations/{id}/members) only when a member is mentioned.
+ * @throws {Error} code mention_not_in_text — nothing may be sent.
+ */
+export async function assertMentionsInText(conversationId, rawMentions, text, verb, { get, apiPath }) {
+  // A pass-through body (comm.send `body`) may still carry member_id strings.
+  const mentions = normalizeMentions(rawMentions);
+  if (!Array.isArray(mentions) || !mentions.length) return;
+  const t = typeof text === 'string' ? text : '';
+  const missing = [];
+  const types = new Set(mentions.map((m) => m?.type));
+  if (types.has('all') && !ALL_WORD_RE.test(t)) missing.push('"@所有人" (for {type:"all"})');
+  if (types.has('all_agents') && !ALL_AGENTS_WORD_RE.test(t)) missing.push('"@所有Agent" (for {type:"all_agents"})');
+  const memberIds = [...new Set(mentions.filter((m) => m?.type === 'member').map((m) => m.member_id))];
+  if (memberIds.length) {
+    let names = null;
+    try {
+      names = rosterOf(await get(apiPath(`/conversations/${conversationId}/members`)));
+    } catch (e) {
+      console.warn(`[${verb}] could not read the members of conversation ${conversationId} (${e.message}); checking only that the text has an "@"`);
+    }
+    const unnamed = [];
+    for (const id of memberIds) {
+      const name = names?.get(id);
+      if (name) {
+        if (!textHasAtName(t, name)) missing.push(`"@${name}"`);
+      } else {
+        unnamed.push(id);
+      }
+    }
+    if (unnamed.length && !t.includes('@')) {
+      missing.push(`"@" for member ${unnamed.join(', ')} (name not found in the conversation's members)`);
+    }
+  }
+  if (missing.length) throw mentionsNotVisibleError(verb, missing);
+}
+
 export function rethrowMentionAllNotAllowed(err, params, mentions, verb) {
   const types = broadcastMentionTypes(mentions);
   if (types.length && err?.status === 403 && MENTION_ALL_NOT_ALLOWED_RE.test(err.message)) {
@@ -486,6 +586,8 @@ export async function sendStructuredMessage(conversationId, parsed, deps) {
   // An explicit broadcast is checked against can_mention_all before any run
   // claim or send (see assertMayBroadcast).
   await assertMayBroadcast(params, body.mentions, '[STRUCTURED]', deps);
+  // Every mention must show as "@name" in the text (see assertMentionsInText).
+  await assertMentionsInText(conversationId, body.mentions, mentionVisibleText(body), '[STRUCTURED]', deps);
   const plan = attachRunMetadata({
     convId: conversationId,
     sourceMessageId: deps.sourceMessageId ?? null,

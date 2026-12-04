@@ -78,6 +78,7 @@ import { uploadMedia } from '../src/cli/as.js';
 import { parseCardMessage, sendCardMessage } from '../src/lib/card-message.js';
 import {
   parseStructuredMessage, sendStructuredMessage, assertMayBroadcast, rethrowMentionAllNotAllowed,
+  assertMentionsInText, normalizeMentions,
 } from '../src/lib/send-body.js';
 import { parseMediaMessage, assertNoMisplacedMediaTag, assertNoMentionsWithoutMedia } from '../src/lib/media-message.js';
 import { lookupConvOrg, registerConvOrg, convRecordFields } from '../src/lib/conv-org.js';
@@ -157,6 +158,8 @@ async function sendMediaMessage(ep, { kind, localPath, caption, mentions }) {
   // An explicit broadcast is checked against can_mention_all BEFORE the upload
   // (as [STRUCTURED] does before its POST): a refused one uploads nothing.
   await assertMayBroadcast({ conversationId: convId }, mentions, '[MEDIA]', { get: (p) => get(p), apiPath });
+  // Every mention must show as "@name" in the caption, also before the upload.
+  await assertMentionsInText(convId, normalizeMentions(mentions), caption, '[MEDIA]', { get: (p) => get(p), apiPath });
   // IM-mode finalize returns BOTH `mediaId` and `artifactId` as *distinct* UUIDs:
   //   - `mediaId`    : cws-comm-internal media reference (lives on the message)
   //   - `artifactId` : cws-as artifact id (the actual blob in storage)
