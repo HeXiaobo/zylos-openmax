@@ -227,6 +227,42 @@ const SPOOL_CHECK_MS = 1000;
 const startupExit = (err) => (err instanceof ConfigError ? EXIT_CONFIG : EXIT.FAILED);
 
 // Signal handlers are installed before any state is opened, so a stop request during start-up still releases the lock.
+export const SUPERVISED_ENV = 'OPENMAX_MARKET_SUPERVISED';
+export const IPC_SYNC = 'market.sync';
+export const IPC_SYNC_DONE = 'market.sync.done';
+
+/**
+ * Under the openmax comm-bridge supervisor (fork with IPC and SUPERVISED_ENV=1):
+ * a {type:'market.sync', id} message runs a poll round and is answered with
+ * {type:'market.sync.done', id, ok, error?}; losing the channel (the parent
+ * died) shuts the module down. Does nothing for a standalone run. Returns a
+ * function that removes the listeners.
+ */
+export function attachSupervisorIpc({ getScheduler, shutdown, logger, proc = process, env = process.env }) {
+  if (env[SUPERVISED_ENV] !== '1' || typeof proc.send !== 'function') return () => {};
+  const reply = (msg) => {
+    try {
+      if (proc.connected) proc.send(msg);
+    } catch (err) {
+      logger.warn(`cannot answer the supervisor: ${err?.message || err}`);
+    }
+  };
+  const onMessage = async (msg) => {
+    if (!msg || msg.type !== IPC_SYNC) return;
+    const scheduler = getScheduler();
+    if (!scheduler) return reply({ type: IPC_SYNC_DONE, id: msg.id, ok: false, error: 'market module is still starting' });
+    const res = await scheduler.runAndWait('poll');
+    reply({ type: IPC_SYNC_DONE, id: msg.id, ok: res.ok, ...(res.ok ? {} : { error: res.error }) });
+  };
+  const onDisconnect = () => shutdown('disconnect');
+  proc.on('message', onMessage);
+  proc.once('disconnect', onDisconnect);
+  return () => {
+    proc.off('message', onMessage);
+    proc.off('disconnect', onDisconnect);
+  };
+}
+
 export async function main({ dataDir } = {}) {
   scrubInstallEnv(process.env, createLogger());
   dataDir ??= resolveDataDir(process.env);
@@ -248,6 +284,7 @@ export async function main({ dataDir } = {}) {
   let keepAlive = null;
   let lockWait = null;
   let stopping = false;
+  let detachIpc = () => {};
   const abort = new AbortController();
   let finish;
   const done = new Promise((resolve) => { finish = resolve; });
@@ -260,12 +297,14 @@ export async function main({ dataDir } = {}) {
     abort.abort();
     await scheduler?.stop();
     runtime?.state.close();
+    detachIpc();
     finish(0);
   };
   const onTerm = () => shutdown('SIGTERM');
   const onInt = () => shutdown('SIGINT');
   process.once('SIGTERM', onTerm);
   process.once('SIGINT', onInt);
+  detachIpc = attachSupervisorIpc({ getScheduler: () => scheduler, shutdown, logger });
 
   logger.info(`om-marketplace-client ${CLIENT_VERSION} starting (bff_url=${config.bff_url}, org_id=${config.org_id})`);
   // A CLI command may hold the lock for a while; wait for it rather than exit.
@@ -281,6 +320,7 @@ export async function main({ dataDir } = {}) {
       }
       process.off('SIGTERM', onTerm);
       process.off('SIGINT', onInt);
+      detachIpc();
       logger.error(`cannot start: ${err.message}`);
       return startupExit(err);
     }

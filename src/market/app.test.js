@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { STARTER_CHECK_MS } from './starter.js';
 import { ACTIVATION_CHECK_MS } from './activation.js';
 import { test } from 'node:test';
@@ -8,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { FAKE_KEY, ROOT, VALID_ENV, baseEnv, tmpHome } from './test-support/helpers.js';
 import { fakeCursor, marketHarness, startFakeMarket } from './test-support/fake/market.js';
 import { AGENT, ORG } from './test-support/fake/pull.js';
-import { buildTasks, createRuntime, revocationEnforcer } from './app.js';
+import { attachSupervisorIpc, buildTasks, createRuntime, revocationEnforcer } from './app.js';
 import { StateLockedError } from './state.js';
 import { writeConfig } from './config.js';
 import { POLICY_SHA256 } from './policy/pin.js';
@@ -230,4 +231,61 @@ test('a start-up error that is not a configuration error exits with 1 so pm2 res
 test('the pm2 ecosystem stops the service on exit 78 instead of restarting it', async () => {
   const { default: eco } = await import(path.join(ROOT, 'ecosystem.config.cjs'));
   assert.ok(eco.apps[0].stop_exit_codes.includes(78));
+});
+
+function fakeIpcProc() {
+  const proc = new EventEmitter();
+  proc.connected = true;
+  proc.sent = [];
+  proc.send = (msg) => { proc.sent.push(msg); };
+  return proc;
+}
+const quietLogger = { warn() {}, info() {}, error() {} };
+const flushAsync = () => new Promise((r) => setImmediate(r));
+
+test('supervisor IPC: market.sync runs a poll round and answers with the result', async () => {
+  const proc = fakeIpcProc();
+  const asked = [];
+  const results = [{ ok: true }, { ok: false, error: 'bff down' }];
+  const scheduler = { runAndWait: async (name) => { asked.push(name); return results.shift(); } };
+  attachSupervisorIpc({ getScheduler: () => scheduler, shutdown() {}, logger: quietLogger, proc, env: { OPENMAX_MARKET_SUPERVISED: '1' } });
+  proc.emit('message', { type: 'market.sync', id: 1 });
+  proc.emit('message', { type: 'other', id: 9 });
+  await flushAsync();
+  proc.emit('message', { type: 'market.sync', id: 2 });
+  await flushAsync();
+  assert.deepEqual(asked, ['poll', 'poll']);
+  assert.deepEqual(proc.sent, [
+    { type: 'market.sync.done', id: 1, ok: true },
+    { type: 'market.sync.done', id: 2, ok: false, error: 'bff down' },
+  ]);
+});
+
+test('supervisor IPC: a sync before the scheduler exists is refused, not queued', async () => {
+  const proc = fakeIpcProc();
+  attachSupervisorIpc({ getScheduler: () => null, shutdown() {}, logger: quietLogger, proc, env: { OPENMAX_MARKET_SUPERVISED: '1' } });
+  proc.emit('message', { type: 'market.sync', id: 3 });
+  await flushAsync();
+  assert.deepEqual(proc.sent, [{ type: 'market.sync.done', id: 3, ok: false, error: 'market module is still starting' }]);
+});
+
+test('supervisor IPC: losing the channel shuts down; detach removes the listeners', () => {
+  const proc = fakeIpcProc();
+  const shut = [];
+  const detach = attachSupervisorIpc({ getScheduler: () => null, shutdown: (s) => shut.push(s), logger: quietLogger, proc, env: { OPENMAX_MARKET_SUPERVISED: '1' } });
+  assert.equal(proc.listenerCount('message'), 1);
+  proc.emit('disconnect');
+  assert.deepEqual(shut, ['disconnect']);
+  detach();
+  assert.equal(proc.listenerCount('message'), 0);
+  assert.equal(proc.listenerCount('disconnect'), 0);
+});
+
+test('supervisor IPC: a standalone run (no flag, or no IPC) attaches nothing', () => {
+  const proc = fakeIpcProc();
+  attachSupervisorIpc({ getScheduler: () => null, shutdown() {}, logger: quietLogger, proc, env: {} });
+  assert.equal(proc.listenerCount('message'), 0);
+  const noIpc = new EventEmitter();
+  attachSupervisorIpc({ getScheduler: () => null, shutdown() {}, logger: quietLogger, proc: noIpc, env: { OPENMAX_MARKET_SUPERVISED: '1' } });
+  assert.equal(noIpc.listenerCount('message'), 0);
 });

@@ -81,3 +81,71 @@ test('headers carry the bearer token and client version from package.json', () =
   assert.equal(h.Accept, 'application/json');
   assert.throws(() => buildHeaders(''));
 });
+
+function manualTimers() {
+  const pending = [];
+  return {
+    pending,
+    setTimer: (fn, ms) => { const t = { fn, ms }; pending.push(t); return t; },
+    clearTimer: (t) => { const i = pending.indexOf(t); if (i >= 0) pending.splice(i, 1); },
+    fireZero: async () => {
+      const t = pending.find((x) => x.ms === 0);
+      if (!t) return false;
+      pending.splice(pending.indexOf(t), 1);
+      await t.fn();
+      return true;
+    },
+  };
+}
+
+test('runAndWait resolves ok after a run that started after the call', async () => {
+  const timers = manualTimers();
+  let runs = 0;
+  const s = createScheduler([{ name: 'poll', baseMs: 1000, run: () => { runs += 1; } }], timers);
+  const p = s.runAndWait('poll');
+  assert.ok(await timers.fireZero());
+  assert.deepEqual(await p, { ok: true });
+  assert.equal(runs, 1);
+  await s.stop();
+});
+
+test('runAndWait during a run waits for the follow-up run, not the current one', async () => {
+  const timers = manualTimers();
+  let release;
+  const order = [];
+  let n = 0;
+  const s = createScheduler([{
+    name: 'poll',
+    baseMs: 1000,
+    run: () => {
+      n += 1;
+      order.push(`run${n}`);
+      if (n === 1) return new Promise((r) => { release = r; });
+      return undefined;
+    },
+  }], timers);
+  s.start();
+  const first = timers.fireZero();
+  await Promise.resolve();
+  const p = s.runAndWait('poll').then((r) => { order.push('resolved'); return r; });
+  release();
+  await first;
+  assert.deepEqual(order, ['run1']);
+  assert.ok(await timers.fireZero());
+  assert.deepEqual(await p, { ok: true });
+  assert.deepEqual(order, ['run1', 'run2', 'resolved']);
+  await s.stop();
+});
+
+test('runAndWait reports a failed run, an unknown task and a stopped scheduler', async () => {
+  const timers = manualTimers();
+  const s = createScheduler([{ name: 'poll', baseMs: 1000, run: () => { throw new Error('bff down'); } }], { ...timers, logger: { error() {} } });
+  const p = s.runAndWait('poll');
+  await timers.fireZero();
+  assert.deepEqual(await p, { ok: false, error: 'bff down' });
+  assert.deepEqual(await s.runAndWait('nope'), { ok: false, error: 'unknown task nope' });
+  const waiting = s.runAndWait('poll');
+  await s.stop();
+  assert.deepEqual(await waiting, { ok: false, error: 'stopped' });
+  assert.deepEqual(await s.runAndWait('poll'), { ok: false, error: 'stopped' });
+});

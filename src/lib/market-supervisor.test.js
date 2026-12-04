@@ -1,0 +1,200 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import {
+  childEnv, createMarketSupervisor, EXIT_CONFIG, IPC_SYNC, IPC_SYNC_DONE, MarketNotRunningError,
+} from './market-supervisor.js';
+
+let pidSeq = 1000;
+function fakeChild() {
+  const c = new EventEmitter();
+  c.pid = ++pidSeq;
+  c.connected = true;
+  c.stdout = new EventEmitter();
+  c.stderr = new EventEmitter();
+  c.sent = [];
+  c.kills = [];
+  c.send = (m) => c.sent.push(m);
+  c.kill = (sig) => c.kills.push(sig);
+  c.exit = (code, signal = null) => { c.connected = false; c.emit('exit', code, signal); };
+  return c;
+}
+
+function fakeTimers() {
+  let t = 0;
+  const timers = new Set();
+  return {
+    now: () => t,
+    setTimer(fn, ms) { const h = { fn, at: t + ms }; timers.add(h); return h; },
+    clearTimer(h) { timers.delete(h); },
+    advance(ms) {
+      t += ms;
+      for (const h of [...timers].sort((a, b) => a.at - b.at)) {
+        if (h.at <= t && timers.has(h)) { timers.delete(h); h.fn(); }
+      }
+    },
+    pending: () => timers.size,
+  };
+}
+
+function setup(opts = {}) {
+  const children = [];
+  const forks = [];
+  const logs = [];
+  const warns = [];
+  const clock = fakeTimers();
+  const sup = createMarketSupervisor({
+    fork: (p, args, o) => {
+      forks.push({ p, args, o });
+      if (opts.forkThrows) throw new Error('boom');
+      const c = fakeChild();
+      children.push(c);
+      return c;
+    },
+    modulePath: '/x/main.js',
+    env: { HOME: '/h', COCO_API_KEY: 'k', GITHUB_TOKEN: 't', ZYLOS_DIR: '/z' },
+    log: (m) => logs.push(m),
+    warn: (m) => warns.push(m),
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    ...opts.sup,
+  });
+  return { sup, children, forks, logs, warns, clock };
+}
+
+test('childEnv drops credentials', () => {
+  assert.deepEqual(childEnv({ HOME: '/h', COCO_X: '1', OPENAI_API_KEY: '2', GH_TOKEN: '3', DB_PASSWORD: '4', ZYLOS_DIR: '/z' }), { HOME: '/h', ZYLOS_DIR: '/z' });
+});
+
+test('start forks the module with ipc and a scrubbed env', () => {
+  const { sup, forks } = setup();
+  sup.start();
+  sup.start(); // second start is a no-op while running
+  assert.equal(forks.length, 1);
+  assert.equal(forks[0].p, '/x/main.js');
+  assert.deepEqual(forks[0].o.stdio, ['ignore', 'pipe', 'pipe', 'ipc']);
+  assert.deepEqual(forks[0].o.env, { HOME: '/h', ZYLOS_DIR: '/z', OPENMAX_MARKET_SUPERVISED: '1' });
+  assert.equal(sup.status().state, 'running');
+});
+
+test('child output lines are logged with a prefix', () => {
+  const { sup, children, logs, warns } = setup();
+  sup.start();
+  children[0].stdout.emit('data', 'a line\npart');
+  children[0].stdout.emit('data', 'ial\n');
+  children[0].stderr.emit('data', 'oops\n');
+  assert.ok(logs.includes('[market] a line'));
+  assert.ok(logs.includes('[market] partial'));
+  assert.ok(warns.includes('[market] oops'));
+});
+
+test('crash restarts after the delay', () => {
+  const { sup, children, forks, clock } = setup();
+  sup.start();
+  children[0].exit(1);
+  assert.equal(sup.status().state, 'waiting-restart');
+  clock.advance(4999);
+  assert.equal(forks.length, 1);
+  clock.advance(1);
+  assert.equal(forks.length, 2);
+  assert.equal(sup.status().state, 'running');
+});
+
+test('EXIT_CONFIG does not restart', () => {
+  const { sup, children, forks, clock } = setup();
+  sup.start();
+  children[0].exit(EXIT_CONFIG);
+  clock.advance(60_000);
+  assert.equal(forks.length, 1);
+  assert.equal(sup.status().state, 'config-error');
+});
+
+test('gives up after maxRestarts unstable crashes; a stable run resets the count', () => {
+  const { sup, children, forks, clock } = setup({ sup: { maxRestarts: 3 } });
+  sup.start();
+  // one stable run first
+  clock.advance(120_000);
+  children.at(-1).exit(1);
+  clock.advance(5000);
+  for (let i = 0; i < 3; i++) {
+    clock.advance(100);
+    children.at(-1).exit(1);
+    clock.advance(5000);
+  }
+  assert.equal(forks.length, 5); // initial + 1 after stable crash + 3 after unstable crashes
+  children.at(-1).exit(1);
+  clock.advance(10_000);
+  assert.equal(forks.length, 5);
+  assert.equal(sup.status().state, 'gave-up');
+});
+
+test('fork failure is only logged', () => {
+  const { sup, warns } = setup({ forkThrows: true });
+  assert.doesNotThrow(() => sup.start());
+  assert.equal(sup.status().state, 'gave-up');
+  assert.ok(warns.some((w) => w.includes('fork failed: boom')));
+});
+
+test('stop sends SIGTERM and resolves on exit without restarting', async () => {
+  const { sup, children, forks, clock } = setup();
+  sup.start();
+  const p = sup.stop();
+  assert.deepEqual(children[0].kills, ['SIGTERM']);
+  children[0].exit(0);
+  await p;
+  clock.advance(60_000);
+  assert.equal(forks.length, 1);
+  assert.equal(sup.status().state, 'stopped');
+});
+
+test('stop escalates to SIGKILL after the grace period', async () => {
+  const { sup, children, clock } = setup();
+  sup.start();
+  const p = sup.stop();
+  clock.advance(2999);
+  assert.deepEqual(children[0].kills, ['SIGTERM']);
+  clock.advance(1);
+  assert.deepEqual(children[0].kills, ['SIGTERM', 'SIGKILL']);
+  children[0].exit(null, 'SIGKILL');
+  await p;
+});
+
+test('stop during the restart wait cancels the restart', async () => {
+  const { sup, children, forks, clock } = setup();
+  sup.start();
+  children[0].exit(1);
+  await sup.stop();
+  clock.advance(60_000);
+  assert.equal(forks.length, 1);
+});
+
+test('requestSync round trip over IPC', async () => {
+  const { sup, children } = setup();
+  sup.start();
+  const p = sup.requestSync();
+  const m = children[0].sent[0];
+  assert.equal(m.type, IPC_SYNC);
+  children[0].emit('message', { type: IPC_SYNC_DONE, id: m.id, ok: true });
+  assert.deepEqual(await p, { ok: true });
+});
+
+test('requestSync reports a failed round', async () => {
+  const { sup, children } = setup();
+  sup.start();
+  const p = sup.requestSync();
+  children[0].emit('message', { type: IPC_SYNC_DONE, id: children[0].sent[0].id, ok: false, error: 'bad' });
+  await assert.rejects(p, /bad/);
+});
+
+test('requestSync rejects when not running, on timeout, and on child exit', async () => {
+  const { sup, children, clock } = setup();
+  await assert.rejects(sup.requestSync(), MarketNotRunningError);
+  sup.start();
+  const t = sup.requestSync({ timeoutMs: 1000 });
+  clock.advance(1000);
+  await assert.rejects(t, /timed out/);
+  const e = sup.requestSync();
+  children[0].exit(1);
+  await assert.rejects(e, MarketNotRunningError);
+});

@@ -66,7 +66,7 @@ import { findPendingQuestion } from './lib/pending-question.js';
 import { recordConfirmReceipt, scanExpiredConfirmCards, expiredCardNotice } from './lib/connector-confirm.js';
 import { createConnectResultQueue, CONNECT_RESULT_RESEND_INTERVAL_MS } from './lib/connect-result-queue.js';
 import { createOnlineReporter } from './lib/online-report.js';
-import { createMarketClientEnsurer } from './lib/market-client-ensure.js';
+import { createMarketSupervisor } from './lib/market-supervisor.js';
 import { createMarketSyncController, handleMarketSyncEvent, MARKET_SYNC_EVENT } from './lib/market-sync.js';
 import { createDefaultReadinessGate, createGatedOnlineReporter } from './lib/agent-readiness.js';
 import { createReadinessTrigger } from './lib/readiness-trigger.js';
@@ -2350,20 +2350,17 @@ function periodicSync() {
     // not smuggled out early by the periodic tick.
     reportAgentOnlineWhenReady(orgConfig).catch(e =>
       warn(`[${slug}] periodic online-report failed: ${e.message}`));
-    ensureMarketClient(orgConfig).catch(e =>
-      warn(`[${slug}] periodic market-client check failed: ${e.message}`));
   }
 }
 
-const ensureMarketClient = createMarketClientEnsurer({ loadConfig, getForOrg, postForOrg, apiPath, log, warn });
+// Embedded market module (src/market), run as a forked child. Machine-wide
+// (one per host), shared by all orgs. Started once the org pool boots.
+const marketSupervisor = createMarketSupervisor({ log, warn });
 
-// Machine-wide (one market client per host), shared by all orgs.
 const marketSync = createMarketSyncController({
   log,
   warn,
-  onClientMissing: () => Promise.all([...activeOrgConfigs.values()].map((orgConfig) =>
-    ensureMarketClient(orgConfig).catch(e =>
-      warn(`[${orgConfig.slug}] market-client check failed: ${e.message}`)))),
+  runSync: () => marketSupervisor.requestSync(),
 });
 
 // Metrics reporting — read from zylos-dashboard, push to cws-core, every 60s.
@@ -2753,6 +2750,7 @@ if (orgs.length === 0) {
 } else {
   log(`booting WS pool: ${orgs.length} org(s) enabled`);
   activity.start();
+  marketSupervisor.start();
   // OPENM-936: keep the persisted owner-DM endpoint fresh so C4 pruning
   // cannot lose it (also refreshed on demand when a notice arrives).
   const refreshImOwner = () => refreshOwnerEndpoint().catch(() => {});
@@ -2832,7 +2830,9 @@ function shutdown(signal) {
     );
   }
   activeReactions.clear();
-  Promise.allSettled(removals).then(() => {
+  // The market child gets SIGTERM, then SIGKILL after 3 s, so the whole
+  // shutdown stays inside pm2's 5 s kill_timeout.
+  Promise.allSettled([...removals, marketSupervisor.stop()]).then(() => {
     for (const c of wsClients) { try { c.ws.stop(); } catch {} }
     for (const l of inboxLedgers) { try { l.stop(); } catch {} }
     log('shutdown complete');
