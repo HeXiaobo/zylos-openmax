@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.40.0] - 2026-12-02
+
+### Summary
+
+- **Upstream v2.40.0 merged.** Includes tables and charts in cards, HTML knowledge base pages, signed multipart uploads, 60 s continuation hold, Computer Remote pairing and stable installation updates, and safer connector write failure handling. See upstream tag `v2.40.0` for the full upstream release notes.
+
+### Changed
+
+- **A failed connector write is reported as-is, never retried with changed inputs.** Upstream v2.40.0 release note; operating details remain in `references/conn-operations.md`.
+
+
 ## [2.39.1] - 2026-12-02
 
 ### Summary
