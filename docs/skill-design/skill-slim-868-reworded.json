@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "rule": "R-310",
+    "old": "26491f4433a7",
+    "file": "SKILL.md",
+    "text": "🔴 **Talk like a person, not a log, in every reply.** No command or field names (`conn.check`, `comm.send`, `connection_id`), status or error codes (`403`, `409`), internal state values (`not_authorized`, `needs_selection`) or internal IDs unless asked for them; say it in one plain sentence.",
+    "why": "#868 R10 (QA qa868-B6): the plain-words reply rule applies to every reply, not only connector turns; moved back to the always-loaded core and generalized (command names, codes, state values, IDs). references/conn-guardrails.md keeps a connector-specific version with an example."
+  }
+]

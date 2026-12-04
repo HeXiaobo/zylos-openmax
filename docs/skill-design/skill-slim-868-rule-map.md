@@ -267,7 +267,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-254 | 416 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 0b351fc3ef47 | - **When you tell a person when a message was sent, read the '*_local' |
 | R-255 | 418 | Session Groups and Sending | SKILL.md | kept (also in reference) | 81a43c5d789c | Session Groups and Sending |
 | R-256 | 420 | Session Groups and Sending | references/session-groups.md | moved | 40c28161da0f | On a multi-session zylos-core, every OpenMax conversation has its own  |
-| R-257 | 422 | Session Groups and Sending | SKILL.md | kept (also in reference) | 90c9f2898d93 | 🔴 **Every message you send goes through 'c4-send.js openmax '<endpoin |
+| R-257 | 422 | Session Groups and Sending | references/session-groups.md | moved | 90c9f2898d93 | 🔴 **Every message you send goes through 'c4-send.js openmax '<endpoin |
 | R-258 | 424 | Session Groups and Sending | references/session-groups.md | moved | 55ae5e05c193 | - **Your own conversation:** use its 'reply via' endpoint. |
 | R-259 | 425 | Session Groups and Sending | references/session-groups.md | moved | 724b17f0f4f8 | - **Any other conversation Y** (another DM or group, a worker's DM, th |
 | R-260 | 428 | Session Groups and Sending | references/session-groups.md | moved | 65a11debaf59 | cat <<'EOF_INTERNAL' \| node ~/zylos/.claude/skills/comm-bridge/scripts |
@@ -320,7 +320,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-307 | 501 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | e5d9b04b238c | **Visitors in DM.** When someone other than your owner messages you (t |
 | R-308 | 503 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | d60232bdbc3e | **Creating a custom connector (owner-confirmed).** When you are about  |
 | R-309 | 505 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | b3cbda25b318 | **Earlier results do not outlive the authorization.** When a connectio |
-| R-310 | 507 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 26491f4433a7 | **Talk to the user like a person, not a log.** Never show status codes |
+| R-310 | 507 | Important: connecting an IM channel to this Agent  | SKILL.md | reworded | 26491f4433a7>7bbb53515b45 | **Talk to the user like a person, not a log.** Never show status codes |
 | R-311 | 509 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | 3f8a17ffa46f | **Connector preference ('<connector-preference>').** The connector swi |
 | R-312 | 511 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | bc149aca22f3 | - For a related request, use the preferred connections first. If 'conn |
 | R-313 | 512 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | 57e48a74496d | - If you use a connector that is **not** in the preference, say so in  |
@@ -449,8 +449,8 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-436 | 678 | HARD RULE — prefix `COCO_ORG_ID` on every org-scop | SKILL.md | kept (also in reference) | 9c3d18d4ef33 | COCO_ORG_ID=<org-context org-id> node .../kb.js ... |
 | R-437 | 681 | HARD RULE — prefix `COCO_ORG_ID` on every org-scop | SKILL.md | kept (also in reference) | e0873ec34667 | - The 'org_id' binds to the **current** message ONLY — take it fresh f |
 | R-438 | 682 | HARD RULE — prefix `COCO_ORG_ID` on every org-scop | SKILL.md | kept (also in reference) | ddcad926dd81 | per-call. **NEVER** store it in a long-lived / shared / global slot (n |
-| R-439 | 683 | HARD RULE — prefix `COCO_ORG_ID` on every org-scop | SKILL.md | kept (also in reference) | 6ed573e4aae0 | 'process.env.COCO_ORG_ID=...', no shared file such as a conv-org map): |
-| R-440 | 684 | HARD RULE — prefix `COCO_ORG_ID` on every org-scop | SKILL.md | kept (also in reference) | 45cdf9e02062 | processes messages serially, so the current message's org is unambiguo |
+| R-439 | 683 | HARD RULE — prefix `COCO_ORG_ID` on every org-scop | references/message-context.md | moved | 6ed573e4aae0 | 'process.env.COCO_ORG_ID=...', no shared file such as a conv-org map): |
+| R-440 | 684 | HARD RULE — prefix `COCO_ORG_ID` on every org-scop | references/message-context.md | moved | 45cdf9e02062 | processes messages serially, so the current message's org is unambiguo |
 | R-441 | 685 | HARD RULE — prefix `COCO_ORG_ID` on every org-scop | SKILL.md | kept (also in reference) | 8ea89f6ad1dd | - **Single-org deployments need no prefix** — it resolves automaticall |
 | R-442 | 687 | Parameter Resolution | references/message-context.md | moved | cb2ea9147b46 | Parameter Resolution |
 | R-443 | 689 | Parameter Resolution | references/message-context.md | moved | b85fd477e200 | This section resolves IDs and discovers candidates for API calls; it d |
