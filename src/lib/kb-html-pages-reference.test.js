@@ -42,6 +42,8 @@ test('kb-operations.md explains page formats and HTML pages', () => {
 
 test('SKILL.md points to read_url and the HTML guidance', () => {
   const text = flat('SKILL.md');
-  assert.match(text, /To send someone a KB page, prefer the `read_url` that `kb\.page_create` \/ `kb\.page_content_write` return/);
+  assert.match(text, /for a KB page prefer the returned `read_url`/);
+  // Since #868 the Frontend Links section lives in core-operations.md.
+  assert.match(flat('references/core-operations.md'), /To send someone a KB page, prefer the `read_url` that `kb\.page_create` \/ `kb\.page_content_write` return/);
   assert.match(text, /publish an HTML report or dashboard \(format, 10 MB limit, sandbox\)/);
 });

@@ -36,8 +36,9 @@ test('kb-operations.md explains same-named knowledge bases', () => {
   }
 });
 
-test('SKILL.md asks when a KnowledgeBase name matches several', () => {
-  const text = flat('SKILL.md');
+test('SKILL.md and its flow references ask when a KnowledgeBase name matches several', () => {
+  // Since #868 the flows and guardrails live in task-lifecycle.md, the parameter tree in message-context.md.
+  const text = ['SKILL.md', 'references/task-lifecycle.md', 'references/message-context.md'].map(flat).join(' ');
   assert.match(text, /KnowledgeBase names are not unique: if the name the human gives matches several, list them \(link, creator, private or org, last update\) and ask which one/);
   assert.match(text, /KB names are not unique, so a name that matches several KBs is not a choice: list the candidates and ask/);
   assert.match(text, /kb\.list\(\{limit:100\}\) → kbId \(names are not unique: several matches → ask the human\)/);

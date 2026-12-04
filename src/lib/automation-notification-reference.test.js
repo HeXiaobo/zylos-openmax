@@ -5,7 +5,10 @@ import test from 'node:test';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\s+/g, ' ');
 const common = read('../../references/automation-common.md');
 const delivery = read('../../references/automation-delivery.md');
-const skill = read('../../SKILL.md');
+// Since #868 the automation precedence text lives in automation-delivery.md
+// ("Precedence over ordinary lifecycle", before "Durable artifact links"); SKILL.md links it.
+const core = read('../../SKILL.md');
+const skill = delivery.split('## Durable artifact links')[0];
 
 // These check written guardrails, not whether a model follows them.
 function verify(commonText, deliveryText, entry) {
@@ -42,4 +45,9 @@ test('notification instructions reject removed suppression and explicit consent 
     assert.throws(() => verify(common, `${delivery} ${addition}`, skill));
     assert.throws(() => verify(common, delivery, `${skill} ${addition}`));
   }
+});
+
+test('SKILL.md routes automation runs to the precedence section', () => {
+  assert.match(core, /\[Automation Delivery\]\(references\/automation-delivery\.md\) \("Precedence over ordinary lifecycle"\)/);
+  assert.match(skill, /## Precedence over ordinary lifecycle/);
 });

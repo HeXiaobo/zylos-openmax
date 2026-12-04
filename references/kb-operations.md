@@ -26,7 +26,7 @@
 - For any command that takes `kbId`, first run `kb.list` to confirm the KB exists (an org has one default KB, `is_default=true`, and can have many more). **KB names are not unique**: when a human names a knowledge base, resolve it as described in "Same-named knowledge bases" below
 - `kb.page_create` needs `parentId` (folder node id); get it from `kb.tree_roots` / `kb.node_children`
 - `kb.page_content_write` takes an optional `baseRevisionId` (optimistic concurrency): the `current_revision_id` from `kb.page_get` (or the `revision_id` it read the body at)
-- For the full parameter dependency tree, see [`SKILL.md` Efficiency Shortcuts > Parameter Resolution](../SKILL.md)
+- For the full parameter dependency tree, see [Message Context](message-context.md) "Parameter Resolution"
 
 ---
 
@@ -144,7 +144,7 @@ Optimistic concurrency on body writes: pass the revision you read as `baseRevisi
 - With `parentId`, a plain 404 can also mean the parent folder is gone; the `hint` then says to run `kb.get {kbId}`: 404 there = the knowledge base is gone or not accessible to you, otherwise only the folder is (re-read the tree). A current cws-core already tells them apart: `KB_NOT_FOUND` is the knowledge base, `KB_ERROR` 404 with a `parentId` is the folder.
 - `kb.page_restore_trash` answered 404 can mean the page is no longer in the trash, or that its knowledge base was deleted or is no longer accessible to you (a page cannot be restored into a deleted knowledge base); the `hint` says so.
 - A 404 **without** a cws-core error body (no `code`) is not an answer about the knowledge base: it can come from a proxy or a wrong server URL. The `hint` then says to run `kb.get {kbId}`: a cws-core 404 there means the knowledge base is gone or not accessible to you; another failure without a cws-core error body, or a success there (the knowledge base exists), means the 404 did not come from cws-core: a connection or configuration problem, not a deleted knowledge base. For `kb.page_restore_trash` (whose output has no `kbId`) the hint points to `kb.pages_trashed` instead.
-- A knowledge base that is gone or no longer accessible is never "gateway not connected" or "temporarily unsupported": do not retry the same `kbId` and do not switch to another KB on your own. Tell the owner the knowledge base was deleted, doesn't exist or is no longer accessible to you, and ask them to restore your access, pick or re-create one, or update the project's (or automation's) knowledge base (if only your access is gone, the documents are still there: restoring access is the fix). See [`SKILL.md` "Writing into a deleted knowledge base"](../SKILL.md).
+- A knowledge base that is gone or no longer accessible is never "gateway not connected" or "temporarily unsupported": do not retry the same `kbId` and do not switch to another KB on your own. Tell the owner the knowledge base was deleted, doesn't exist or is no longer accessible to you, and ask them to restore your access, pick or re-create one, or update the project's (or automation's) knowledge base (if only your access is gone, the documents are still there: restoring access is the fix). See [Common Mistakes](common-mistakes.md) "Writing into a deleted knowledge base".
 
 ### Page formats and HTML pages
 
@@ -346,14 +346,14 @@ node src/cli/kb.js kb.page_create '{
 
 ## Relationship to SKILL.md
 
-This document is a Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible only for the KB CLI's **command mechanics**. The behavioral content below is **in SKILL.md** and is not repeated here:
+This document is a Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible only for the KB CLI's **command mechanics**. The behavioral content below is **in SKILL.md or the behavioral references it links** and is not repeated here:
 
-| Want to see | Which SKILL.md section |
+| Want to see | Where |
 |---|---|
-| The KB-write boundary between Lead vs Worker (experience distillation vs task output) | [Role Model](../SKILL.md) |
-| When to pass a page to an Issue/Task via `contextPageIds` | [Efficiency Shortcuts > Context Passing](../SKILL.md) |
-| The timing and location of KB experience distillation (`/projects/{slug}/decisions/`, etc.) | [Memory Triggers > Experience Distillation Judgment](../SKILL.md) |
-| General error prevention (e.g. you shouldn't call the KB API directly with curl) | [Behavioral Guardrails > Common Errors](../SKILL.md) |
+| The KB-write boundary between Lead vs Worker (experience distillation vs task output) | [Task Lifecycle > Role Model](task-lifecycle.md) |
+| When to pass a page to an Issue/Task via `contextPageIds` | [Message Context > Context Passing](message-context.md) |
+| The timing and location of KB experience distillation (`/projects/{slug}/decisions/`, etc.) | [Task Lifecycle > Memory Triggers](task-lifecycle.md) ("Experience distillation judgment") |
+| General error prevention (e.g. you shouldn't call the KB API directly with curl) | [Common Mistakes](common-mistakes.md) |
 
 ## Frontend Link Assembly (Agent-Error-Prone, Must Read)
 
@@ -412,7 +412,7 @@ If you have only the page_id (e.g. obtained from `kb.search` results), use `kb.p
 
 ### URL Format Quick Reference
 
-For the full URL template, see [`SKILL.md` Frontend Links](../SKILL.md). Quick reference:
+For the full URL template, see [core operations](core-operations.md) "Frontend Links". Quick reference:
 
 ```
 {bff_url}/cws/knowledge?kb={kb_id}&node={node_id}

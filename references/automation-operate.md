@@ -133,7 +133,7 @@ run on demand; a webhook automation runs when its event arrives.
    `ended`, `LEGACY_STATE_UNKNOWN` or replaced, cannot run now: say why, no
    card (for `needs_attention`, offer to resume it first).
 2. Restate it once and ask the requester to confirm. On OpenMax this is a
-   quick-reply card sent through the reply path (SKILL.md "Replying"),
+   quick-reply card sent through the reply path (SKILL.md "Replying", [Reply Cards](reply-cards.md)),
    `askedOf` = the requester (also in a group):
 
    ```

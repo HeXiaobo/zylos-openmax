@@ -14,6 +14,8 @@ import path from 'node:path';
 // HTTP 403 "mention all not allowed") fails the send with a clear error; the
 // broadcast is never silently dropped. The same gate on the [STRUCTURED] path:
 // scripts/send-broadcast.test.js.
+// Every mention must also be visible in the text ("@所有人" / "@所有Agent" /
+// "@<display name>"), so the fixtures below carry it.
 
 const cliPath = fileURLToPath(new URL('./comm.js', import.meta.url));
 
@@ -25,12 +27,14 @@ process.env.OPENMAX_RUNS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'om-comm-bc
 const CONV = '019f0000-aaaa-7bbb-8ccc-000000000301';
 const CONV_PATH = `/api/v1/conversations/${CONV}`;
 const MEMBER = '019f0000-aaaa-7bbb-8ccc-000000000302';
+const ROSTER = { status: 200, body: { data: [{ member_id: MEMBER, display_name: '小B', kind: 'agent' }] } };
 
 // `conversation`: the GET /conversations/{id} answer (status + body).
 // `send`: the POST .../messages answer.
 async function send(params, {
   conversation = { status: 200, body: { id: CONV, type: 'group', can_mention_all: true } },
   send: sendReply = { status: 200, body: { data: {}, request_id: 'test-request' } },
+  members = ROSTER,
 } = {}) {
   const requests = [];
   const server = createServer((req, res) => {
@@ -40,6 +44,7 @@ async function send(params, {
       const raw = Buffer.concat(chunks).toString('utf8');
       requests.push({ method: req.method, url: req.url, body: raw ? JSON.parse(raw) : undefined });
       const reply = req.method === 'GET' && req.url === CONV_PATH ? conversation
+        : req.method === 'GET' && req.url === `${CONV_PATH}/members` ? members
         : req.method === 'POST' && req.url === `${CONV_PATH}/messages` ? sendReply
           : { status: 200, body: { data: [] } };
       res.writeHead(reply.status, { 'content-type': 'application/json' });
@@ -77,6 +82,7 @@ async function send(params, {
       requests,
       posts: requests.filter((r) => r.method === 'POST'),
       convGets: requests.filter((r) => r.method === 'GET' && r.url === CONV_PATH),
+      memberGets: requests.filter((r) => r.method === 'GET' && r.url === `${CONV_PATH}/members`),
     };
   } finally {
     await new Promise((resolve) => server.close(resolve));
@@ -96,7 +102,7 @@ test('🔴 "@所有人" / "@所有Agent" body text is plain text: no broadcast, 
 });
 
 test('🔴 an explicit {type:"all"} is sent when can_mention_all is true', async () => {
-  const { ok, posts, convGets, stderr } = await send({ content: '请查收', mentions: [{ type: 'all' }] });
+  const { ok, posts, convGets, stderr } = await send({ content: '@所有人 请查收', mentions: [{ type: 'all' }] });
   assert.equal(ok, true, stderr);
   assert.equal(convGets.length, 1);
   assert.equal(posts.length, 1);
@@ -105,14 +111,14 @@ test('🔴 an explicit {type:"all"} is sent when can_mention_all is true', async
 
 test('explicit all + all_agents + a member are all carried unchanged', async () => {
   const mentions = [{ type: 'all' }, { type: 'all_agents' }, { type: 'member', member_id: MEMBER }];
-  const { ok, posts, stderr } = await send({ content: 'hi', mentions });
+  const { ok, posts, stderr } = await send({ content: '@所有人 @所有Agent @小B hi', mentions });
   assert.equal(ok, true, stderr);
   assert.deepEqual(posts[0].body.mentions, mentions);
 });
 
 test('🔴 can_mention_all false refuses the send with a clear error — nothing is posted', async () => {
   const { ok, posts, failure } = await send(
-    { content: '集合', mentions: [{ type: 'all_agents' }] },
+    { content: '@所有Agent 集合', mentions: [{ type: 'all_agents' }] },
     { conversation: { status: 200, body: { id: CONV, type: 'dm', can_mention_all: false } } },
   );
   assert.equal(ok, false);
@@ -126,7 +132,7 @@ test('🔴 can_mention_all false refuses the send with a clear error — nothing
 
 test('🔴 server ErrMentionAllNotAllowed (403) surfaces as the same clear error, mention not dropped', async () => {
   const { ok, posts, failure } = await send(
-    { content: '请查收', mentions: [{ type: 'all' }] },
+    { content: '@所有人 请查收', mentions: [{ type: 'all' }] },
     { send: { status: 403, body: { error: { status: 403, title: 'Forbidden', detail: 'mention all not allowed', code: 'COMM_ERROR' } } } },
   );
   assert.equal(ok, false);
@@ -141,7 +147,7 @@ test('🔴 server ErrMentionAllNotAllowed (403) surfaces as the same clear error
 
 test('an unrelated 403 on a broadcast send is passed through as-is', async () => {
   const { ok, failure } = await send(
-    { content: '请查收', mentions: [{ type: 'all' }] },
+    { content: '@所有人 请查收', mentions: [{ type: 'all' }] },
     { send: { status: 403, body: { error: { status: 403, detail: 'observer cannot send' } } } },
   );
   assert.equal(ok, false);
@@ -152,7 +158,7 @@ test('an unrelated 403 on a broadcast send is passed through as-is', async () =>
 
 test('a failed can_mention_all lookup warns and sends — the server still decides', async () => {
   const { ok, posts, stderr } = await send(
-    { content: '请查收', mentions: [{ type: 'all' }] },
+    { content: '@所有人 请查收', mentions: [{ type: 'all' }] },
     { conversation: { status: 500, body: { error: { status: 500, detail: 'boom' } } } },
   );
   assert.equal(ok, true, stderr);
@@ -162,7 +168,7 @@ test('a failed can_mention_all lookup warns and sends — the server still decid
 
 test('a conversation without can_mention_all warns and sends — the server still decides', async () => {
   const { ok, posts, stderr } = await send(
-    { content: '请查收', mentions: [{ type: 'all' }] },
+    { content: '@所有人 请查收', mentions: [{ type: 'all' }] },
     { conversation: { status: 200, body: { id: CONV, type: 'group' } } },
   );
   assert.equal(ok, true, stderr);
@@ -170,10 +176,11 @@ test('a conversation without can_mention_all warns and sends — the server stil
   assert.deepEqual(posts[0].body.mentions, [{ type: 'all' }]);
 });
 
-test('member-only explicit mentions do not look up the conversation', async () => {
-  const { ok, posts, convGets, stderr } = await send({ content: 'hi', mentions: [MEMBER] });
+test('member-only explicit mentions do not look up the conversation (only its members, for the @name)', async () => {
+  const { ok, posts, convGets, memberGets, stderr } = await send({ content: '@小B请看', mentions: [MEMBER] });
   assert.equal(ok, true, stderr);
   assert.equal(convGets.length, 0);
+  assert.equal(memberGets.length, 1);
   assert.deepEqual(posts[0].body.mentions, [{ type: 'member', member_id: MEMBER }]);
 });
 
@@ -202,15 +209,45 @@ async function withLiveRun(fn) {
 test('🔴 comm.send: a broadcast refused by can_mention_all leaves no run claim (pre-check before the claim)', async () => {
   const refused = { conversation: { status: 200, body: { id: CONV, type: 'GROUP', can_mention_all: false } } };
   await withLiveRun(async (store) => {
-    const { ok, posts, failure } = await send({ content: "集合", mentions: [{ type: "all" }] }, refused);
+    const { ok, posts, failure } = await send({ content: "@所有人 集合", mentions: [{ type: "all" }] }, refused);
     assert.equal(ok, false);
     assert.equal(failure.code, 'mention_all_not_allowed');
     assert.equal(posts.length, 0);
     assert.equal(store.claimExists('r_0000b0b0'), false, 'no claim left on the live run');
     // Control: the same run is live and claimable, so the absence above is meaningful.
-    const allowed = await send({ content: "集合", mentions: [{ type: "all" }] });
+    const allowed = await send({ content: "@所有人 集合", mentions: [{ type: "all" }] });
     assert.equal(allowed.ok, true, allowed.stderr);
     assert.equal(allowed.posts[0].body.agent_run?.run_id, 'r_0000b0b0');
     assert.equal(store.claimExists('r_0000b0b0'), true);
   });
+});
+
+// ---- Every mention must be visible in the text as "@name" -----------------
+
+test('🔴 comm.send: a member mention without "@<name>" is refused (mention_not_in_text) — nothing is posted', async () => {
+  const { ok, posts, failure } = await send({ content: '请看下', mentions: [MEMBER] });
+  assert.equal(ok, false);
+  assert.equal(posts.length, 0);
+  assert.equal(failure.status, 400);
+  assert.equal(failure.code, 'mention_not_in_text');
+  assert.match(failure.error, /^comm\.send: every mention must be visible/);
+  assert.match(failure.error, /"@小B"/);
+});
+
+test('comm.send: a member not in the roster only needs an "@" in the text', async () => {
+  const members = { status: 200, body: { data: [] } };
+  const withAt = await send({ content: '@someone 请看', mentions: [MEMBER] }, { members });
+  assert.equal(withAt.ok, true, withAt.stderr);
+  const withoutAt = await send({ content: '请看', mentions: [MEMBER] }, { members });
+  assert.equal(withoutAt.ok, false);
+  assert.equal(withoutAt.failure.code, 'mention_not_in_text');
+  assert.match(withoutAt.failure.error, /name not found/);
+  assert.equal(withoutAt.posts.length, 0);
+});
+
+test('comm.send: "@all agents" does not satisfy {type:"all"}', async () => {
+  const { ok, posts, failure } = await send({ content: '@all agents please check', mentions: [{ type: 'all' }] });
+  assert.equal(ok, false);
+  assert.equal(failure.code, 'mention_not_in_text');
+  assert.equal(posts.length, 0);
 });

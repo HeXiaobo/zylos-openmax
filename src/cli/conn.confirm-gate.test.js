@@ -23,14 +23,14 @@ const GM = { id: 'c-gm', applicationId: 'app-gm', slug: 'gmail', name: 'Gmail', 
 const TT = { id: 'c-tt', applicationId: 'app-tt', slug: 'tiktok-shop', name: 'TikTok Shop', status: 'active', credentialMode: 'direct', credentialSource: 'managed' };
 const SH = { id: 'c-sh', applicationId: 'app-sh', slug: 'shopify-app', name: 'Shopify', status: 'active', credentialMode: 'direct', credentialSource: 'managed' };
 
-function setupHome({ confirm, pending, orgExtra = {} } = {}) {
+function setupHome({ confirm, pending, orgExtra = {}, connections = {} } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'conn-confirm-'));
   const comp = path.join(home, 'zylos/components/openmax');
   fs.mkdirSync(path.join(comp, 'runtime/connect'), { recursive: true });
   fs.writeFileSync(path.join(comp, 'config.json'), JSON.stringify({
     orgs: { [SLUG]: { enabled: true, org_id: ORG, self: { member_id: 'm-self' }, ...(confirm !== undefined ? { connector_confirm: confirm } : {}), ...orgExtra } },
   }));
-  fs.writeFileSync(path.join(comp, `runtime/connect/connections-index.${ORG}.json`), JSON.stringify({ connections: { 'c-gs': GS, 'c-gm': GM, 'c-sh': SH, 'c-tt': TT } }));
+  fs.writeFileSync(path.join(comp, `runtime/connect/connections-index.${ORG}.json`), JSON.stringify({ connections: { 'c-gs': GS, 'c-gm': GM, 'c-sh': SH, 'c-tt': TT, ...connections } }));
   if (pending) fs.writeFileSync(path.join(comp, 'runtime/pending-questions.json'), JSON.stringify(pending));
   return home;
 }
@@ -792,6 +792,185 @@ test('turning the switch off (what a conn.confirm_config loosening writes) does 
   }, { routes: ttRoutes });
 });
 
+// --- [READ-ONLY] catalog marker (acceptance #903) ---------------------------------
+//
+// TikTok Shop search endpoints are POSTs with a JSON query body. Marked
+// [READ-ONLY] in a managed connector's catalog they pass the gate as reads
+// with the switch on; a custom connector's marker, or any write marker next to
+// it, is not trusted. Same placeholder-host trick as above: a call that passes
+// the gate fails at request assembly, nothing reaches a provider.
+
+const TT_RO_CATALOG = [
+  ...TT_CATALOG,
+  { toolkit: 'tiktok_shop_affiliate', action: 'search_creators', method: 'POST', url_template: 'https://{shop_host}/affiliate_seller/202406/marketplace_creators/search',
+    description: '[READ-ONLY] Search affiliate marketplace creators (POST with a JSON query body).' },
+  { toolkit: 'tiktok_shop_return', action: 'claim_search', method: 'POST', url_template: 'https://{shop_host}/return_refund/202309/claims/search',
+    description: '[READ-ONLY] [IRREVERSIBLE] Searching claims the matched returns.' },
+];
+// The same TikTok Shop app as a custom connector (org-defined catalog).
+const TC = { id: 'c-tc', applicationId: 'app-tc', slug: 'tiktok-custom', name: 'TikTok (custom)', status: 'active', credentialMode: 'direct', credentialSource: 'custom' };
+// A legacy index entry written before credentialSource was kept.
+const TL = { id: 'c-tl', applicationId: 'app-tt', slug: 'tiktok-shop', name: 'TikTok Shop', status: 'active', credentialMode: 'direct' };
+const ttRoRoutes = {
+  '/connect/connections/c-tt/credential': { credential_mode: 'direct', access_token: 'tok' },
+  '/connect/connections/c-tc/credential': { credential_mode: 'direct', access_token: 'tok' },
+  '/connect/connections/c-tl/credential': { credential_mode: 'direct', access_token: 'tok' },
+  '/connect/applications/app-tt/actions': TT_RO_CATALOG,
+  '/connect/applications/app-tc/actions': TT_RO_CATALOG,
+};
+const SEARCH = (connectionId = 'c-tt') => ({ connectionId, action: 'tiktok_shop_affiliate/search_creators', params: { keyword: 'beauty' } });
+
+test('[READ-ONLY] managed POST, switch on (all) → passes the gate as a read, no confirmation asked', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.invoke', SEARCH(), url);
+    const err = r.code ? lastJsonLine(r.stderr) : {};
+    assert.ok(!err.gate && err.code !== 'confirmation_required', r.stderr);
+    assert.equal(providerCalls(seen).length, 0);
+  }, { routes: ttRoRoutes });
+  const [line] = effectLog(home);
+  assert.equal(line.effect, 'read');
+  assert.equal(line.basis, 'rest:POST:readonly_marker');
+  assert.equal(line.gate, 'read');
+  assert.equal(line.irreversible, undefined);
+});
+
+test('[READ-ONLY] POST on a custom connector, switch on → write, confirmation_required, nothing sent', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tc': TC } });
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.invoke', SEARCH('c-tc'), url);
+    assert.equal(r.code, 1);
+    assert.equal(lastJsonLine(r.stderr).code, 'confirmation_required');
+    assert.equal(providerCalls(seen).length, 0);
+    assert.equal(listRefreshes(seen).length, 0, 'a known source needs no refresh');
+  }, { routes: ttRoRoutes });
+  const [line] = effectLog(home);
+  assert.equal(line.effect, 'write');
+  assert.equal(line.basis, 'rest:POST');
+});
+
+// Legacy index entry (no credentialSource): conn.invoke / conn.confirm_prepare
+// refresh the index once from the agent-connections list for a marked action.
+const listRefreshes = (seen) => seen.filter((s) => s.url.includes('/connect/agents/me/connections'));
+const TT_LISTED = { id: 'c-tt', application_id: 'app-tt', application_slug: 'tiktok-shop', application_name: 'TikTok Shop', status: 'active', credential_mode: 'direct', credential_source: 'managed' };
+const TL_LISTED = (source) => ({
+  id: 'c-tl', application_id: 'app-tt', application_slug: 'tiktok-shop', application_name: 'TikTok Shop', status: 'active',
+  credential_mode: 'direct', ...(source ? { credential_source: source } : {}),
+});
+const withList = (source) => ({ ...ttRoRoutes, '/connect/agents/me/connections': [TT_LISTED, TL_LISTED(source)] });
+
+test('[READ-ONLY] POST on a legacy entry without credentialSource: one index refresh fills "managed" → read, no confirmation', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tl': TL } });
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.invoke', SEARCH('c-tl'), url);
+    const err = r.code ? lastJsonLine(r.stderr) : {};
+    assert.ok(!err.gate && err.code !== 'confirmation_required', r.stderr);
+    assert.equal(listRefreshes(seen).length, 1);
+    assert.equal(providerCalls(seen).length, 0);
+  }, { routes: withList('managed') });
+  const [line] = effectLog(home);
+  assert.equal(line.effect, 'read');
+  assert.equal(line.basis, 'rest:POST:readonly_marker');
+  assert.equal(line.gate, 'read');
+  const idx = JSON.parse(fs.readFileSync(path.join(home, `zylos/components/openmax/runtime/connect/connections-index.${ORG}.json`), 'utf8'));
+  assert.equal(idx.connections['c-tl'].credentialSource, 'managed');
+});
+
+for (const [label, routes] of [
+  ['the refresh still returns no source', withList(null)],
+  ['the refresh fails', ttRoRoutes],
+]) {
+  test(`[READ-ONLY] POST on a legacy entry, ${label} → still write, confirmation_required, nothing sent`, async () => {
+    const home = setupHome({ confirm: ALL_ON, connections: { 'c-tl': TL } });
+    await withServer(async (url, seen) => {
+      const r = await runConn(home, 'conn.invoke', SEARCH('c-tl'), url);
+      assert.equal(r.code, 1);
+      assert.equal(lastJsonLine(r.stderr).code, 'confirmation_required');
+      assert.equal(listRefreshes(seen).length, 1);
+      assert.equal(providerCalls(seen).length, 0);
+    }, { routes });
+    const [line] = effectLog(home);
+    assert.equal(line.effect, 'write');
+    assert.equal(line.basis, 'rest:POST');
+  });
+}
+
+test('legacy entry, unmarked [WRITE] action → no extra index refresh', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tl': TL } });
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.invoke', { ...PRICE, connectionId: 'c-tl' }, url);
+    assert.equal(lastJsonLine(r.stderr).code, 'confirmation_required');
+    assert.equal(listRefreshes(seen).length, 0);
+  }, { routes: withList('managed') });
+});
+
+test('conn.confirm_prepare on a legacy entry: the refresh fills "managed" → the [READ-ONLY] search needs no confirmation', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tl': TL } });
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions: [{ ...SEARCH('c-tl'), summary: '搜达人' }] }, url);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.actions[0].effect, 'read');
+    assert.equal(out.actions[0].needs_confirmation, false);
+    assert.equal(listRefreshes(seen).length, 1);
+  }, { routes: withList('managed') });
+});
+
+test('conn.confirm_prepare on a legacy entry, refresh returns no source → still needs confirmation', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tl': TL } });
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions: [{ ...SEARCH('c-tl'), summary: '搜达人' }] }, url);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.actions[0].effect, 'write');
+    assert.equal(out.actions[0].needs_confirmation, true);
+  }, { routes: withList(null) });
+});
+
+test('[READ-ONLY] gate, switch on: [WRITE] and [READ-ONLY]+[IRREVERSIBLE] actions still need confirmation', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  await withServer(async (url, seen) => {
+    const w = await runConn(home, 'conn.invoke', PRICE, url);
+    assert.equal(lastJsonLine(w.stderr).code, 'confirmation_required');
+    const both = await runConn(home, 'conn.invoke', { connectionId: 'c-tt', action: 'tiktok_shop_return/claim_search', params: { order_id: '577' } }, url);
+    const err = lastJsonLine(both.stderr);
+    assert.equal(err.code, 'confirmation_required');
+    assert.equal(err.irreversible, true);
+    assert.equal(providerCalls(seen).length, 0);
+  }, { routes: ttRoRoutes });
+  const [price, both] = effectLog(home);
+  assert.equal(price.effect, 'write');
+  assert.equal(both.effect, 'write');
+  assert.equal(both.basis, 'rest:POST');
+  assert.equal(both.irreversible, true);
+});
+
+test('[READ-ONLY]+[IRREVERSIBLE] with the switch off is still gated', async () => {
+  const home = setupHome();
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.invoke', { connectionId: 'c-tt', action: 'tiktok_shop_return/claim_search', params: {} }, url);
+    assert.equal(lastJsonLine(r.stderr).code, 'confirmation_required');
+  }, { routes: ttRoRoutes });
+});
+
+test('conn.confirm_prepare, switch on: the [READ-ONLY] search needs no confirmation, the [WRITE] and custom-connector ones do', async () => {
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-tc': TC } });
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.confirm_prepare', {
+      requesterMemberId: 'u-req',
+      actions: [{ ...SEARCH(), summary: '搜达人' }, { ...PRICE, summary: '改价 10.00' }, { ...SEARCH('c-tc'), summary: '搜达人（自定义）' }],
+    }, url);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.actions[0].effect, 'read');
+    assert.equal(out.actions[0].basis, 'rest:POST:readonly_marker');
+    assert.equal(out.actions[0].needs_confirmation, false);
+    assert.equal(out.actions[1].needs_confirmation, true);
+    assert.equal(out.actions[2].effect, 'write');
+    assert.equal(out.actions[2].needs_confirmation, true);
+  }, { routes: ttRoRoutes });
+});
+
 // --- conn.confirm_prepare / conn.effect_log ----------------------------------------
 
 test('conn.confirm_prepare: digest/effect per action and a ready card template when gated', async () => {
@@ -814,7 +993,15 @@ test('conn.confirm_prepare: digest/effect per action and a ready card template w
     assert.deepEqual(out.meta.actions, [{ app: 'googlesheets', action: WRITE.action, connectionId: 'c-gs', summary: '写入 A1', effect: 'write', digest: paramsDigest(WRITE.params) }]);
     assert.equal(out.card.kind, 'connector.write_confirm');
     assert.equal(out.card.askedOf, 'u-req');
-    assert.deepEqual(out.card.options, [{ label: '确认执行' }, { label: '取消' }]);
+    // OPENM-1667: a one-question form only the requester can answer.
+    assert.equal(out.card.options, undefined);
+    assert.deepEqual(out.card.answerers, ['u-req']);
+    assert.deepEqual(out.card.fields, [{
+      key: 'confirm', label: '是否执行以上操作？', required: true, allow_other: false,
+      options: [{ label: '确认执行' }, { label: '取消' }],
+    }]);
+    assert.deepEqual(out.card.meta, out.meta);
+    assert.match(out.instruction, /answerers/);
     assert.equal(executes(seen).length, 0, 'prepare never executes');
   });
 });
