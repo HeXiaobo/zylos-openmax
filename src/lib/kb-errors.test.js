@@ -3,7 +3,8 @@ import test from 'node:test';
 
 import {
   KB_NOT_FOUND, KB_PAGE_CONTENT_TOO_LARGE, KB_HTML_DISABLED, KB_PAGE_BODY_LIMIT_BYTES,
-  kbErrorDetails, kbGoneHint, pageTooLargeError,
+  KB_COMMENTS_DISABLED, KB_COMMENTS_UNSUPPORTED,
+  kbErrorDetails, kbGoneHint, pageTooLargeError, commentsRouteMissing,
 } from './kb-errors.js';
 
 const KB = '55555555-5555-5555-5555-555555555555';
@@ -139,4 +140,34 @@ test('a 413 without the KB code gets the request-size hint on page writes only',
   const plain = Object.assign(new Error('413 Request Entity Too Large'), { status: 413, body: '<html>413</html>' });
   assert.match(kbErrorDetails('kb.page_content_write', {}, plain).hint, /refused the request as too large before it checked the page size/);
   assert.deepEqual(kbErrorDetails('kb.upload', {}, plain), {});
+});
+
+test('kb.page_comments: a 404 without a code is a server without comments, not a missing page', () => {
+  const text = Object.assign(new Error('404 page not found'), { status: 404, body: '404 page not found\n' });
+  for (const err of [text, httpError(404), httpError(404, { status: 404, title: 'Not Found' })]) {
+    assert.equal(commentsRouteMissing(err), true);
+    const out = kbErrorDetails('kb.page_comments', { pageId: 'p1' }, err);
+    assert.equal(out.code, KB_COMMENTS_UNSUPPORTED);
+    assert.match(out.hint, /^This server does not support page comments yet/);
+    assert.match(out.hint, /The page itself is not missing/);
+    assert.equal('kbId' in out, false);
+  }
+  // Other commands keep their own 404 handling.
+  assert.deepEqual(kbErrorDetails('kb.page_get', { pageId: 'p1' }, text), {});
+});
+
+test('kb.page_comments: a 404 with a code is about the page', () => {
+  const err = httpError(404, { status: 404, code: 'KB_ERROR', detail: 'page not found' });
+  assert.equal(commentsRouteMissing(err), false);
+  assert.deepEqual(kbErrorDetails('kb.page_comments', { pageId: 'p1' }, err), { code: 'KB_ERROR' });
+  assert.equal(commentsRouteMissing(httpError(403)), false);
+});
+
+test('KB_COMMENTS_DISABLED gets the switched-off hint; another 403 does not', () => {
+  const out = kbErrorDetails('kb.page_comments', { pageId: 'p1' }, httpError(403, { status: 403, code: KB_COMMENTS_DISABLED, detail: 'Page comments are not enabled.' }));
+  assert.equal(out.code, KB_COMMENTS_DISABLED);
+  assert.match(out.hint, /^Page comments are not switched on in this workspace yet, so no comments were read/);
+  assert.match(out.hint, /ask them to paste the comments you should look at into the chat/);
+  assert.deepEqual(kbErrorDetails('kb.page_comments', { pageId: 'p1' }, httpError(403, { status: 403, code: 'KB_FORBIDDEN', detail: 'no' })), { code: 'KB_FORBIDDEN' });
+  assert.deepEqual(kbErrorDetails('kb.page_comments', { pageId: 'p1' }, httpError(403)), {});
 });

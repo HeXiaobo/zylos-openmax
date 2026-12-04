@@ -9,7 +9,7 @@ import {
   checkConfirmation as rawCheckConfirmation, markConfirmStopped, recordConfirmReceipt, scanExpiredConfirmCards, expiredCardNotice,
   CONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS, DIGEST_MISMATCH_USER_TEXT,
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
-  EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches,
+  EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
 } from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
@@ -114,6 +114,86 @@ test('inScope / gateDecision: slug or applicationId, optional connectionId narro
   assert.equal(gateDecision(pol, 'outbound_message', { slug: 'shopify-app', connectionId: 'c1' }), 'confirm');
   const malformed = resolveConfirmPolicy({ enabled: true, scope: { connectors: 'oops' } });
   assert.equal(gateDecision(malformed, 'write', { slug: 'anything' }), 'confirm');
+});
+
+test('isIrreversibleAction: the [IRREVERSIBLE] description marker, anywhere, any case', () => {
+  assert.equal(isIrreversibleAction({ description: '[WRITE] [IRREVERSIBLE] Cancel an order.' }), true);
+  assert.equal(isIrreversibleAction({ description: 'Approve a return. [irreversible]' }), true);
+  assert.equal(isIrreversibleAction({ description: '[WRITE] Update the price.' }), false);
+  assert.equal(isIrreversibleAction({ description: 'IRREVERSIBLE without brackets' }), false);
+  for (const v of [null, undefined, 'x', [], {}, { description: 42 }]) assert.equal(isIrreversibleAction(v), false);
+});
+
+test('irreversibleCall: a batch is irreversible when any of THIS call\'s items resolves to a marked action', () => {
+  const batchDef = { toolkit: 'calendar', action: 'events-batch', method: 'POST', description: '[WRITE] Batch calendar changes.',
+    request_spec: { version: 1, requires: ['batch'], encoding: 'batch_mixed',
+      batch: { items_param: 'requests', max_items: 50, allowed_actions: ['calendar/events-insert', 'calendar/events-delete'] } } };
+  const catalog = [
+    batchDef,
+    { toolkit: 'calendar', action: 'events-insert', method: 'POST', description: '[WRITE] Create an event.' },
+    { toolkit: 'calendar', action: 'events-delete', method: 'DELETE', description: '[WRITE] [IRREVERSIBLE] Delete an event.' },
+  ];
+  const run = (requests, def = batchDef) => irreversibleCall({ actionDef: def, params: { requests }, catalog });
+  assert.equal(run([{ action: 'calendar/events-insert', params: {} }]), false);
+  assert.equal(run([{ action: 'calendar/events-insert' }, { action: 'calendar/events-delete', params: { eventId: 'e' } }]), true);
+  // request_spec stored as a JSON string is read the same way.
+  assert.equal(run([{ action: 'calendar/events-delete' }], { ...batchDef, request_spec: JSON.stringify(batchDef.request_spec) }), true);
+  // Unresolvable items are not counted: sendBatch refuses the whole batch (400) before sending.
+  assert.equal(run([{ action: 'events-delete' }, { action: 'calendar/nope' }, null, { action: 7 }]), false);
+  assert.equal(run('not-an-array'), false);
+  // The outer marker alone still counts; a non-batch action ignores items.
+  assert.equal(irreversibleCall({ actionDef: catalog[2], params: {}, catalog }), true);
+  assert.equal(irreversibleCall({ actionDef: catalog[1], params: { requests: [{ action: 'calendar/events-delete' }] }, catalog }), false);
+  assert.equal(irreversibleCall({ actionDef: null, params: {}, catalog: null }), false);
+});
+
+test('irreversibleCall: any listed prefetch step that resolves to a marked action counts, `when` ignored', () => {
+  const getOrder = { toolkit: 'shop', action: 'order-get', method: 'GET', description: '[PII] Read an order.' };
+  const markedGet = { toolkit: 'shop', action: 'order-claim', method: 'GET', description: '[WRITE] [IRREVERSIBLE] Claims the order on read.' };
+  const post = (prefetch) => ({ toolkit: 'shop', action: 'order-note', method: 'POST', description: '[WRITE] Add a note.',
+    request_spec: { version: 1, requires: ['body_template', 'prefetch'], encoding: 'json', prefetch, body: { note: '{{note}}' } } });
+  const catalog = [getOrder, markedGet];
+  const run = (def, cat = catalog) => irreversibleCall({ actionDef: def, params: {}, catalog: cat });
+  // The repro: an unmarked POST whose prefetch is a marked GET.
+  assert.equal(run(post([{ as: 'o', action: 'shop/order-claim', params: {} }])), true);
+  // `when` is ignored: a step that may be skipped still counts.
+  assert.equal(run(post([{ as: 'a', action: 'shop/order-get', params: {} }, { as: 'b', action: 'shop/order-claim', params: {}, when: 'claim' }])), true);
+  // As a JSON string too.
+  assert.equal(run({ ...post([{ as: 'o', action: 'shop/order-claim', params: {} }]), request_spec: JSON.stringify(post([{ as: 'o', action: 'shop/order-claim', params: {} }]).request_spec) }), true);
+  // Unmarked, unresolvable or short-name steps do not count (runPrefetch refuses the latter two, 422).
+  assert.equal(run(post([{ as: 'o', action: 'shop/order-get', params: {} }])), false);
+  assert.equal(run(post([{ as: 'o', action: 'shop/nope', params: {} }, { as: 'p', action: 'order-claim', params: {} }, null])), false);
+  // Nested (not possible today, checked anyway): a prefetch target with its own prefetch.
+  const middle = { ...post([{ as: 'o', action: 'shop/order-claim', params: {} }]), toolkit: 'shop', action: 'middle', method: 'GET' };
+  assert.equal(run(post([{ as: 'm', action: 'shop/middle', params: {} }]), [...catalog, middle]), true);
+  // A cycle terminates.
+  const a = { toolkit: 'c', action: 'a', method: 'GET', request_spec: { prefetch: [{ as: 'x', action: 'c/b', params: {} }] } };
+  const b = { toolkit: 'c', action: 'b', method: 'GET', request_spec: { prefetch: [{ as: 'y', action: 'c/a', params: {} }] } };
+  assert.equal(run(a, [a, b]), false);
+});
+
+test('gateDecision: irreversible always confirms — switch off, out of scope, malformed or read alike', () => {
+  const opts = { irreversible: true };
+  const listed = resolveConfirmPolicy({ enabled: true, scope: { connectors: [{ app: 'gmail' }] } });
+  assert.equal(gateDecision(resolveConfirmPolicy(undefined), 'write', { slug: 'tiktok-shop' }, opts), 'confirm');
+  assert.equal(gateDecision(resolveConfirmPolicy({ enabled: false, scope: 'all' }), 'write', { slug: 'tiktok-shop' }, opts), 'confirm');
+  assert.equal(gateDecision(listed, 'write', { slug: 'tiktok-shop' }, opts), 'confirm');
+  assert.equal(gateDecision(listed, 'read', { slug: 'tiktok-shop' }, opts), 'confirm');
+  // Without the marker nothing changes.
+  assert.equal(gateDecision(resolveConfirmPolicy(undefined), 'write', { slug: 'tiktok-shop' }), 'off');
+  assert.equal(gateDecision(listed, 'write', { slug: 'tiktok-shop' }, { irreversible: false }), 'out_of_scope');
+});
+
+test('irreversible: confirmation_required names the marker; a valid card lets it through', () => {
+  const file = tmpFile();
+  const e = rejects(() => checkConfirmation({ confirmation: undefined, call: call(P1, { irreversible: true }), file }), 'confirmation_required');
+  assert.equal(e.irreversible, true);
+  assert.match(e.message, /\[IRREVERSIBLE\]/);
+  assert.equal(gateError('confirmation_required', null, { effect: 'write' }).irreversible, undefined);
+  card(file, { actions: [A(P1)], outcome: receiptOutcome() });
+  const ok = checkConfirmation({ confirmation: 'm1', call: call(P1, { irreversible: true }), now: T0 + 120_000, file });
+  assert.equal(ok.mode, 'card');
+  assert.equal(ok.actionIndex, 0);
 });
 
 // --- card shape -------------------------------------------------------------
