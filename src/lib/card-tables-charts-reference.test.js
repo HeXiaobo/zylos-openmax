@@ -53,6 +53,12 @@ test('reply-cards.md and comm-operations.md teach tables (with the total row) an
   assert.match(skill, /add up to exactly 100% wherever they appear \(table, sentence, `fallback_text`\), and their total row says `\*\*100\.0%\*\*`/);
   assert.match(ops, /39\.7% \/ 26\.1% \/ 22\.4% \/ 11\.8% = 100\.0%, where rounding each one gives 39\.8 \+ 26\.1 \+ 22\.4 \+ 11\.8 = 100\.1%/);
   assert.match(ops, /\| \*\*合计\*\* \| \*\*2,210\.50\*\* \| \*\*39,420\*\* \| \*\*1,443\*\* \| \*\*49\*\* \| \*\*—\*\* \|/);
+  // The user's own numbers, summaries and totals included, are shown as given; a mismatch is reported, not fixed.
+  for (const text of [skill, ops]) assert.match(text, /Never replace the user's numbers/);
+  assert.match(skill, /show the originals unchanged and state the difference in the conclusion for the user to check; use recomputed numbers only when the user asks for a recompute from the details/);
+  assert.match(ops, /draw the original numbers unchanged and state the difference separately in the conclusion/);
+  assert.match(ops, /「F 汇总表 1,658\.38，按明细算 6,012\.26，差 4,353\.88，请核对」/);
+
   // A row split's parts are subtotals; the whole-table total goes in the opening sentence.
   for (const text of [skill, ops]) assert.match(text, /`\*\*小计\*\*`/);
   assert.match(skill, /each part ends with a `\*\*小计\*\*` row for its own rows \(never `\*\*合计\*\*`\), and the opening sentence gives the full-table total/);

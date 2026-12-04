@@ -1,6 +1,6 @@
 ---
 name: openmax
-version: 2.40.0
+version: 2.40.1
 description: >-
   OpenMax Task Agent (Guided Autonomy). For any user message received via openmax,
   you MUST load and follow this skill before handling the task: route explicit automation-create-request and automation-update-request form handoffs to their respective workflows before generic Issue intake; otherwise first sort it: chat/Q&A; work one Agent can finish quickly in this conversation without waiting on anyone (read, summarize, answer, look up, small edits, even a short report or a small fix with its PR — do it directly, no Issue card); or work that needs other teams (including a PR another team must review), several people or Agents, or spans time (a future deadline, several days, later acceptance) — only for that work, or when the human asks to track it, resolve the missing Issue-creation and owning-Project decisions first;
@@ -198,7 +198,7 @@ Connecting Feishu / Lark / DingTalk / WeCom to this Agent as an inbound channel 
 
 **A failed write or send:** tell the user what the provider said in plain words and ask how to proceed; never retry it on your own with another reason code, amount, recipient, target record, option or action. After a timeout, 5xx or no response, check whether it already took effect before any identical retry. Details and the allowed fixes: `references/conn-operations.md` → "A failed write: report it as-is, never retry with changed inputs".
 
-**Write confirmation (`connector_confirm`, per org, off by default)** — a guardrail against mistakes and injected instructions, not a hard security boundary against a compromised Agent. Off, or the connector is out of its scope: `conn.invoke` works as before and you add nothing. On and in scope, a read runs directly, but a write or an outbound message without a confirmation is refused (`code: confirmation_required`, nothing sent). Then:
+**Write confirmation (`connector_confirm`, per org, off by default)** — a guardrail against mistakes and injected instructions, not a hard security boundary. On and in scope, reads run directly; a write or outbound message without a confirmation is refused (`confirmation_required`, nothing sent); an `[IRREVERSIBLE]` action always is, switch off or out of scope too. A user message giving only a reason or naming the order is not a confirmation. Then:
 
 `conn.confirm_prepare` → ONE `[CARD]` → `conn.invoke` with `confirmation` and exactly the same params ("Write confirmation" in Connector Guardrails).
 

@@ -1155,7 +1155,8 @@ tasks, automations) there is no OpenMax conversation id — omit it.
 
 OPENM-1239 / wsb#753, from 2.37.0. Each org can require the requester's
 confirmation before a connector call changes data or sends something out. The
-switch is **off by default**.
+switch is **off by default**. Actions marked `[IRREVERSIBLE]` in their catalog
+always need the confirmation, switch or not (see "Irreversible actions" below).
 
 **A guardrail, not a hard security boundary.** Within the Agent's own trust
 scope this check cannot stop a compromised Agent: the Agent can edit
@@ -1257,8 +1258,58 @@ Then the gate:
 | off | runs | runs | unchanged |
 | on, connection not in scope | runs | runs | unchanged |
 | on, in scope | runs | needs `confirmation` | adds `effect`, `effect_basis`, `confirmation` |
+| any (off, out of scope, on) — action marked `[IRREVERSIBLE]` | needs `confirmation` | needs `confirmation` | adds `effect`, `effect_basis`, `confirmation` (with `irreversible: true`) |
 
-In scope, the result gets `confirmation`: `{mode:"read"}` for a read,
+#### Irreversible actions (always confirmed)
+
+From the next release (OPENM-1364). A direct-connector action whose catalog
+`description` contains `[IRREVERSIBLE]` (any case, anywhere; the connector
+seeds write it as `[WRITE] [IRREVERSIBLE] …`, e.g. TikTok Shop
+`tiktok_shop_return/cancel_order`) **always** goes through the same gate:
+`conn.confirm_prepare` → card (or the external-IM confirmation) → `conn.invoke`
+with `confirmation`. Rules:
+
+- The switch does not matter: off, missing, on with a scope that leaves the
+  connector out — the action still needs a confirmation. `conn.confirm_config`
+  only changes the switch and scope, so turning it off or narrowing it cannot
+  turn this off. There is no setting for it.
+- It applies whatever the effect classification says: an `[IRREVERSIBLE]`
+  action classified as a `read` (e.g. a `GET` that triggers something) is
+  gated too. The catalog's own word wins over the method-based guess, and a
+  false positive only costs one card.
+- Batches count by their items. A batch action (`request_spec.batch`, e.g.
+  `calendar/events-batch`, whose allowed items include `events-delete`) is
+  gated as a whole when ANY item in this call's `params.<items_param>` names a
+  catalog action marked `[IRREVERSIBLE]` (resolved from the same catalog, by
+  exact `toolkit/action`, as the batch sender does). One card covers the whole
+  batch: the digest binds every item. An item that does not resolve is not
+  counted, because the batch sender refuses the whole batch (400) before
+  anything is sent, so it cannot run unconfirmed either way.
+- Prefetch steps count too. An action whose `request_spec.prefetch` lists a
+  step whose `action` (exact `toolkit/action` in the same catalog, as the
+  prefetch runner resolves it) is marked `[IRREVERSIBLE]` is gated, even when
+  the action itself is unmarked: the prefetch GET would be sent before the
+  action. Every listed step counts; its `when` is ignored (it may run). A step
+  that does not resolve is not counted (the runner refuses it, 422). Nesting
+  is checked as well, but cannot happen today: a prefetch target and a batch
+  item must not carry a `request_spec`, and a batch spec cannot carry a
+  prefetch.
+- Only the catalog decides. The marker is read from the catalog entry
+  `conn.invoke` resolves for a direct connection; the catalog has no
+  structured `irreversible` field, so the description marker is the signal.
+  Proxy (Composio) actions have no catalog description here and keep the
+  switch / scope rule.
+- A user's message that names a reason or the order is not a confirmation:
+  only the card tap (or the external-IM reply the gate verifies) counts.
+- Without a confirmation: 403 `confirmation_required` with `irreversible:
+  true`, nothing sent. `conn.confirm_prepare` marks the action
+  `irreversible: true, needs_confirmation: true` and returns the card even when
+  the switch is off. The effect-log line carries `irreversible: true`.
+- Everything else — the card, the windows, the digest, single use, the
+  external-IM path and the receipt (the result carries `confirmation`) — is
+  exactly as for an in-scope write.
+
+In scope (and for an `[IRREVERSIBLE]` action), the result gets `confirmation`: `{mode:"read"}` for a read,
 `{mode:"card", cardMessageId, actionIndex, confirmer}` for a write confirmed
 by card, or `{mode:"external", cardMessageId, actionIndex, by, at, agent_at, evidence}`
 for an external-IM confirmation (`cardMessageId` = the prepared id, `at` = when
@@ -1434,7 +1485,7 @@ in plain words; never show codes.
 
 | code / reason | Meaning → what to do |
 |---|---|
-| `confirmation_required` | in scope, write/outbound, no `confirmation` → run the flow above |
+| `confirmation_required` | in scope, write/outbound, no `confirmation` — or an `[IRREVERSIBLE]` action (or one whose prefetch steps or batch items include one), switch or not, with `irreversible: true` → run the flow above |
 | `confirmation_invalid` / `confirmation_malformed` | `confirmation` is not a string id, `{cardMessageId}` or `{external:true,…}` |
 | `… / external_malformed` | external confirmation lacks `id`, `by`, `at` or `text` → prepare with `external` and pass its `id` |
 | `… / external_not_found` | no prepared external record with this `id` (never prepared, cleared, or pushed out) → prepare again and ask again |
@@ -1458,7 +1509,8 @@ in plain words; never show codes.
 ### Connector operation receipt
 
 Write it only when a `conn.invoke` result in this task carried `confirmation`
-(switch on and connector in scope, reads included). It is ordinary text at the
+(switch on and connector in scope, reads included; or an `[IRREVERSIBLE]`
+action, with the switch on or off). It is ordinary text at the
 end of the task:
 
 ```
@@ -1523,7 +1575,8 @@ kept. Params and their values are never logged. Fields: `ts`, `event`
 (`invoke` | `confirm_config`), `org_id`, `agent_member_id`, `connection_id`,
 `app`, `application_id`, `mode`, `action`, `effect`, `basis` (e.g.
 `rest:POST`, `graphql:mutation`, `composio_name:read_verb`, `fallback_write`),
-`verb`, `confirm_enabled`, `in_scope`, `gate` (`off`, `out_of_scope`, `read`,
+`verb`, `confirm_enabled`, `in_scope`, `irreversible` (`true` when the action,
+a prefetch step or a batch item is marked `[IRREVERSIBLE]`; absent otherwise), `gate` (`off`, `out_of_scope`, `read`,
 `confirmed`, `external_confirmed`, `rejected:<code>[:<reason>]`, `not_reached`),
 `card_message_id`, `action_index`, `confirmer`, `requester_member_id`,
 `external_by`, `external_at`, `external_agent_at`, `external_evidence`, `policy_warning`, `result` (`ok`,

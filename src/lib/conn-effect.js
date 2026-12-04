@@ -339,7 +339,7 @@ export function classifyGraphqlDocument(doc) {
   return { effect: 'write', kind: operations.find((o) => o !== 'query' && o !== 'shorthand') };
 }
 
-function parseSpec(raw) {
+export function parseSpec(raw) {
   if (raw === undefined || raw === null || raw === '') return null;
   if (typeof raw === 'object') return raw;
   if (typeof raw === 'string') {
@@ -486,7 +486,7 @@ export function effectLogPath(env = process.env) {
 /** Fields written to the log. Params and their values are never logged. */
 export const EFFECT_LOG_FIELDS = Object.freeze([
   'event', 'org_id', 'org', 'agent_member_id', 'connection_id', 'app', 'application_id', 'mode', 'action',
-  'effect', 'basis', 'verb', 'confirm_enabled', 'in_scope', 'gate', 'card_message_id', 'action_index',
+  'effect', 'basis', 'verb', 'confirm_enabled', 'in_scope', 'irreversible', 'gate', 'card_message_id', 'action_index',
   'confirmer', 'requester_member_id', 'external_by', 'external_at', 'external_agent_at', 'external_evidence', 'policy_warning', 'result', 'status_code',
   'error_status', 'error_code',
   // conn.confirm_config audit lines (allowed and denied attempts)
