@@ -29,11 +29,11 @@ import { parseEndpoint } from '../lib/message.js';
 import { contextMetadata, fitsContextDataLimit } from '../lib/message-context.js';
 import { invokeDirect, resolveActionDef, resolveCredential, unknownActionError } from '../lib/direct-exec.js';
 import {
-  appendEffectLog, classifyEffect, paramsDigest, readEffectLog, summarizeEffectLog,
+  appendEffectLog, classifyEffect, paramsDigest, readEffectLog, readOnlyMarkerCandidate, summarizeEffectLog,
 } from '../lib/conn-effect.js';
 import {
-  CONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmPolicyLoosening, createExternalConfirmRecord,
-  describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
+  CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmPolicyLoosening, createExternalConfirmRecord,
+  confirmCardTemplate, describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { findPendingQuestion } from '../lib/pending-question.js';
@@ -1694,10 +1694,28 @@ export const externalC4Reader = {
   },
 };
 
+// [READ-ONLY] needs the connection's credential source, which an index entry
+// written before it was recorded (or by a sparse WS event) lacks; conn.list /
+// conn.status do not write the index. Mirroring the credential_mode self-heal:
+// when the source is missing on a direct connection AND this action could be
+// released by the marker, refresh the index ONCE and re-read the entry. A
+// failed refresh, or a source still missing after it, leaves the entry as is:
+// the marker is then not trusted (write), never an extra error.
+async function healCredentialSource(entry, actionDef, { mode, orgId, agentId }) {
+  if (!entry || entry.credentialSource != null || mode !== 'direct' || !readOnlyMarkerCandidate(actionDef)) return entry;
+  try {
+    await refreshIndex(orgId, agentId);
+    return readIndex(indexPathForOrg(orgId)).connections[entry.id] || entry;
+  } catch {
+    return entry;
+  }
+}
+
 async function applyConnectorGate(trace, { actionDef, catalog = null }) {
+  if (trace.entry) trace.entry = await healCredentialSource(trace.entry, actionDef, { mode: trace.mode, orgId: trace.orgId, agentId: trace.agentId });
   const entry = trace.entry || {};
   const callParams = params.params || {};
-  const cls = classifyEffect({ mode: trace.mode, slug: entry.slug, action: params.action, actionDef, params: callParams });
+  const cls = classifyEffect({ mode: trace.mode, credentialSource: entry.credentialSource ?? null, slug: entry.slug, action: params.action, actionDef, params: callParams });
   Object.assign(trace, { classified: true, effect: cls.effect, basis: cls.basis, verb: cls.verb });
   const policy = orgConfirmPolicy(trace.orgId);
   trace.policy = policy;
@@ -1754,7 +1772,7 @@ function effectLogFields(trace, result, error) {
   if (!trace.classified) {
     // Never reached the gate (resolution / credential / catalog failure,
     // needs_selection, unsupported mode): still classify by what is known.
-    const cls = classifyEffect({ mode: trace.mode, slug: entry.slug, action: params.action, actionDef: null, params: params.params || {} });
+    const cls = classifyEffect({ mode: trace.mode, credentialSource: entry.credentialSource ?? null, slug: entry.slug, action: params.action, actionDef: null, params: params.params || {} });
     Object.assign(trace, { effect: cls.effect, basis: cls.basis, verb: cls.verb });
   }
   let policy = trace.policy;
@@ -1900,8 +1918,9 @@ async function runConfirmPrepare() {
         throw Object.assign(unknownActionError(a.action), { action_index: i });
       }
     }
+    entry = await healCredentialSource(entry, actionDef, { mode: entry.credentialMode, orgId, agentId });
     const p = a.params || {};
-    const cls = classifyEffect({ mode: entry.credentialMode, slug: entry.slug, action: a.action, actionDef, params: p });
+    const cls = classifyEffect({ mode: entry.credentialMode, credentialSource: entry.credentialSource ?? null, slug: entry.slug, action: a.action, actionDef, params: p });
     const irreversible = irreversibleCall({ actionDef, params: p, catalog });
     const decision = gateDecision(policy, cls.effect, { slug: entry.slug, applicationId: entry.applicationId, connectionId: entry.id }, { irreversible });
     out.push({
@@ -1949,14 +1968,11 @@ async function runConfirmPrepare() {
       + 'anyone else\'s reply does not count. Each action runs once, within 30 minutes of the first confirmed call.';
     res.external.requester_sender = rec.requesterSender;
   } else if (metaActions.length) {
-    res.card = {
-      kind: CONNECTOR_CONFIRM_KIND,
-      askedOf: requester,
-      options: CONFIRM_OPTIONS.map((label) => ({ label })),
-      meta: { actions: metaActions },
-    };
-    res.instruction = 'Send ONE [CARD] with this kind / askedOf (the requester) / options / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
-      + 'Then end the turn; after the requester taps 确认执行, call conn.invoke for each action with confirmation=<card message id> and EXACTLY the same params.';
+    // A one-question form only the requester can answer (OPENM-1667): in a
+    // group, the platform refuses anyone else's submit and the card stays open.
+    res.card = confirmCardTemplate(requester, metaActions);
+    res.instruction = 'Send ONE [CARD] with this kind / askedOf / answerers (the requester) / fields / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
+      + 'Then end the turn; after the requester submits 确认执行, call conn.invoke for each action with confirmation=<card message id> and EXACTLY the same params.';
   } else {
     res.instruction = 'No action here needs confirmation (switch off, not in scope, or reads only): call conn.invoke directly.';
   }
@@ -2024,6 +2040,10 @@ export function confirmConfigLoosening(stored, change) {
 /** The notice the Agent posts verbatim after a successful change. */
 export function confirmConfigNotice(who, policy) {
   const d = describeConfirmPolicy(policy);
+  // Nobody known (a tightening with no source message, or one whose asker
+  // could not be verified): say what changed without naming anyone, rather
+  // than showing a placeholder name.
+  if (!who) return `连接器写操作确认开关已改为：${d.zh}\nConnector write confirmation changed to: ${d.en}`;
   return `连接器写操作确认开关已由 ${who} 改为：${d.zh}\nConnector write confirmation changed by ${who} to: ${d.en}`;
 }
 
@@ -2035,6 +2055,11 @@ function initiatorParams(p) {
   if (out.conversationId === undefined && p.conversation_id !== undefined) out.conversationId = p.conversation_id;
   if (out.messageId === undefined && p.source_message_id !== undefined) out.messageId = p.source_message_id;
   return out;
+}
+
+/** The call names the message that asked (Workspace) or its IM channel. */
+function hasInitiatorRef(ip) {
+  return ip.conversationId !== undefined || ip.messageId !== undefined || ip.sourceMessageId !== undefined || ip.channel !== undefined;
 }
 
 function initiatorAudit(ip, gate) {
@@ -2108,6 +2133,18 @@ export async function runConfirmConfig(p, {
     // The verified owner is who asked; self-declared names are not used.
     byId = gate.initiator_member_id;
     byName = optionalText(gate.initiator_name);
+  } else if (!byId && !byName && hasInitiatorRef(ip)) {
+    // Tightening needs no check and is never refused. The same lookup is
+    // still made, best effort, only to name who asked in the notice: a
+    // verified Agent owner is named; anyone else, or a failed lookup, leaves
+    // the notice without a name (never a placeholder).
+    let seen = null;
+    try { seen = await checkAgentOwner(ip, orgId); } catch { seen = null; }
+    if (seen?.allowed && seen.agent_owner === true && seen.initiator_member_id) {
+      gate = seen;
+      byId = seen.initiator_member_id;
+      byName = optionalText(seen.initiator_name);
+    }
   }
 
   const at = now().toISOString();
@@ -2132,7 +2169,7 @@ export async function runConfirmConfig(p, {
   });
   logLine('allowed', loose.loosening ? 'verified_agent_owner' : 'tightening_no_check', { initiator_member_id: byId ?? null });
   const after = view(orgRecord(orgId));
-  const who = byName && byId && byName !== byId ? `${byName}（${byId}）` : (byName || byId || '未注明 / unspecified');
+  const who = byName && byId && byName !== byId ? `${byName}（${byId}）` : (byName || byId || '');
   return {
     ...after, allowed: true, changed: change, changed_at: at,
     ...(byName || byId ? { changed_by: byName || byId } : {}),

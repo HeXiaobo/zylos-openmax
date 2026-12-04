@@ -50,7 +50,7 @@ import { fileURLToPath } from 'url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const MAP_PATH = 'docs/skill-design/skill-slim-868-rule-map.md';
-export const BASE_REF = '5759b35';
+export const BASE_REF = 'bbe27fe';
 export const REWORDED_PATH = 'docs/skill-design/skill-slim-868-reworded.json';
 /** Rules in the map generated from BASE_REF: rows are never deleted, only declared removed. */
 export const RULE_COUNT = 696;
