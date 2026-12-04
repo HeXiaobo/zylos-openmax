@@ -325,7 +325,7 @@ Workspace links need the `/workspace` prefix; for a KB page prefer the returned 
 
 ## Operation Guide Index (Layer 3, load on demand)
 
-All files are under `references/`, loaded on demand; each binds like this file.
+Each `references/` file binds like this file.
 
 | File | Read when |
 |---|---|
@@ -336,7 +336,7 @@ All files are under `references/`, loaded on demand; each binds like this file.
 | `task-lifecycle.md` | Issue-backed work: flows, states, guardrails, Lead ↔ Worker |
 | `common-mistakes.md` | CLI errors, API degradation, deleted KB |
 | `access-control.md` | DM / group policy, System Member events, mentions |
-| `tm-operations.md` · `as-operations.md` · `comm-operations.md` · `core-operations.md` · `conn-operations.md` · `channel-operations.md` · `usage-operations.md` · `billing-operations.md` | that CLI's commands |
+| `tm-operations.md` · `as-operations.md` · `comm-operations.md` · `core-operations.md` · `conn-operations.md` · `channel-operations.md` · `usage-operations.md` · `billing-operations.md` · `market-operations.md` | that CLI's commands |
 | `kb-operations.md` | KB commands; publish an HTML report or dashboard (format, 10 MB limit, sandbox); read or act on KB page comments (read-only) |
 | `onboarding-lead.md` | onboarding |
 | `automation-creation.md` · `automation-update.md` · `automation-operate.md` · `automation-delivery.md` | routes above; they load `automation-common.md` · `automation-schedule.md` · `automation-webhook.md` · `automation-recovery.md` |

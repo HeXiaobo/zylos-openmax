@@ -108,7 +108,7 @@ export function readStatus(dataDir, config, now = Date.now()) {
 }
 
 export function renderStatus(s) {
-  const out = [`om-marketplace-client ${s.version}`];
+  const out = [`openmax market module ${s.version}`];
   out.push(`mode: ${s.mode}${s.config_source ? ` (config: ${s.config_source === 'override' ? 'data-dir config.json override' : 'openmax component config'})` : ''}`);
   if (s.mode === 'off') out.push('module: OFF (market.mode off)');
   else if (s.guard) out.push(`module: OFF (guard: ${describeGuard(s.guard)}) since ${s.guard.since}, checked ${s.guard.checked_at}; remove the standalone om-marketplace-client to start the embedded one`);
@@ -119,7 +119,7 @@ export function renderStatus(s) {
     if (o.message) out.push(`    ${o.message}`);
   }
   out.push(s.too_old
-    ? `client version: TOO OLD (${s.too_old.reason}${s.too_old.min_version ? `, minimum ${s.too_old.min_version}` : ''}) since ${s.too_old.since}; new orders are not executed until \`zylos upgrade om-marketplace-client\``
+    ? `client version: TOO OLD (${s.too_old.reason}${s.too_old.min_version ? `, minimum ${s.too_old.min_version}` : ''}) since ${s.too_old.since}; new orders are not executed until \`zylos upgrade openmax\``
     : 'client version: accepted');
   const runs = Object.entries(s.runs).map(([k, r]) => `${k} ${r.outcome} at ${r.at}`);
   out.push(`last runs: ${runs.length ? runs.join('; ') : 'none yet'}`);

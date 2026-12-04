@@ -45,17 +45,16 @@ handles it in code (never forwarded to the model):
 
 - Accepted only when `agent_member_id` is this Agent and `request_id` is a
   non-empty id; other fields are ignored, `reason` is only logged.
-- Runs `~/zylos/bin/market-client sync --wait 5` (fixed path and argv, no
-  shell, `$ZYLOS_DIR` honoured). Nothing from the frame is executed or passed on.
+- Asks the embedded market module (a child process of the bridge) over IPC to
+  run one poll round now. Nothing from the frame is executed or passed on.
 - Deduped by `request_id` (last 256 ids, 10 minutes). The first request runs at
   once; requests during a run, or within 2 s after it, queue one follow-up run.
-- Exit 0 and 4 (client service busy, request handed over) are success; any
-  other exit is a warning. A missing binary runs the market-client install
-  check at once instead of waiting for the 5-minute cycle.
+- When the module is not running (guarded, crashed, or no org configured) the
+  request is only logged; the supervisor owns restarts.
 - Every WebSocket open triggers one sync through the same queue, since pushes
   sent while the Agent was offline are not redelivered.
 
-The client's own 5-minute poll remains the fallback.
+The module's own 5-minute poll remains the fallback.
 
 ## Development
 
