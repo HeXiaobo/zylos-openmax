@@ -814,7 +814,15 @@ test('conn.confirm_prepare: digest/effect per action and a ready card template w
     assert.deepEqual(out.meta.actions, [{ app: 'googlesheets', action: WRITE.action, connectionId: 'c-gs', summary: '写入 A1', effect: 'write', digest: paramsDigest(WRITE.params) }]);
     assert.equal(out.card.kind, 'connector.write_confirm');
     assert.equal(out.card.askedOf, 'u-req');
-    assert.deepEqual(out.card.options, [{ label: '确认执行' }, { label: '取消' }]);
+    // OPENM-1667: a one-question form only the requester can answer.
+    assert.equal(out.card.options, undefined);
+    assert.deepEqual(out.card.answerers, ['u-req']);
+    assert.deepEqual(out.card.fields, [{
+      key: 'confirm', label: '是否执行以上操作？', required: true, allow_other: false,
+      options: [{ label: '确认执行' }, { label: '取消' }],
+    }]);
+    assert.deepEqual(out.card.meta, out.meta);
+    assert.match(out.instruction, /answerers/);
     assert.equal(executes(seen).length, 0, 'prepare never executes');
   });
 });

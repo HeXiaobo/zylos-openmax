@@ -32,8 +32,8 @@ import {
   appendEffectLog, classifyEffect, paramsDigest, readEffectLog, summarizeEffectLog,
 } from '../lib/conn-effect.js';
 import {
-  CONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmPolicyLoosening, createExternalConfirmRecord,
-  describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
+  CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmPolicyLoosening, createExternalConfirmRecord,
+  confirmCardTemplate, describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { findPendingQuestion } from '../lib/pending-question.js';
@@ -1948,14 +1948,11 @@ async function runConfirmPrepare() {
       + 'anyone else\'s reply does not count. Each action runs once, within 30 minutes of the first confirmed call.';
     res.external.requester_sender = rec.requesterSender;
   } else if (metaActions.length) {
-    res.card = {
-      kind: CONNECTOR_CONFIRM_KIND,
-      askedOf: requester,
-      options: CONFIRM_OPTIONS.map((label) => ({ label })),
-      meta: { actions: metaActions },
-    };
-    res.instruction = 'Send ONE [CARD] with this kind / askedOf (the requester) / options / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
-      + 'Then end the turn; after the requester taps 确认执行, call conn.invoke for each action with confirmation=<card message id> and EXACTLY the same params.';
+    // A one-question form only the requester can answer (OPENM-1667): in a
+    // group, the platform refuses anyone else's submit and the card stays open.
+    res.card = confirmCardTemplate(requester, metaActions);
+    res.instruction = 'Send ONE [CARD] with this kind / askedOf / answerers (the requester) / fields / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
+      + 'Then end the turn; after the requester submits 确认执行, call conn.invoke for each action with confirmation=<card message id> and EXACTLY the same params.';
   } else {
     res.instruction = 'No action here needs confirmation (switch off, not in scope, or reads only): call conn.invoke directly.';
   }

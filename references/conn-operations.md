@@ -1346,30 +1346,42 @@ New `conn.invoke` params:
    actions are classified by name as before.
    It returns `actions[]` (each with `effect`, `needs_confirmation`, `gate`)
    and `meta.actions` for the ones that need confirmation. When some do, it
-   also returns `card` (`kind: "connector.write_confirm"`, `askedOf` when you
-   = `requesterMemberId`, `options` `确认执行` / `取消`, `meta`) and
-   `instruction`. Put all writes of one task in one call, so they go on one
-   card.
+   also returns `card` (`kind: "connector.write_confirm"`, `askedOf` and
+   `answerers: [requesterMemberId]`, one question in `fields` — key
+   `confirm`, `required: true`, `allow_other: false`, options `确认执行` /
+   `取消` — and `meta`) and `instruction`. Put all writes of one task in one
+   call, so they go on one card.
 2. **Send the card**, as a `[CARD]` through the reply command (see
    comm-operations.md "Asking a question you intend to act on"). Copy `kind`,
-   `askedOf`, `options` and `meta` from `card` unchanged. Add a `title`,
-   `summary` and `blocks` listing every action in plain words; put any outside
-   effect (e.g. an invoice email to the customer) in its own quote block. The
-   send is refused when the shape is wrong: it must be a choice card (not a
-   form), with one `askedOf`, options exactly `["确认执行","取消"]` in that order,
+   `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. Add a
+   `title`, `summary` and `blocks` listing every action in plain words; put
+   any outside effect (e.g. an invoice email to the customer) in its own
+   quote block. The card is a one-question form that only the requester can
+   answer: in a group, other members see it greyed out with
+   「仅指定作答人可操作」 and the platform refuses their submit, so the card
+   stays open for the requester (OPENM-1667; a quick-reply card closed on
+   anyone's first click). In a DM `answerers` is dropped, as for every form
+   (there is one person to answer). The send is refused when the shape is
+   wrong: it must be a form (not a quick-reply card with `options`), with one
+   `askedOf`, `answerers` exactly `[askedOf]`, no `group`, exactly one
+   question keyed `confirm` (single choice, `required: true`,
+   `allow_other: false`, options exactly `["确认执行","取消"]` in that order),
    and every `meta.actions[i]` carrying `app`, `action`, `connectionId`,
-   `summary` and a `sha256:<hex>` `digest`. Keep the `message_id` the send
-   prints: it is the card message id. End the turn.
-3. **The answer.** When the requester taps, the bridge records the answer
-   from the system receipt (who tapped, which option, when) before waking
-   you. The first receipt from the member the card was asked of counts; a
-   redelivered receipt changes nothing. A tap by anyone else is not accepted
-   as the answer: it is noted on the record (`ignoredReceipts`) and logged.
-   Whether the card can still be tapped afterwards is up to the server (a
-   quick-reply card may close on its first click). A `conn.invoke` on such a
-   card is refused with `answerer_not_asked`: if the card is still open, ask
-   the requester to tap it; if that tap closed it, run `conn.confirm_prepare`
-   again and send a new card. The tap must also come from a human
+   `summary` and a `sha256:<hex>` `digest`. The requester must be a human
+   member of the conversation (the platform refuses the send otherwise, 400). Keep the `message_id` the send prints: it
+   is the card message id. End the turn.
+3. **The answer.** When the requester picks an option and submits, the
+   bridge records the answer from the system receipt (who submitted, which
+   option, when) before waking you. The first receipt from the member the
+   card was asked of counts; a redelivered receipt changes nothing. Nobody
+   else can submit the card in a group, so no receipt (and no wake-up) comes
+   from them. Should a receipt from anyone else still arrive (a DM, or a
+   quick-reply confirmation card sent before this change), it is not
+   accepted as the answer: it is noted on the record (`ignoredReceipts`) and
+   logged, and a `conn.invoke` on such a card is refused with
+   `answerer_not_asked`: if the card is still open, ask the requester to
+   answer it; if that answer closed it, run `conn.confirm_prepare` again and
+   send a new card. The answer must also come from a human
    member (receipt actor kind `human_member`); an Agent's tap never confirms
    (`answerer_not_human`). The
    gate uses only this record. `comm.answered` on this card writes nothing and
@@ -1385,7 +1397,7 @@ New `conn.invoke` params:
 5. **Receipt** (below).
 
 **Expiry — two 30-minute windows.**
-- **To confirm:** the requester must tap 确认执行 within 30 minutes of the card
+- **To confirm:** the requester must submit 确认执行 within 30 minutes of the card
   being sent. A later tap is refused (`expired`).
 - **To execute:** after a valid tap, the card's actions may run for 30
   minutes counted from the tap, not from the send. The tap time is the one
@@ -1496,7 +1508,7 @@ in plain words; never show codes.
 | `… / card_not_found` | no local record (not sent by this Agent, cleared, or pushed out) → new card |
 | `… / wrong_kind` | the card is not a `connector.write_confirm` card |
 | `… / not_answered` | no receipt recorded yet → end the turn and wait; do not poll |
-| `… / answerer_not_asked` | someone other than `askedOf` tapped and the requester has not → if the card is still open, ask the requester to tap it; if that tap closed it, `conn.confirm_prepare` again and send a new card |
+| `… / answerer_not_asked` | someone other than `askedOf` answered and the requester has not (only possible in a DM or on an older quick-reply confirmation card) → if the card is still open, ask the requester to answer it; if that answer closed it, `conn.confirm_prepare` again and send a new card |
 | `… / not_requester` | the card was asked of someone other than `requesterMemberId` → new card to the requester |
 | `… / not_confirmed` | the requester chose 取消 → do not execute; 「已取消（未确认）」 |
 | `… / expired` | not confirmed within 30 minutes of the card being sent → 「已过期，未执行」, new card if still wanted |

@@ -89,6 +89,39 @@ export const EXTERNAL_IM_CHANNELS = Object.freeze([
 export const CONFIRM_OPTIONS = Object.freeze(['确认执行', '取消']);
 export const CONFIRM_OPTION_INDEX = 0;
 
+/**
+ * The confirmation card is a one-question form (OPENM-1667) whose
+ * `answerers` is the requester alone. The platform refuses a submit by any
+ * other member and disables the card for them with 「仅指定作答人可操作」, so in a group a bystander can no longer close the
+ * card. A quick-reply card (`options`) has no answerers: its first click by
+ * anyone settled it, the gate refused that answer, and the requester could
+ * never confirm. In a DM the answerers are dropped (one human to answer).
+ *
+ * The question's key and its fixed settings; its label is free text.
+ */
+export const CONFIRM_FIELD_KEY = 'confirm';
+export const CONFIRM_FIELD_LABEL = '是否执行以上操作？';
+
+/**
+ * The card conn.confirm_prepare returns for the Agent to send unchanged
+ * (plus a title, summary and blocks).
+ */
+export function confirmCardTemplate(requesterMemberId, metaActions) {
+  return {
+    kind: CONNECTOR_CONFIRM_KIND,
+    askedOf: requesterMemberId,
+    answerers: [requesterMemberId],
+    fields: [{
+      key: CONFIRM_FIELD_KEY,
+      label: CONFIRM_FIELD_LABEL,
+      required: true,
+      allow_other: false,
+      options: CONFIRM_OPTIONS.map((label) => ({ label })),
+    }],
+    meta: { actions: metaActions },
+  };
+}
+
 /** What the agent tells the user when a card's parameters no longer match. */
 export const DIGEST_MISMATCH_USER_TEXT = '参数和你确认的不一致，需要重新确认';
 /** What the agent sends when a card expired unanswered. */
@@ -288,17 +321,41 @@ function optionLabel(o) {
 /**
  * The shape problem of a `connector.write_confirm` card, or null when it is
  * well formed. `parsed` = { interactionType?, askedOf, meta, card }.
+ *
+ * It must be the form confirmCardTemplate builds: one required single-choice
+ * question keyed `confirm`, options exactly 确认执行 / 取消, no "other", and
+ * `answerers` exactly [the requester] — so the platform lets only the
+ * requester answer (OPENM-1667).
  */
 export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}) {
-  if (interactionType === 'form' || card?.fields !== undefined) {
-    return 'must be a choice card (options), not a form';
+  if (interactionType === 'choice' || card?.options !== undefined || card?.fields === undefined) {
+    return 'must be a form card that only the requester can answer (`fields` + `answerers`), not a quick-reply card (`options`): '
+      + 'in a group any member could close a quick-reply card. Copy `card` from conn.confirm_prepare unchanged (askedOf, answerers, fields, meta)';
   }
-  if (typeof askedOf !== 'string' || !askedOf.trim()) {
+  const asked = Array.isArray(askedOf) && askedOf.length === 1 ? askedOf[0] : askedOf;
+  if (typeof asked !== 'string' || !asked.trim()) {
     return 'askedOf must be ONE member id: the requester of this task, who alone can confirm';
   }
-  const opts = Array.isArray(card?.options) ? card.options : [];
+  const answerers = card.answerers;
+  if (!Array.isArray(answerers) || answerers.length !== 1 || String(answerers[0]) !== asked) {
+    return `answerers must be exactly ["${asked}"] (the requester, the same member as askedOf), so no one else can answer the card`;
+  }
+  if (card.group !== undefined) return 'must not carry `group`: a confirmation is one card';
+  const fields = Array.isArray(card.fields) ? card.fields : [];
+  const f = fields[0];
+  if (fields.length !== 1 || !isObj(f) || f.key !== CONFIRM_FIELD_KEY) {
+    return `fields must be exactly one question with key "${CONFIRM_FIELD_KEY}" — copy it from conn.confirm_prepare`;
+  }
+  if ((f.type !== undefined && f.type !== 'choice') || (f.selection_mode !== undefined && f.selection_mode !== 'single')
+    || f.min_select !== undefined || f.max_select !== undefined) {
+    return `fields[0] must be a single-choice question (no type / selection_mode / min_select / max_select changes)`;
+  }
+  if (f.required !== true || f.allow_other !== false) {
+    return 'fields[0] must have required: true and allow_other: false';
+  }
+  const opts = Array.isArray(f.options) ? f.options : [];
   if (opts.length !== CONFIRM_OPTIONS.length || opts.some((o, i) => optionLabel(o) !== CONFIRM_OPTIONS[i])) {
-    return `options must be exactly ${JSON.stringify(CONFIRM_OPTIONS)} in this order (index 0 confirms)`;
+    return `fields[0].options must be exactly ${JSON.stringify(CONFIRM_OPTIONS)} in this order (index 0 confirms)`;
   }
   const actions = meta?.actions;
   if (!Array.isArray(actions) || actions.length === 0) {
@@ -320,16 +377,16 @@ export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}
 // ---------------------------------------------------------------------------
 
 const REQUIRED_HINT = 'This action changes data or sends a message outside (effect=%EFFECT%). Nothing was sent. '
-  + 'Run conn.confirm_prepare for the action(s), send ONE confirmation card (kind=connector.write_confirm, askedOf=the requester, '
-  + `options ${JSON.stringify(CONFIRM_OPTIONS)}, meta.actions from conn.confirm_prepare), end the turn, and after the requester `
-  + 'taps 确认执行 retry with confirmation=<card message id>. 先用 conn.confirm_prepare 生成 meta.actions，发确认卡给发起人，发起人点「确认执行」后带 confirmation=<卡编号> 重试。';
+  + 'Run conn.confirm_prepare for the action(s), send ONE confirmation card copied from its `card` (kind=connector.write_confirm, '
+  + `askedOf and answerers = the requester, the one question with options ${JSON.stringify(CONFIRM_OPTIONS)}, meta.actions), end the turn, and after the requester `
+  + 'submits 确认执行 retry with confirmation=<card message id>. 先用 conn.confirm_prepare 生成确认卡，原样发给发起人（仅发起人可作答），发起人选「确认执行」并提交后带 confirmation=<卡编号> 重试。';
 
 export const GATE_HINTS = Object.freeze({
   card_not_found: 'No local record of this confirmation card (not sent by this Agent, cleared, or pushed out). Send a new card. 找不到这张确认卡，请重新发卡确认。',
   wrong_kind: 'This card is not a connector write confirmation card and cannot authorize a connector write. 这张卡不是连接器写操作确认卡，不能用来授权。',
   not_answered: 'The requester has not confirmed yet. End the turn and wait for the interaction receipt; do not poll. 发起人还没确认，等回执唤醒后再调用，不要轮询。',
   not_confirmed: 'The requester chose 取消. Do not execute; tell them it was cancelled (已取消（未确认）). 发起人选择了取消：不执行。',
-  answerer_not_asked: 'The card was answered by someone other than the requester it was asked of; that does not count. If the card is still open, ask the requester to tap it; if it was closed by that tap, run conn.confirm_prepare again and send a new card. 点确认的不是发起人，不算数；若卡片已因此关闭，请重新 conn.confirm_prepare 并发新卡。',
+  answerer_not_asked: 'The card was answered by someone other than the requester it was asked of; that does not count. If the card is still open, ask the requester to answer it; if it was closed by that answer (only an older quick-reply card can be), run conn.confirm_prepare again and send a new card. 作答的不是发起人，不算数；若卡片已因此关闭，请重新 conn.confirm_prepare 并发新卡。',
   not_requester: 'The card was asked of a different member than this task\'s requester. Send a new card asked of the requester. 确认卡的确认人不是本次任务的发起人，请给发起人重新发卡。',
   expired: `The confirmation expired (the card was not confirmed within 30 minutes of being sent). Nothing was executed; tell the user (「已过期，未执行」) and send a new card if it is still wanted. 确认已过期，未执行。`,
   execution_window_expired: 'The requester confirmed in time, but more than 30 minutes have passed since they tapped 确认执行, so this confirmation can no longer run actions. Nothing was executed; tell the user (「确认后 30 分钟内未执行，已失效」) and send a new card if it is still wanted. 确认后超过 30 分钟未执行，确认已失效，需重新发卡确认。',
@@ -440,9 +497,10 @@ export function checkConfirmation({
     if (r.status === 'used') throw fail('already_used');
     const o = r.outcome;
     // Only the bridge's receipt-sourced outcome counts. A card with no answer
-    // but a bystander's tap on record may have been closed by that tap (a
-    // quick-reply card can close on its first click): answerer_not_asked,
-    // whose hint says to re-prepare and send a new card if it is closed.
+    // but a bystander's tap on record may have been closed by that tap (an
+    // older quick-reply confirmation card closed on its first click; the form
+    // card's answerers stop that at the platform): answerer_not_asked, whose
+    // hint says to re-prepare and send a new card if it is closed.
     if (!o || o.source !== 'receipt') {
       throw fail(Array.isArray(r.ignoredReceipts) && r.ignoredReceipts.length ? 'answerer_not_asked' : 'not_answered');
     }
@@ -763,19 +821,23 @@ export const IGNORED_RECEIPTS_MAX = 10;
  * outcome, or null when nothing was written.
  */
 export function recordConfirmReceipt(facts, { now = Date.now(), file = PENDING_QUESTIONS_PATH } = {}) {
-  if (!facts || !facts.cardMessageId || facts.interactionType === 'form') return null;
+  if (!facts || !facts.cardMessageId) return null;
   return mutatePendingQuestions((records, changed) => {
     const r = records.find((x) => String(x.cardMessageId) === String(facts.cardMessageId));
     if (!r || r.kind !== CONNECTOR_CONFIRM_KIND) return null;
     if (r.outcome?.source === 'receipt') return null;
     if (facts.cardConversationId && r.conversationId && String(facts.cardConversationId) !== String(r.conversationId)) return null;
+    // A form receipt answers a form card (OPENM-1667), a choice receipt a
+    // quick-reply card (sent before it); a mismatch is not this card's answer.
+    if ((facts.interactionType === 'form') !== (r.interactionType === 'form')) return null;
     const actionId = Array.isArray(facts.selectedActionIds) ? facts.selectedActionIds[0] : undefined;
     // A tap by someone the card was not asked of is not the answer: it is
     // noted (bounded, once per receipt) and never used as the answer, so one
-    // wrong tap in a group cannot confirm or use up the card. Whether the
-    // card stays clickable for the requester is up to the server (a
-    // quick-reply card may close on its first click); the gate then answers
-    // answerer_not_asked and the Agent sends a new card.
+    // wrong tap in a group cannot confirm or use up the card. The form card's
+    // `answerers` make the platform refuse such a submit, so this is the fallback
+    // for an older quick-reply confirmation card (which closed on its first
+    // click; the gate then answers answerer_not_asked and the Agent sends a
+    // new card) and for a DM, where answerers are dropped.
     if (!facts.actorMemberId || !askedOfList(r).includes(String(facts.actorMemberId))) {
       const ignored = Array.isArray(r.ignoredReceipts) ? r.ignoredReceipts : [];
       const entry = {
@@ -788,7 +850,9 @@ export function recordConfirmReceipt(facts, { now = Date.now(), file = PENDING_Q
       }
       return { ignored: true, reason: 'answerer_not_asked', actorMemberId: entry.actorMemberId };
     }
-    const optionIndex = Array.isArray(r.actionIds) && actionId !== undefined ? r.actionIds.indexOf(actionId) : -1;
+    const optionIndex = facts.interactionType === 'form'
+      ? formConfirmOptionIndex(r, facts)
+      : (Array.isArray(r.actionIds) && actionId !== undefined ? r.actionIds.indexOf(actionId) : -1);
     const settled = Date.parse(facts.settledAt);
     r.outcome = {
       source: 'receipt',
@@ -802,6 +866,19 @@ export function recordConfirmReceipt(facts, { now = Date.now(), file = PENDING_Q
     changed();
     return r.outcome;
   }, { file });
+}
+
+/**
+ * The option a form confirmation receipt chose, against the option ids the
+ * send recorded for the `confirm` question: exactly one id and no "other",
+ * else -1 (which the gate reads as not confirmed).
+ */
+function formConfirmOptionIndex(r, facts) {
+  const ids = Array.isArray(r.fields?.[CONFIRM_FIELD_KEY]) ? r.fields[CONFIRM_FIELD_KEY].map(String) : [];
+  const selected = Array.isArray(facts.selectedActionIds) ? facts.selectedActionIds : [];
+  const other = Array.isArray(facts.otherSelected) ? facts.otherSelected : [];
+  if (selected.length !== 1 || other.length || facts.selectedCount > 1) return -1;
+  return ids.indexOf(String(selected[0]));
 }
 
 /**
