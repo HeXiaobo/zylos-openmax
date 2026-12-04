@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Skill authoring rules for contributors (docs only).** `docs/skill-design/skill-authoring-rules.md`, linked from `CLAUDE.md`: a new or changed behavior is described in the reference that owns its topic, never in `SKILL.md`; the core only gains a hard rule, a routing trigger or a classification / intake / automation-route change, one short line each; the 26,000-character body budget (now nearly full) is not raised without the owner's approval; what a new reference needs depends on its kind (a behavior reference split out of `SKILL.md`: four-part header, index row, 🔴 read trigger, `SPLIT` entry; a service operation guide: its bold header and index name; a sub-document: the parent's link and its index name), and index rows and read triggers count against the budget; a PR that changes the `SKILL.md` body states its size before/after. No runtime change.
+
 ## [2.40.2] - 2026-12-04
 
 ### Summary
