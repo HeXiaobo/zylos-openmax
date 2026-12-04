@@ -376,6 +376,16 @@ function quotedText(keysParam, attr, mapParam, what) {
   return map;
 }
 
+// What comm.answered adds for a connector write-confirmation card: the gate
+// trusts only the outcome the bridge wrote from the system receipt, never the
+// agent-supplied params of this call, which are not written anywhere.
+function connectorConfirmAnswerNote(record) {
+  return {
+    receiptOutcome: record.outcome?.source === 'receipt' ? record.outcome : null,
+    note: 'connector.write_confirm: the gate trusts only the receipt-recorded outcome; call conn.invoke with confirmation=<card message id> (and the same params) and let it decide',
+  };
+}
+
 function answeredForm(record) {
   // `actionId` is accepted too, comma-split like `selectedActionIds`: the
   // generic step reads "pass the actionId", and a model copying the header's
@@ -427,6 +437,9 @@ function answeredForm(record) {
     answered: `${decoded.answered}/${decoded.total}`,
     answers: decoded.answers,
     question: record,
+    // The form confirmation card (OPENM-1667) is authorized by conn.invoke's
+    // gate from the receipt outcome, exactly as the choice one below.
+    ...(record.kind === CONNECTOR_CONFIRM_KIND ? connectorConfirmAnswerNote(record) : {}),
   };
   if (!record.group) return out;
 
@@ -841,10 +854,7 @@ const COMMANDS = {
       // A connector write confirmation is authorized by conn.invoke's gate
       // from the outcome the bridge wrote from the system receipt — never
       // from these agent-supplied params, which are not written anywhere.
-      ...(record.kind === CONNECTOR_CONFIRM_KIND ? {
-        receiptOutcome: record.outcome?.source === 'receipt' ? record.outcome : null,
-        note: 'connector.write_confirm: the gate trusts only the receipt-recorded outcome; call conn.invoke with confirmation=<card message id> (and the same params) and let it decide',
-      } : {}),
+      ...(record.kind === CONNECTOR_CONFIRM_KIND ? connectorConfirmAnswerNote(record) : {}),
     };
   },
 
