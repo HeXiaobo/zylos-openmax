@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { MAP_PATH, REWRITTEN, hashesOf, skillFiles } from '../../scripts/gen-skill-rule-map.mjs';
+import { MAP_PATH, REWORDED_PATH, checkMap, readReworded, skillFiles } from '../../scripts/gen-skill-rule-map.mjs';
 
 // #868 split SKILL.md into an always-loaded core and on-demand references.
 // These guards keep the split honest: the core stays small, keeps its hard
@@ -131,24 +131,9 @@ test('relative links in SKILL.md and the references point to files that exist', 
 });
 
 test('every rule of the pre-split SKILL.md is still in the file the rule map names', () => {
-  const map = read(MAP_PATH);
-  const rows = map.split('\n').filter(line => /^\| R-\d{3} \|/.test(line))
-    .map(line => line.split(/(?<!\\)\|/).slice(1, -1).map(cell => cell.trim()));
-  assert.ok(rows.length > 600, `rule map has only ${rows.length} rows`);
-  const sets = {};
-  const lost = [];
-  let rewritten = 0;
-  for (const [id, line, , target, treatment, hash] of rows) {
-    if (target === '—') {
-      assert.equal(treatment, 'rewritten (index)', `${id} has no target`);
-      rewritten += 1;
-      continue;
-    }
-    sets[target] ??= hashesOf(read(target));
-    if (!sets[target].has(hash)) lost.push(`${id} (old line ${line}) → ${target}`);
-  }
-  assert.ok(rewritten <= REWRITTEN.length, `${rewritten} rewritten rows; only the old index may be rewritten`);
-  assert.deepEqual(lost, [], 'a moved rule changed or disappeared: restore it, or reword it deliberately and regenerate with node scripts/gen-skill-rule-map.mjs');
+  const { rows, lost } = checkMap(read(MAP_PATH), read, readReworded(new URL('.', root).pathname));
+  assert.ok(rows > 600, `rule map has only ${rows} rows`);
+  assert.deepEqual(lost, [], `a migrated rule changed or disappeared. Restore it; or, if the rewording is deliberate, declare it in ${REWORDED_PATH} ({rule, old: the Hash above, file, text: the new line verbatim, why}), run node scripts/gen-skill-rule-map.mjs and commit the edit, the entry and the map diff together (steps: header of scripts/gen-skill-rule-map.mjs)`);
 });
 
 // The description alone decides whether the skill loads for most messages

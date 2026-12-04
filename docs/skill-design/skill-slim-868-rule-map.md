@@ -6,7 +6,8 @@ One row per non-trivial line of the pre-split SKILL.md body (`5759b35`, 1053 lin
 in that file, **Target** the file that holds the line verbatim now (compared after trimming, collapsing whitespace and
 dropping heading marks), **Hash** the first 12 hex digits of the sha256 of that normalized line. "kept" = still in the
 always-loaded core; "moved" = only in the named reference; "rewritten (index)" = the old Layer-3 index text, replaced
-by the new Operation Guide Index.
+by the new Operation Guide Index; "reworded" = deliberately reworded after the split, declared in
+`docs/skill-design/skill-slim-868-reworded.json` (Hash = old>new; see the header of `scripts/gen-skill-rule-map.mjs` for the steps).
 
 | Rule | Line | Original section | Target | Treatment | Hash | Excerpt |
 |---|---|---|---|---|---|---|
