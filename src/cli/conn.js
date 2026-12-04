@@ -2023,6 +2023,10 @@ export function confirmConfigLoosening(stored, change) {
 /** The notice the Agent posts verbatim after a successful change. */
 export function confirmConfigNotice(who, policy) {
   const d = describeConfirmPolicy(policy);
+  // Nobody known (a tightening with no source message, or one whose asker
+  // could not be verified): say what changed without naming anyone, rather
+  // than showing a placeholder name.
+  if (!who) return `连接器写操作确认开关已改为：${d.zh}\nConnector write confirmation changed to: ${d.en}`;
   return `连接器写操作确认开关已由 ${who} 改为：${d.zh}\nConnector write confirmation changed by ${who} to: ${d.en}`;
 }
 
@@ -2034,6 +2038,11 @@ function initiatorParams(p) {
   if (out.conversationId === undefined && p.conversation_id !== undefined) out.conversationId = p.conversation_id;
   if (out.messageId === undefined && p.source_message_id !== undefined) out.messageId = p.source_message_id;
   return out;
+}
+
+/** The call names the message that asked (Workspace) or its IM channel. */
+function hasInitiatorRef(ip) {
+  return ip.conversationId !== undefined || ip.messageId !== undefined || ip.sourceMessageId !== undefined || ip.channel !== undefined;
 }
 
 function initiatorAudit(ip, gate) {
@@ -2107,6 +2116,18 @@ export async function runConfirmConfig(p, {
     // The verified owner is who asked; self-declared names are not used.
     byId = gate.initiator_member_id;
     byName = optionalText(gate.initiator_name);
+  } else if (!byId && !byName && hasInitiatorRef(ip)) {
+    // Tightening needs no check and is never refused. The same lookup is
+    // still made, best effort, only to name who asked in the notice: a
+    // verified Agent owner is named; anyone else, or a failed lookup, leaves
+    // the notice without a name (never a placeholder).
+    let seen = null;
+    try { seen = await checkAgentOwner(ip, orgId); } catch { seen = null; }
+    if (seen?.allowed && seen.agent_owner === true && seen.initiator_member_id) {
+      gate = seen;
+      byId = seen.initiator_member_id;
+      byName = optionalText(seen.initiator_name);
+    }
   }
 
   const at = now().toISOString();
@@ -2131,7 +2152,7 @@ export async function runConfirmConfig(p, {
   });
   logLine('allowed', loose.loosening ? 'verified_agent_owner' : 'tightening_no_check', { initiator_member_id: byId ?? null });
   const after = view(orgRecord(orgId));
-  const who = byName && byId && byName !== byId ? `${byName}（${byId}）` : (byName || byId || '未注明 / unspecified');
+  const who = byName && byId && byName !== byId ? `${byName}（${byId}）` : (byName || byId || '');
   return {
     ...after, allowed: true, changed: change, changed_at: at,
     ...(byName || byId ? { changed_by: byName || byId } : {}),

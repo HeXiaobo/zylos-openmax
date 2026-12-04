@@ -94,7 +94,49 @@ test('notice text: who + plain description, both languages; tighten uses the dec
     + 'Connector write confirmation changed by 林店主 to: on, scope: shopify-app (connection c-sh), gmail (all connections)');
   assert.match(out.instruction, /verbatim/);
   const anon = await runConfirmConfig({ action: 'set', scope: 'all' }, harness({ enabled: true, scope: LIST }).deps);
-  assert.match(anon.notice, /^连接器写操作确认开关已由 未注明 \/ unspecified 改为：开启，范围：全部连接器\n/);
+  // Nobody known: no placeholder name, the notice just says what changed.
+  assert.equal(anon.notice, '连接器写操作确认开关已改为：开启，范围：全部连接器\n'
+    + 'Connector write confirmation changed to: on, scope: all connectors');
+  assert.doesNotMatch(anon.notice, /未注明|unspecified/);
+});
+
+test('tighten from a Workspace message by the Agent owner → still no gate, but the notice names the verified owner', async () => {
+  const h = harness(undefined);
+  const out = await runConfirmConfig({ action: 'set', enabled: true, scope: LIST, ...ws }, h.deps);
+  assert.equal(out.allowed, true);
+  assert.equal(out.loosening, false);
+  assert.equal(h.checks.length, 1, 'best-effort lookup only to name the asker');
+  assert.equal(out.changed_by, MEMBERS[OWNER].display_name);
+  assert.match(out.notice, new RegExp(`^连接器写操作确认开关已由 n-a1（${OWNER}） 改为：开启，`));
+  assert.equal(h.stored().requested_by, MEMBERS[OWNER].display_name);
+  assert.equal(h.stored().requested_by_member_id, OWNER);
+  assert.equal(h.audits.at(-1).reason, 'tightening_no_check');
+  assert.equal(h.audits.at(-1).initiator_member_id, OWNER);
+});
+
+test('tighten by a non-owner, or with the lookup down/throwing → still allowed, notice names nobody', async () => {
+  const cases = [
+    harness(undefined, fakeCore({ sender: ADMIN })),
+    harness(undefined, fakeCore({ down: true })),
+    (() => { const h = harness(undefined); h.deps.checkAgentOwner = async () => { throw new Error('boom'); }; return h; })(),
+  ];
+  for (const h of cases) {
+    const out = await runConfirmConfig({ action: 'set', enabled: true, ...ws }, h.deps);
+    assert.equal(out.allowed, true);
+    assert.equal(out.changed_by, undefined);
+    assert.equal(out.notice, '连接器写操作确认开关已改为：开启，范围：全部连接器\n'
+      + 'Connector write confirmation changed to: on, scope: all connectors');
+    assert.equal(h.stored().enabled, true);
+    assert.equal(h.stored().requested_by, undefined);
+    assert.equal(h.audits.at(-1).decision, 'allowed');
+  }
+});
+
+test('tighten with a declared name → no lookup, the declared name is used', async () => {
+  const h = harness(undefined);
+  const out = await runConfirmConfig({ action: 'set', enabled: true, requestedBy: '林店主', ...ws }, h.deps);
+  assert.equal(h.checks.length, 0);
+  assert.match(out.notice, /^连接器写操作确认开关已由 林店主 改为/);
 });
 
 test('loosen (turn off) by the verified Agent owner → allowed; owner recorded, declared name ignored; notice says off', async () => {
