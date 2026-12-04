@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
-import { ConfigError, EXIT_CONFIG, loadRuntimeConfig, resolveDataDir } from './config.js';
+import { ConfigError, EXIT_CONFIG, EXIT_GUARDED, loadRuntimeConfig, resolveDataDir, zylosDirOf } from './config.js';
+import { checkStandaloneGuard, describeGuard, recordGuard } from './guard.js';
 import { CLIENT_VERSION } from './version.js';
 import { createLogger } from './logger.js';
 import { createScheduler, POLL_INTERVAL_MS } from './scheduler.js';
@@ -263,7 +264,28 @@ export function attachSupervisorIpc({ getScheduler, shutdown, logger, proc = pro
   };
 }
 
-export async function main({ dataDir } = {}) {
+// Runs the standalone-client guard and records its result; true when the module may start. A failing guard check
+// (e.g. an unwritable guard.json) is logged and does not block.
+export async function passesGuard({ dataDir, logger, guard = checkStandaloneGuard, env = process.env }) {
+  let result;
+  try {
+    result = await guard({ zylosDir: zylosDirOf(env) });
+  } catch (err) {
+    logger.warn(`standalone-client guard failed to run: ${err.message}; starting anyway`);
+    return true;
+  }
+  for (const s of result.skipped ?? []) logger.warn(`standalone-client guard: ${s.check} check skipped (${s.error})`);
+  try {
+    recordGuard(dataDir, result);
+  } catch (err) {
+    logger.warn(`cannot record the guard result: ${err.message}`);
+  }
+  if (!result.blocked) return true;
+  logger.warn(`the standalone om-marketplace-client is present (${describeGuard(result)}); the market module stays off. Remove it with \`zylos remove om-marketplace-client\`.`);
+  return false;
+}
+
+export async function main({ dataDir, guard } = {}) {
   scrubInstallEnv(process.env, createLogger());
   dataDir ??= resolveDataDir(process.env);
   let config;
@@ -278,6 +300,7 @@ export async function main({ dataDir } = {}) {
     return EXIT_CONFIG;
   }
   const logger = createLogger(config.log_level);
+  if (!(await passesGuard({ dataDir, logger, guard }))) return EXIT_GUARDED;
 
   let runtime = null;
   let scheduler = null;

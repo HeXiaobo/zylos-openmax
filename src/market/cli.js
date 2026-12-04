@@ -12,6 +12,7 @@ import { membershipMessage } from './orgs.js';
 import { STALE_AFTER_MS } from './revocations.js';
 import { AGENT_COMMANDS, SUBMIT_COMMANDS, runMarketCommand, runSubmitCommand } from './agent/commands.js';
 import { startService } from './service.js';
+import { describeGuard, readGuard } from './guard.js';
 
 const USAGE = `usage: market-client <command>
   start                     run post-install if needed, start the service under pm2 and check that it pulls from the market
@@ -85,6 +86,7 @@ export function readStatus(dataDir, config, now = Date.now()) {
     mode: config.mode ?? 'auto',
     config_source: config.source ?? null,
     service: lockHolder(dataDir),
+    guard: readGuard(dataDir),
     orgs,
     too_old: doc('gate', {}).too_old ?? null,
     runs: st.runs ?? {},
@@ -108,6 +110,8 @@ export function readStatus(dataDir, config, now = Date.now()) {
 export function renderStatus(s) {
   const out = [`om-marketplace-client ${s.version}`];
   out.push(`mode: ${s.mode}${s.config_source ? ` (config: ${s.config_source === 'override' ? 'data-dir config.json override' : 'openmax component config'})` : ''}`);
+  if (s.mode === 'off') out.push('module: OFF (market.mode off)');
+  else if (s.guard) out.push(`module: OFF (guard: ${describeGuard(s.guard)}) since ${s.guard.since}, checked ${s.guard.checked_at}; remove the standalone om-marketplace-client to start the embedded one`);
   out.push(`service: ${s.service === null ? 'not running' : s.service > 0 ? `running (pid ${s.service})` : 'state lock held by a process that cannot be identified'}`);
   out.push('orgs:');
   for (const o of s.orgs) {

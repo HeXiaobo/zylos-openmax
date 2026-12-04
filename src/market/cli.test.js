@@ -93,6 +93,10 @@ test('status shows org validity, too-old mode, stale revocations, content, queue
     assert.match(text.stdout, re);
   }
   assert.doesNotMatch(text.stdout, /org_membership/);
+  assert.doesNotMatch(text.stdout, /module: OFF/);
+  fs.writeFileSync(path.join(s.dataDir, 'guard.json'), JSON.stringify({ reasons: [{ code: 'standalone_installed' }, { code: 'standalone_lock_held', detail: 'pid 42' }], since: '2026-12-04T00:00:00Z', checked_at: '2026-12-04T01:00:00Z' }));
+  assert.match((await cli(['status'], s.env)).stdout, /module: OFF \(guard: standalone_installed, standalone_lock_held \(pid 42\)\) since 2026-12-04T00:00:00Z/);
+  assert.equal(JSON.parse((await cli(['status', '--json'], s.env)).stdout).guard.reasons.length, 2);
   const json = JSON.parse((await cli(['status', '--json'], s.env)).stdout);
   assert.equal(json.orgs.length, 2);
   assert.equal(json.revocations.stale, true);

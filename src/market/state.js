@@ -107,9 +107,11 @@ export function processStartId(pid) {
 function parseLock(text) {
   try {
     const o = JSON.parse(text);
-    if (o && typeof o === 'object') return { pid: o.pid, start: typeof o.start === 'string' ? o.start : null };
+    if (o && typeof o === 'object') {
+      return { pid: o.pid, start: typeof o.start === 'string' ? o.start : null, kind: o.kind === 'embedded' ? 'embedded' : 'standalone' };
+    }
   } catch { /* older plain-pid format */ }
-  return { pid: Number.parseInt(text, 10), start: null };
+  return { pid: Number.parseInt(text, 10), start: null, kind: 'standalone' };
 }
 
 const heldLocks = new Map();
@@ -145,8 +147,12 @@ function unlinkFile(file) {
   try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
 }
 
+// kind tells a lock taken by the module inside openmax ('embedded') from one written by the standalone client, whose
+// records have no kind. A stale record of either kind is taken over (lockIsStale), never reported by the guard.
+export const LOCK_KIND = 'embedded';
+
 function ownerRecord() {
-  return JSON.stringify({ pid: process.pid, start: hooks.startId(process.pid), nonce: crypto.randomBytes(8).toString('hex') });
+  return JSON.stringify({ pid: process.pid, start: hooks.startId(process.pid), kind: LOCK_KIND, nonce: crypto.randomBytes(8).toString('hex') });
 }
 
 const TMP_RE = /\.tmp-(\d+)-[0-9a-f]{8}$/;
@@ -296,15 +302,20 @@ export function stateScope(bffUrl, orgId, memberId) {
 
 const lockPath = (dataDir) => path.join(fs.realpathSync(path.join(dataDir, 'state')), 'lock');
 
-// The pid holding the data dir's state lock, read once, only when that process is provably the one that took it: its
-// recorded start id is known and equals the pid's current one. Null otherwise (no lock, unknown start, pid reused,
-// this process, or pid 1).
-export function verifiedLockHolder(dataDir) {
+// The holder of the data dir's state lock as { pid, kind }, read once, only when that process is provably the one that
+// took it: its recorded start id is known and equals the pid's current one. Null otherwise (no lock, unknown start,
+// pid reused, this process, or pid 1).
+export function lockHolderInfo(dataDir) {
   let text;
   try { text = fs.readFileSync(lockPath(dataDir), 'utf8'); } catch { return null; }
-  const { pid, start } = parseLock(text);
+  const { pid, start, kind } = parseLock(text);
   if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || !start) return null;
-  return hooks.startId(pid) === start ? pid : null;
+  return hooks.startId(pid) === start ? { pid, kind } : null;
+}
+
+// Only the pid of lockHolderInfo.
+export function verifiedLockHolder(dataDir) {
+  return lockHolderInfo(dataDir)?.pid ?? null;
 }
 
 // Takes the data dir's state lock without opening a state scope; returns its release function. Throws

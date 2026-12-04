@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpHome } from './test-support/helpers.js';
-import { processStartId, setLockHooks, verifiedLockHolder } from './state.js';
+import { lockHolderInfo, processStartId, setLockHooks, verifiedLockHolder } from './state.js';
 
 const PID = 424242;
 const START = 'boot-a:1000';
@@ -37,4 +37,20 @@ test('the lock holder is named only when pid, start time and boot id all match',
   assert.equal(verifiedLockHolder(dataDir), null, 'current start unknown');
   lock({ pid: PID, start: null });
   assert.equal(verifiedLockHolder(dataDir), null, 'both unknown');
+});
+
+test('lockHolderInfo reports the lock kind: embedded for the module, standalone for records without one', (t) => {
+  setLockHooks({ startId: () => START });
+  t.after(() => setLockHooks({ startId: (pid) => processStartId(pid) }));
+  const dataDir = path.join(tmpHome(), 'd');
+  fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true });
+  const lock = (content) => fs.writeFileSync(path.join(dataDir, 'state', 'lock'), JSON.stringify(content));
+  lock({ pid: PID, start: START, kind: 'embedded' });
+  assert.deepEqual(lockHolderInfo(dataDir), { pid: PID, kind: 'embedded' });
+  lock({ pid: PID, start: START });
+  assert.deepEqual(lockHolderInfo(dataDir), { pid: PID, kind: 'standalone' });
+  lock({ pid: PID, start: START, kind: 'other' });
+  assert.deepEqual(lockHolderInfo(dataDir), { pid: PID, kind: 'standalone' });
+  lock({ pid: PID, start: 'boot-b:1000', kind: 'embedded' });
+  assert.equal(lockHolderInfo(dataDir), null);
 });

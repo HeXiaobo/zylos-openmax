@@ -8,6 +8,9 @@
  *   the start count as unstable; after maxRestarts unstable crashes in a row
  *   it stays down (same limits as the standalone client's pm2 entry:
  *   max_restarts 10, restart_delay 5 s). EXIT_CONFIG (78) never restarts.
+ * - EXIT_GUARDED (75): the module found the standalone om-marketplace-client
+ *   (installed, pm2 process or state lock) and stayed off. State 'guarded';
+ *   re-forked after guardRecheckMs (10 min) and not counted as unstable.
  * - A fork failure is only logged; the message channel keeps running.
  * - stop(): SIGTERM, then SIGKILL after stopGraceMs (3 s), so comm-bridge
  *   ends inside pm2's 5 s kill_timeout. A lock left by SIGKILL is taken over
@@ -22,6 +25,8 @@ import { fileURLToPath } from 'url';
 
 export const MARKET_MODULE_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'market', 'main.js');
 export const EXIT_CONFIG = 78;
+// The module found the standalone om-marketplace-client and stayed off; re-checked after guardRecheckMs.
+export const EXIT_GUARDED = 75;
 export const IPC_SYNC = 'market.sync';
 export const IPC_SYNC_DONE = 'market.sync.done';
 // Tells the module it runs under this supervisor (IPC sync, exit on disconnect).
@@ -75,6 +80,7 @@ export function createMarketSupervisor({
   minUptimeMs = 60_000,
   maxRestarts = 10,
   stopGraceMs = 3000,
+  guardRecheckMs = 10 * 60_000,
 } = {}) {
   let child = null;
   let startedAt = 0;
@@ -82,7 +88,7 @@ export function createMarketSupervisor({
   let restartTimer = null;
   let stopping = false;
   let lastExit = null;
-  let state = 'idle'; // idle | running | waiting-restart | gave-up | config-error | stopped
+  let state = 'idle'; // idle | running | waiting-restart | guarded | gave-up | config-error | stopped
   let nextSyncId = 0;
   const pendingSyncs = new Map(); // id -> { resolve, reject, timer }
 
@@ -104,12 +110,12 @@ export function createMarketSupervisor({
     else p.reject(new Error(msg.error || 'market sync failed'));
   }
 
-  function scheduleRestart() {
-    state = 'waiting-restart';
+  function scheduleRestart(delayMs = restartDelayMs, next = 'waiting-restart') {
+    state = next;
     restartTimer = setTimer(() => {
       restartTimer = null;
       if (!stopping) spawn();
-    }, restartDelayMs);
+    }, delayMs);
     restartTimer?.unref?.();
   }
 
@@ -122,6 +128,13 @@ export function createMarketSupervisor({
     if (code === EXIT_CONFIG) {
       state = 'config-error';
       warn(`market: module exited with a configuration error (${EXIT_CONFIG}); not restarting`);
+      return;
+    }
+    if (code === EXIT_GUARDED) {
+      // Not a crash: the guard ran and said no. Re-check later without counting it as unstable.
+      unstable = 0;
+      log(`market: module kept off by the standalone-client guard; re-checking in ${Math.round(guardRecheckMs / 1000)} s`);
+      scheduleRestart(guardRecheckMs, 'guarded');
       return;
     }
     unstable = now() - startedAt < minUptimeMs ? unstable + 1 : 0;

@@ -9,7 +9,9 @@ import { spawn } from 'node:child_process';
 import { FAKE_KEY, ROOT, VALID_ENV, baseEnv, tmpHome } from './test-support/helpers.js';
 import { fakeCursor, marketHarness, startFakeMarket } from './test-support/fake/market.js';
 import { AGENT, ORG } from './test-support/fake/pull.js';
-import { attachSupervisorIpc, buildTasks, createRuntime, revocationEnforcer } from './app.js';
+import { attachSupervisorIpc, buildTasks, createRuntime, main, passesGuard, revocationEnforcer } from './app.js';
+import { GUARD_FILE } from './guard.js';
+import { EXIT_GUARDED } from './config.js';
 import { StateLockedError } from './state.js';
 import { writeConfig } from './config.js';
 import { POLICY_SHA256 } from './policy/pin.js';
@@ -288,4 +290,44 @@ test('supervisor IPC: a standalone run (no flag, or no IPC) attaches nothing', (
   const noIpc = new EventEmitter();
   attachSupervisorIpc({ getScheduler: () => null, shutdown() {}, logger: quietLogger, proc: noIpc, env: { OPENMAX_MARKET_SUPERVISED: '1' } });
   assert.equal(noIpc.listenerCount('message'), 0);
+});
+
+function memLogger() {
+  const lines = [];
+  return { lines, info: (m) => lines.push(['info', m]), warn: (m) => lines.push(['warn', m]), error: (m) => lines.push(['error', m]), debug: () => {} };
+}
+
+test('passesGuard: blocked keeps the module off and records guard.json; clear removes it', async () => {
+  const dataDir = path.join(tmpHome(), 'd');
+  const logger = memLogger();
+  const seen = [];
+  const blocked = async ({ zylosDir }) => {
+    seen.push(zylosDir);
+    return { blocked: true, reasons: [{ code: 'standalone_installed' }], skipped: [{ check: 'standalone_pm2_process', error: 'no pm2' }] };
+  };
+  assert.equal(await passesGuard({ dataDir, logger, guard: blocked, env: { ZYLOS_DIR: '/z' } }), false);
+  assert.deepEqual(seen, ['/z']);
+  assert.ok(fs.existsSync(path.join(dataDir, GUARD_FILE)));
+  assert.ok(logger.lines.some(([l, m]) => l === 'warn' && /standalone_pm2_process check skipped \(no pm2\)/.test(m)));
+  assert.ok(logger.lines.some(([l, m]) => l === 'warn' && /standalone_installed.*stays off/.test(m)));
+
+  const clear = async () => ({ blocked: false, reasons: [], skipped: [] });
+  assert.equal(await passesGuard({ dataDir, logger, guard: clear, env: { ZYLOS_DIR: '/z' } }), true);
+  assert.equal(fs.existsSync(path.join(dataDir, GUARD_FILE)), false);
+});
+
+test('passesGuard: a guard that throws does not block start-up', async () => {
+  const logger = memLogger();
+  const guard = async () => { throw new Error('boom'); };
+  assert.equal(await passesGuard({ dataDir: path.join(tmpHome(), 'd'), logger, guard, env: {} }), true);
+  assert.ok(logger.lines.some(([l, m]) => l === 'warn' && /guard failed to run: boom; starting anyway/.test(m)));
+});
+
+test('main returns EXIT_GUARDED before taking the lock when the guard blocks', async () => {
+  const dataDir = path.join(tmpHome(), 'd');
+  writeConfig({ ...VALID_ENV, COCO_BFF_URL: 'https://127.0.0.1:9/' }, dataDir);
+  const guard = async () => ({ blocked: true, reasons: [{ code: 'standalone_lock_held', detail: 'pid 7' }], skipped: [] });
+  assert.equal(await main({ dataDir, guard }), EXIT_GUARDED);
+  assert.equal(fs.existsSync(path.join(dataDir, 'state', 'lock')), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, GUARD_FILE), 'utf8')).reasons[0].code, 'standalone_lock_held');
 });

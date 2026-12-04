@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import {
-  childEnv, createMarketSupervisor, EXIT_CONFIG, IPC_SYNC, IPC_SYNC_DONE, MarketNotRunningError,
+  childEnv, createMarketSupervisor, EXIT_CONFIG, EXIT_GUARDED, IPC_SYNC, IPC_SYNC_DONE, MarketNotRunningError,
 } from './market-supervisor.js';
 
 let pidSeq = 1000;
@@ -108,6 +108,30 @@ test('EXIT_CONFIG does not restart', () => {
   clock.advance(60_000);
   assert.equal(forks.length, 1);
   assert.equal(sup.status().state, 'config-error');
+});
+
+test('EXIT_GUARDED re-checks after guardRecheckMs and never counts as unstable', () => {
+  const { sup, children, forks, clock, logs } = setup({ sup: { guardRecheckMs: 600_000, maxRestarts: 2 } });
+  sup.start();
+  for (let i = 0; i < 5; i++) {
+    children[i].exit(EXIT_GUARDED);
+    assert.equal(sup.status().state, 'guarded');
+    clock.advance(599_999);
+    assert.equal(forks.length, i + 1);
+    clock.advance(1);
+    assert.equal(forks.length, i + 2);
+  }
+  assert.equal(sup.status().state, 'running');
+  assert.ok(logs.some((m) => /standalone-client guard; re-checking in 600 s/.test(m)));
+});
+
+test('stop while guarded cancels the re-check', async () => {
+  const { sup, children, forks, clock } = setup({ sup: { guardRecheckMs: 1000 } });
+  sup.start();
+  children[0].exit(EXIT_GUARDED);
+  await sup.stop();
+  clock.advance(5000);
+  assert.equal(forks.length, 1);
 });
 
 test('gives up after maxRestarts unstable crashes; a stable run resets the count', () => {

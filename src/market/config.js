@@ -11,6 +11,8 @@ export const MODULE_REL = 'src/market';
 export const CONFIG_SCHEMA_VERSION = 1;
 // sysexits EX_CONFIG; PM2 is told not to restart on it.
 export const EXIT_CONFIG = 78;
+// sysexits EX_TEMPFAIL: the standalone-client guard kept the module off; the supervisor re-checks later.
+export const EXIT_GUARDED = 75;
 
 // Env var -> config.json field. Order defines the key order in config.json.
 export const ENV_FIELDS = [
