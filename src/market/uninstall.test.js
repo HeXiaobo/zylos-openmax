@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { FAKE_KEY, VALID_ENV, baseEnv, runHook, tmpHome } from './test-support/helpers.js';
+import { FAKE_KEY, VALID_ENV, baseEnv, tmpHome } from './test-support/helpers.js';
 import { startFakeMarket } from './test-support/fake/market.js';
 import { fakeZylos } from './test-support/fake/zylos.js';
 import { AGENT, ORG, U } from './test-support/fake/pull.js';
@@ -122,30 +122,26 @@ test('pre-uninstall revokes the Dashboard API key after stopping the service and
   assert.equal(fs.existsSync(keyFile(s.dataDir)), false);
 });
 
-test('the pre-uninstall hook stops the service, works without a config and exits 0', () => {
+test('pre-uninstall works without a usable config: skills are quarantined by marker, links are not moved', async () => {
   const home = tmpHome();
   const dataDir = path.join(home, 'd');
-  const bin = path.join(home, 'bin');
-  fs.mkdirSync(bin);
-  const log = path.join(home, 'pm2.log');
-  fs.writeFileSync(path.join(bin, 'pm2'), `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 });
-  markedSkill(path.join(home, 'zylos', '.claude', 'skills', 'market--demo'));
+  const zylosDir = path.join(home, 'zylos');
+  fs.mkdirSync(dataDir, { recursive: true });
+  markedSkill(path.join(zylosDir, '.claude', 'skills', 'market--demo'));
   markedSkill(path.join(home, 'elsewhere'), U(4));
-  fs.symlinkSync(path.join(home, 'elsewhere'), path.join(home, 'zylos', '.claude', 'skills', 'market--alias'));
-  const r = runHook('pre-uninstall.js', { env: { ...baseEnv(dataDir), PATH: bin } });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(fs.readFileSync(log, 'utf8').trim(), 'stop zylos-om-marketplace-client');
+  fs.symlinkSync(path.join(home, 'elsewhere'), path.join(zylosDir, '.claude', 'skills', 'market--alias'));
+  const logs = [];
+  const run = () => ({ status: 0, stdout: '', stderr: '' });
+  const call = () => preUninstall({
+    env: baseEnv(dataDir), dataDir, zylosDir, log: (l) => logs.push(l), stop: () => logs.push('stop'), sync: () => {}, run,
+  });
+  assert.equal(await call(), true);
+  assert.equal(logs[0], 'stop');
   assert.ok(fs.existsSync(path.join(QDIR(dataDir, '1-unrecorded'), '.market-managed')));
-  assert.ok(fs.lstatSync(path.join(home, 'zylos', '.claude', 'skills', 'market--alias')).isSymbolicLink(), 'a link is not moved');
-  assert.match(r.stdout, /no usable config/);
+  assert.ok(fs.lstatSync(path.join(zylosDir, '.claude', 'skills', 'market--alias')).isSymbolicLink(), 'a link is not moved');
+  assert.ok(logs.some((l) => /no usable config/.test(l)));
   writeJsonAtomic(path.join(dataDir, 'config.json'), { broken: true });
-  assert.equal(runHook('pre-uninstall.js', { env: { ...baseEnv(dataDir), PATH: bin } }).status, 0);
-
-  const file = path.join(home, 'not-a-dir');
-  fs.writeFileSync(file, '');
-  const failed = runHook('pre-uninstall.js', { env: { ...baseEnv(file), PATH: bin } });
-  assert.equal(failed.status, 0);
-  assert.match(failed.stderr, /pre-uninstall: /, 'a failure is logged and the hook still exits 0');
+  assert.equal(await call(), true);
 });
 
 const opts = (s, extra = {}) => ({

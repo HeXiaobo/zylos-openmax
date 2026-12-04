@@ -230,11 +230,6 @@ test('a start-up error that is not a configuration error exits with 1 so pm2 res
   assert.match(r.stderr, /cannot start:/);
 });
 
-test('the pm2 ecosystem stops the service on exit 78 instead of restarting it', async () => {
-  const { default: eco } = await import(path.join(ROOT, 'ecosystem.config.cjs'));
-  assert.ok(eco.apps[0].stop_exit_codes.includes(78));
-});
-
 function fakeIpcProc() {
   const proc = new EventEmitter();
   proc.connected = true;

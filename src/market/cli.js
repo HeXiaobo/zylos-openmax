@@ -11,11 +11,9 @@ import { EXIT, execute, spool } from './commands.js';
 import { membershipMessage } from './orgs.js';
 import { STALE_AFTER_MS } from './revocations.js';
 import { AGENT_COMMANDS, SUBMIT_COMMANDS, runMarketCommand, runSubmitCommand } from './agent/commands.js';
-import { startService } from './service.js';
 import { describeGuard, readGuard } from './guard.js';
 
 const USAGE = `usage: market-client <command>
-  start                     run post-install if needed, start the service under pm2 and check that it pulls from the market
   status [--json]           orgs, client version gate, last pulls, installed content, queue, alerts
   sync                      run one poll round now
   rollback <slug>           restore the version kept by the last upgrade
@@ -40,10 +38,9 @@ submit options: --dry-run (check only, submit nothing; submit-template: checks l
   --name <text>, --description <text> (submit-skill: display name and description; default: SKILL.md name and description),
   --i18n <file> (submit-skill: display text per language, JSON {"zh"|"en": {name?, description?, examples?}})
 agent market commands take --json and --org <org_id> (default: the primary org)
-start, sync, rollback, enable, disable and uninstall wait up to --wait <seconds> (default 900; start: 300) for a running service to answer`;
+sync, rollback, enable, disable and uninstall wait up to --wait <seconds> (default 900) for a running service to answer`;
 const SKILL_COMMANDS = new Set(['rollback', 'enable', 'disable', 'uninstall']);
 const DEFAULT_WAIT_S = 900;
-const START_WAIT_S = 300;
 const POLL_MS = 250;
 const RELOCK_MS = 2000;
 
@@ -156,7 +153,7 @@ export function commandSignals(ctx, { abort, sp, print, exit = (code) => process
       return;
     }
     if (ctx.reqId && sp.withdraw(ctx.reqId)) print('request withdrawn');
-    else if (ctx.reqId) print('the service already started the request; see `market-client status`');
+    else if (ctx.reqId) print('the service already started the request; see `node src/cli/market.js status \'{}\'`');
     exit(130);
   };
 }
@@ -208,7 +205,7 @@ async function runCommand({ cmd, arg, config, dataDir, logger, waitMs, print }) 
       if (Date.now() >= deadline) {
         return sp.withdraw(ctx.reqId)
           ? { code: EXIT.BUSY, message: 'the service did not take the request in time; nothing was done' }
-          : { code: EXIT.BUSY, message: 'the request is still running in the service; check `market-client status` later' };
+          : { code: EXIT.BUSY, message: 'the request is still running in the service; check `node src/cli/market.js status \'{}\'` later' };
       }
       await sleep(POLL_MS);
     }
@@ -330,7 +327,7 @@ export function readOwnerMessageFile(file, { trustedDir = TRUSTED_TMP, uid = typ
 export async function main(argv = process.argv.slice(2), { env = process.env, print = (l) => process.stdout.write(`${l}\n`), readStdin = readAllStdin, stdinIsTTY = () => process.stdin.isTTY === true,
 } = {}) {
   const [cmd, ...rest] = argv;
-  const opts = { json: false, wait: cmd === 'start' ? START_WAIT_S : DEFAULT_WAIT_S, dryRun: false };
+  const opts = { json: false, wait: DEFAULT_WAIT_S, dryRun: false };
   const VALUE_OPTS = {
     '--changelog': 'changelog', '--category-id': 'categoryId', '--icon-preset': 'iconPreset', '--examples': 'examples', '--name': 'name', '--description': 'description', '--i18n': 'i18n', '--org': 'org', '--reason': 'reason', '--limit': 'limit', '--state': 'state',
     '--channel': 'channel', '--channel-detail': 'channelDetail', '--owner-message-id': 'ownerMessageId', '--owner-message-text': 'ownerMessageText',
@@ -362,7 +359,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
     } else pos.push(rest[i]);
   }
   const variadic = { search: [0, Infinity], 'request-install': [1, 3], 'confirm-install': [2, 1 + 3] }[cmd];
-  const arity = ['status', 'sync', 'start', 'submissions', 'install-requests', 'install-permission'].includes(cmd) ? 0
+  const arity = ['status', 'sync', 'submissions', 'install-requests', 'install-permission'].includes(cmd) ? 0
     : variadic ? (pos.length >= variadic[0] && pos.length <= variadic[1] ? pos.length : -1)
       : SKILL_COMMANDS.has(cmd) || submit ? 1 : -1;
   if ([textFromStdin, opts.ownerMessageText != null, opts.ownerMessageFile != null].filter(Boolean).length > 1) badOpt = true;
@@ -374,22 +371,6 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
   }
   const arg = pos[0];
   const dataDir = resolveDataDir(env);
-  if (cmd === 'start') {
-    const logger = createLogger(env.MARKET_CLIENT_LOG_LEVEL || 'warn', { log: (l) => process.stderr.write(`${l}\n`), error: (l) => process.stderr.write(`${l}\n`) });
-    try {
-      const r = await startService({
-        dataDir,
-        print,
-        readStatus: (config) => readStatus(dataDir, config),
-        sync: (config) => runCommand({ cmd: 'sync', arg: null, config, dataDir, logger, waitMs: opts.wait * 1000, print }),
-      });
-      print(r.message);
-      return r.code;
-    } catch (err) {
-      print(`start failed: ${err.message}`);
-      return EXIT.FAILED;
-    }
-  }
   if (textFromStdin || opts.ownerMessageFile != null) {
     try {
       if (textFromStdin && stdinIsTTY()) throw new InputError('--owner-message-text-stdin needs the reply piped in; stdin is a terminal');

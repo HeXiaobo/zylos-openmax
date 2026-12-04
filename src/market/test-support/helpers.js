@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -29,14 +28,6 @@ export function tmpHome() {
 // Minimal env so the developer's own COCO_* vars never leak into tests.
 export function baseEnv(dataDir) {
   return { PATH: process.env.PATH, HOME: path.dirname(dataDir), OM_MARKETPLACE_CLIENT_HOME: dataDir };
-}
-
-export function runHook(hook, { env, input } = {}) {
-  return spawnSync(process.execPath, [path.join(ROOT, 'hooks', hook)], {
-    env,
-    input: input ?? '',
-    encoding: 'utf8',
-  });
 }
 
 export function mode(p) {

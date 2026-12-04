@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { FAKE_KEY, ROOT, VALID_ENV, baseEnv, runHook, tmpHome } from './test-support/helpers.js';
+import { FAKE_KEY, ROOT, VALID_ENV, baseEnv, tmpHome } from './test-support/helpers.js';
 import { EXIT_CONFIG, writeConfig } from './config.js';
 import fs from 'node:fs';
 
@@ -10,32 +10,6 @@ function assertNoKey(r, label) {
   assert.ok(!r.stdout.includes(FAKE_KEY), `${label}: key in stdout`);
   assert.ok(!r.stderr.includes(FAKE_KEY), `${label}: key in stderr`);
 }
-
-const cases = [
-  ['success', { ...VALID_ENV }],
-  ['missing org/member', { COCO_BFF_URL: VALID_ENV.COCO_BFF_URL, COCO_API_KEY: FAKE_KEY }],
-  ['invalid url', { ...VALID_ENV, COCO_BFF_URL: 'http://bff.example.test' }],
-  ['url with key-like path', { ...VALID_ENV, COCO_BFF_URL: `https://bff.example.test/${FAKE_KEY}` }],
-  ['bad member id', { ...VALID_ENV, COCO_MEMBER_ID: 'has space' }],
-];
-
-for (const [label, env] of cases) {
-  test(`post-install never prints the API key (${label})`, () => {
-    const dataDir = path.join(tmpHome(), 'd');
-    const r = runHook('post-install.js', { env: { ...baseEnv(dataDir), ...env } });
-    assertNoKey(r, label);
-  });
-}
-
-test('configure hook never prints the API key, including malformed JSON', () => {
-  const dataDir = path.join(tmpHome(), 'd');
-  const ok = runHook('configure.js', { env: baseEnv(dataDir), input: JSON.stringify(VALID_ENV) });
-  assert.equal(ok.status, 0);
-  assertNoKey(ok, 'configure ok');
-  const bad = runHook('configure.js', { env: baseEnv(dataDir), input: `{"COCO_API_KEY": "${FAKE_KEY}"` });
-  assert.equal(bad.status, EXIT_CONFIG);
-  assertNoKey(bad, 'configure malformed');
-});
 
 test('runtime never prints the API key on start, shutdown, or config rejection', async () => {
   const dataDir = path.join(tmpHome(), 'd');
