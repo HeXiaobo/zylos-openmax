@@ -51,8 +51,8 @@ Full rules: [docs/skill-design/skill-authoring-rules.md](docs/skill-design/skill
 - **Never describe a new or changed behavior in SKILL.md.** SKILL.md is loaded on every message; put the description, steps, examples and edge cases in the reference that owns the topic (table in the rules doc), or a new reference.
 - SKILL.md may only gain a hard rule (🔴 / HARD RULE), a routing trigger ("🔴 Before X, read [Name](references/x.md)."), or a change to classification / New-Issue Intake / automation routes — each as one short line.
 - The SKILL.md body budget is 26,000 characters (`src/lib/skill-slim-coverage.test.js`), and it is nearly full: a new core line must be paid for by shortening or moving core text. Never raise the budget without the owner's explicit approval.
-- A new reference needs the four-part header, a row in SKILL.md's "Operation Guide Index" and a read trigger.
-- A PR that changes the SKILL.md body states its size before/after and why each added line cannot live in a reference; reviewers treat a violation as blocking.
+- A new reference follows section 3 of the rules doc for its kind: a behavior reference split out of SKILL.md needs the four-part `##` header, an index row, a 🔴 read trigger and a `SPLIT` entry; a new `<service>-operations.md` keeps the bold operation-guide header and its index name; a sub-document loaded by another reference needs the parent's link and its index name. Index rows and read triggers count against the budget. Existing files are not affected.
+- A PR that changes the SKILL.md body states its size before/after (counted as in the rules doc: JS `length` of the body after the frontmatter) and why each added line cannot live in a reference; reviewers treat a violation as blocking.
 
 ### Team Ownership
 

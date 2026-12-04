@@ -21,7 +21,7 @@ examples or exceptions to `SKILL.md`.
 | Onboarding | `references/onboarding-lead.md` |
 | Automations | `references/automation-*.md` (routes in SKILL.md) |
 | KB commands, HTML reports, KB page comments | `references/kb-operations.md` |
-| How to call one service's CLI | `references/<service>-operations.md` |
+| One service's CLI commands, and that service's own answer rules (e.g. topic titles in `comm-operations.md`, frontend links in `core-operations.md`, usage / billing answers in `usage-` / `billing-operations.md`) | `references/<service>-operations.md` |
 
 When no file fits, add a new reference (section 3) instead of growing `SKILL.md`.
 
@@ -39,17 +39,33 @@ reference the trigger points to.
 
 ## 3. Adding a new reference
 
-- Start it with the four-part header: `## Purpose`, `## When to load this document`,
-  `## Out of scope for this document`, `## Prerequisites`.
-- Add one row to the "Operation Guide Index" table at the end of `SKILL.md`, and a read trigger where the Agent must
-  read it before acting.
-- If it holds rules split out of the core, add it to `SPLIT` in `src/lib/skill-slim-coverage.test.js` (then the
-  header and the link are checked).
+What a new file needs depends on its kind. Existing files are not affected.
+
+1. **Behavior reference split out of `SKILL.md`** (like `reply-cards.md`, `conn-guardrails.md`):
+   - the four-part header as `##` headings: `## Purpose`, `## When to load this document`,
+     `## Out of scope for this document`, `## Prerequisites`;
+   - a row in the "Operation Guide Index" table at the end of `SKILL.md`;
+   - a 🔴 read trigger in `SKILL.md` where the Agent must read it before acting;
+   - an entry in `SPLIT` in `src/lib/skill-slim-coverage.test.js` (then the test checks the header and the link).
+2. **New service operation guide** (`references/<service>-operations.md`): the existing operation-guide header
+   (`**Purpose**:`, `**When to load this document**:` … in bold, as in `tm-operations.md`) and its name in the
+   "Operation Guide Index" (the `that CLI's commands` row). No 🔴 read trigger unless the Agent must read it before
+   acting.
+3. **Sub-document loaded by another reference** (like `automation-common.md`): a link from the parent reference that
+   says when to read it, and its name in the "Operation Guide Index" (the test requires every reference file to be
+   named in `SKILL.md`). No header or 🔴 read trigger is required.
+
+The index row and any read trigger are `SKILL.md` text and count against the budget (section 4): the same PR must
+make room for them.
 
 ## 4. The size budget is a hard limit
 
 - `src/lib/skill-slim-coverage.test.js` fails when the `SKILL.md` body exceeds **26,000 characters**. After 2.40.2
-  it is at 25,994, so a new core line must be paid for by shortening or moving existing core text.
+  it is at 25,994, so every added core character — a new rule, an index row, a read trigger — must be paid for by
+  shortening or moving existing core text in the same PR.
+- Count the way the test does: the body is everything after the frontmatter, measured as JavaScript `length`
+  (UTF-16 units; `wc -m`, code points or bytes give other numbers). Run from the repo root:
+  `node -e "const s=require('fs').readFileSync('SKILL.md','utf8');console.log(s.slice(s.indexOf('\n---\n',4)+5).length)"`
 - Do not raise `CORE_BUDGET_CHARS`. Raising it needs the owner's explicit approval in the PR.
 - A PR that changes the `SKILL.md` body states, in its description, the body size before and after and, for each
   added core line, why it cannot live in a reference.
@@ -69,6 +85,9 @@ A reviewer treats any of these as blocking:
 
 - new descriptive text in `SKILL.md` that is not a hard rule, a routing trigger or a classification / intake /
   automation-route change;
-- a new reference without the four-part header, its index row or its read trigger;
+- a new reference that misses what section 3 requires for its kind (a split-out behavior reference: four-part
+  `##` header, index row, 🔴 read trigger, `SPLIT` entry; an operation guide or a sub-document: its index name, and
+  for a sub-document the parent's link);
+- an added index row or read trigger whose characters are not paid for within the budget;
 - a raised budget without the owner's approval, or a changed description without the loading regression;
 - a missing before/after body size in a PR that changes `SKILL.md`.
