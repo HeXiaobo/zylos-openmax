@@ -10,24 +10,24 @@ import { sessionMode, usesSessionGroups } from '../../zylos-mode.js';
 export function installShards({ env = process.env, zylosDir = defaultZylosDir(env), sync = syncHooks, log = console.log, error = console.error } = {}) {
   try {
     const written = ensureDeclarations(zylosDir);
-    log(`[om-marketplace-client] template shards ${written.length ? `declared: ${written.join(', ')}` : 'already declared'}`);
+    log(`[openmax market] template shards ${written.length ? `declared: ${written.join(', ')}` : 'already declared'}`);
     if (hooksPresent(zylosDir)) {
-      log('[om-marketplace-client] template session-start hooks already in place');
+      log('[openmax market] template session-start hooks already in place');
       return true;
     }
     const codex = !usesSessionGroups(sessionMode(zylosDir)) && runtimeOf(zylosDir) === 'codex';
     log(codex
-      ? '[om-marketplace-client] running the zylos hook sync: expert templates take effect when the Codex session next starts'
-      : '[om-marketplace-client] running the zylos hook sync: the agent restarts once when idle; memory and context are kept');
+      ? '[openmax market] running the zylos hook sync: expert templates take effect when the Codex session next starts'
+      : '[openmax market] running the zylos hook sync: the agent restarts once when idle; memory and context are kept');
     sync(zylosDir, { env });
     if (hooksPresent(zylosDir)) return true;
     if (codex) {
-      log('[om-marketplace-client] template session-start hooks are added when the Codex session next starts; expert templates are written after that');
+      log('[openmax market] template session-start hooks are added when the Codex session next starts; expert templates are written after that');
       return true;
     }
     throw new Error('the hook sync did not add the session-start hooks');
   } catch (err) {
-    error(`[om-marketplace-client] template shards not set up (${err.message}); expert templates will not be written`);
+    error(`[openmax market] template shards not set up (${err.message}); expert templates will not be written`);
     return false;
   }
 }

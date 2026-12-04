@@ -65,6 +65,7 @@ import crypto from 'crypto';
 import readline from 'readline';
 import { DEFAULT_CONFIG } from '../src/lib/config.js';
 import { ensureOpenmaxKb } from './lib/ensure-openmax-kb.js';
+import { setupMarket } from './lib/market-setup.js';
 
 const HOME = process.env.HOME;
 const DATA_DIR    = path.join(HOME, 'zylos/components/openmax');
@@ -452,6 +453,9 @@ console.log('[install] complete');
 // once the new one is confirmed (idempotent, non-fatal, time-bounded).
 // Placed before the interactive "Next steps" so those lines don't print above kb output.
 ensureOpenmaxKb();
+
+// Agent Market module: template shards + Dashboard API key (never fails the hook).
+await setupMarket();
 
 if (isInteractive) {
   console.log('');

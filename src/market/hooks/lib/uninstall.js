@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadConfig } from '../../config.js';
+import { loadRuntimeConfig } from '../../config.js';
 import { createRuntime } from '../../app.js';
 import { createLogger } from '../../logger.js';
 import { StateLockedError, lockDataDir, readJson, verifiedLockHolder } from '../../state.js';
@@ -147,16 +147,22 @@ async function reportUninstalled(rt, abort, log, timeoutMs) {
 // Stops the service, revokes the Dashboard API key, removes the slot declarations (no lock needed), then with the state
 // lock quarantines market-managed skills and templates and reports client_uninstalled (best effort, bounded). When the
 // lock cannot be taken, content is left in place. Revoked set, inventory and quarantine stay in the data dir.
+// keepContent (the standalone client is still installed and owns the market content): only stop, revoke the key and
+// remove this component's declarations; skills, templates and the report are left to the standalone client.
 export async function preUninstall({
   env = process.env, dataDir, zylosDir = defaultZylosDir(env), skillsDir = path.join(zylosDir, '.claude', 'skills'),
   stop = stopService, sync = syncHooks, lockWaitMs = LOCK_WAIT_MS, termGraceMs = TERM_GRACE_MS, reportTimeoutMs = REPORT_TIMEOUT_MS,
-  run = runCommand, log = (l) => console.log(`[om-marketplace-client] ${l}`),
+  run = runCommand, log = (l) => console.log(`[openmax market] ${l}`), keepContent = false,
 }) {
   stop();
   revokeDashboardKey({ env, zylosDir, dataDir, run, log });
   step(log, 'removing the template shard declarations', () => removeDeclarations(zylosDir, dataDir, { env, sync, log }));
+  if (keepContent) {
+    log('the standalone om-marketplace-client is installed; market skills and templates are left to it');
+    return true;
+  }
   let config = null;
-  try { config = loadConfig(dataDir); } catch (err) { log(`no usable config (${err.message}); nothing is reported`); }
+  try { config = loadRuntimeConfig({ dataDir, env, zylosDir }); } catch (err) { log(`no usable config (${err.message}); nothing is reported`); }
   const abort = new AbortController();
   const logger = createLogger('error', { log: () => {}, error: log });
   const wait = { waitMs: lockWaitMs, termGraceMs, log };

@@ -146,6 +146,8 @@ When your owner asks you in chat to create a skill or an expert template for the
    - `standalone_lock_held`: a process still holds `~/zylos/components/om-marketplace-client/state/lock`. Find it from the pid in that file (`ps -p <pid>`) and stop it.
    
    After the cause is gone the module checks again within 10 minutes and starts by itself; to start it at once, restart comm-bridge (`pm2 restart zylos-openmax`). `status` then shows `service: running (pid …)`.
+
+   While the standalone client was present, openmax's install and upgrade hooks skipped the market setup (template shard declarations and the module's Dashboard API key). Once it is removed, run `node ~/zylos/.claude/skills/openmax/hooks/lib/market-setup.js` (the next `zylos upgrade openmax` does it too).
 4. `service: not running` with no `module: OFF` line: comm-bridge has not started the module (no org configured, a configuration error, or it gave up after repeated crashes). Look for `[market]` lines in the `zylos-openmax` pm2 log; a configuration error names the field, never its value.
 5. `client version: TOO OLD`: new orders wait until the owner runs `zylos upgrade openmax`.
 

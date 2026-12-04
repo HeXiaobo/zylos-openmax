@@ -23,6 +23,7 @@ lifecycle:
   hooks:
     post-install: hooks/post-install.js
     post-upgrade: hooks/post-upgrade.js
+    pre-uninstall: hooks/pre-uninstall.js
     configure:    hooks/configure.js
   preserve:
     - config.json

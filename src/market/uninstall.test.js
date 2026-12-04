@@ -106,7 +106,7 @@ test('pre-uninstall revokes the Dashboard API key after stopping the service and
     env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: () => {}, stop: () => calls.push('stop'), sync: () => {}, run,
   });
   assert.equal(ok, true);
-  assert.deepEqual(calls, ['stop', ['revoke', 'om-marketplace-client']]);
+  assert.deepEqual(calls, ['stop', ['revoke', 'openmax-market']]);
   assert.equal(fs.existsSync(keyFile(s.dataDir)), false);
 });
 
@@ -277,4 +277,20 @@ test('a lock released just as the wait runs out is still taken, once; a lock sti
   opens = 0;
   assert.equal(await whenUnlocked(() => { opens += 1; throw new StateLockedError(4242); }, '/unused', { ...quiet, holder: () => null }), null);
   assert.equal(opens, 2);
+});
+
+test('pre-uninstall with keepContent stops, revokes and drops only the declarations', async (t) => {
+  const s = await setup(t, () => { throw new Error('no report expected'); });
+  s.state.close();
+  const calls = [];
+  const ok = await preUninstall({
+    env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: () => {}, keepContent: true,
+    stop: () => calls.push('stop'), sync: () => calls.push('sync'),
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(calls, ['stop', 'sync']);
+  assert.deepEqual(declarations(s.zylosDir), []);
+  assert.ok(fs.existsSync(path.join(s.skillsDir, 'market--demo')), 'skills stay with the standalone client');
+  assert.ok(fs.existsSync(path.join(s.dataDir, 'templates', ADOPTION, 'inject.md')), 'templates stay');
+  assert.equal(s.fake.requests?.filter?.((r) => r.path === C10)?.length ?? 0, 0);
 });

@@ -78,8 +78,8 @@ export async function provisionDashboardKey({
   env = process.env, zylosDir = defaultZylosDir(env), dataDir, run = runCommand, fetchImpl = globalThis.fetch,
   log = console.log, error = console.error,
 }) {
-  const say = (l) => log(`[om-marketplace-client] ${l}`);
-  const fail = (l) => error(`[om-marketplace-client] ${l}`);
+  const say = (l) => log(`[openmax market] ${l}`);
+  const fail = (l) => error(`[openmax market] ${l}`);
   try {
     const mode = sessionMode(zylosDir);
     if (!usesSessionGroups(mode)) {
