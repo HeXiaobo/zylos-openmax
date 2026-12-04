@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+
+/**
+ * Market CLI — the embedded market module's commands for the Agent
+ * (design v1.3 §3.1-1). Replaces the standalone `market-client <cmd> …`.
+ *
+ * Usage:
+ *   node src/cli/market.js <command> '<json-params>'
+ *   node src/cli/market.js status '{}'
+ *   node src/cli/market.js disable '{"slug":"demo"}'
+ *   node src/cli/market.js request-install '{"skills":["demo"],"reason":"needs PDF export"}'
+ *
+ * The JSON fields map one to one onto the module's options; the module
+ * (src/market/cli.js) validates them and runs the command. `start` is not
+ * offered: comm-bridge runs the module (src/lib/market-supervisor.js).
+ */
+
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { main as marketMain } from '../market/cli.js';
+import { EXIT } from '../market/commands.js';
+
+// Positional fields per command: [field, kind]. kind 'one' = a single string,
+// 'list' = an array of strings (or one string), 'words' = optional free text.
+const POSITIONAL = {
+  status: [], sync: [], submissions: [], 'install-requests': [], 'install-permission': [],
+  rollback: [['slug', 'one']], enable: [['slug', 'one']], disable: [['slug', 'one']], uninstall: [['slug', 'one']],
+  'submit-skill': [['dir', 'one']],
+  'submit-template': [['file', 'one']],
+  search: [['words', 'words']],
+  'request-install': [['skills', 'list']],
+  'confirm-install': [['proposalId', 'one'], ['choices', 'list']],
+  'decline-install': [['proposalId', 'one']],
+};
+
+const VALUE_FIELDS = {
+  changelog: '--changelog', categoryId: '--category-id', iconPreset: '--icon-preset', examples: '--examples', name: '--name',
+  description: '--description', i18n: '--i18n', org: '--org', limit: '--limit', state: '--state', channel: '--channel',
+  channelDetail: '--channel-detail', ownerMessageId: '--owner-message-id', ownerMessageText: '--owner-message-text',
+  ownerMessageFile: '--owner-message-file', wait: '--wait',
+};
+const FLAG_FIELDS = { json: '--json', dryRun: '--dry-run', personal: '--personal', ownerMessageTextStdin: '--owner-message-text-stdin' };
+
+export const USAGE = `usage: node src/cli/market.js <command> '<json>'
+  status '{}'                                   module state (incl. guard), orgs, last pulls, installed content, queue, alerts
+  sync '{}'                                     run one poll round now
+  rollback|enable|disable|uninstall '{"slug":"<slug>"}'
+  submit-skill '{"dir":"<dir>"}'                package a directory with SKILL.md and submit it as a new skill
+  submit-template '{"file":"<manifest.json>"}'  submit an expert template manifest
+  submissions '{}'                              submissions made from this Agent
+  search '{"words":"<text>","categoryId":"<id>","limit":10}'
+  install-permission '{}'                       who may confirm installs on this Agent
+  request-install '{"skills":["<slug|id>",...],"reason":"<text>" | ["<per skill>",...]}'   1-3 skills
+  install-requests '{"state":"<state>"}'
+  confirm-install '{"proposalId":"<id>","choices":"all" | ["<n|skill_id>",...], <owner evidence>}'
+  decline-install '{"proposalId":"<id>", <owner evidence>}'
+    owner evidence: "channel":"workspace|lark|telegram|other", "channelDetail", "ownerMessageId",
+    and/or the owner's reply verbatim: "ownerMessageText", "ownerMessageFile" or "ownerMessageTextStdin":true
+submit fields: dryRun, personal, changelog, categoryId, iconPreset (template), examples, name, description, i18n (skill)
+all commands: "json":true for JSON output; agent market commands: "org":"<org_id>" (default: the primary org)
+sync, rollback, enable, disable and uninstall: "wait":<seconds> (default 900) for the running module to answer`;
+
+export class UsageError extends Error {}
+
+function strings(field, v, kind) {
+  if (kind === 'words') {
+    if (v == null) return [];
+    if (typeof v !== 'string') throw new UsageError(`${field} must be a string`);
+    return v.trim() ? [v] : [];
+  }
+  const list = kind === 'list' && Array.isArray(v) ? v : [v];
+  if (v == null || list.length === 0 || list.some((x) => typeof x !== 'string' || x === '')) {
+    throw new UsageError(`${field} must be ${kind === 'list' ? 'a non-empty string or array of strings' : 'a non-empty string'}`);
+  }
+  return list;
+}
+
+// Translates (command, params) into the module's argv. Throws UsageError.
+export function toArgv(cmd, params) {
+  const positional = POSITIONAL[cmd];
+  if (!positional) throw new UsageError(`unknown command: ${cmd ?? '(none)'}`);
+  if (params === null || typeof params !== 'object' || Array.isArray(params)) throw new UsageError('params must be a JSON object');
+  const argv = [cmd];
+  const known = new Set(positional.map(([f]) => f));
+  for (const [field, kind] of positional) argv.push(...strings(field, params[field], kind));
+  for (const [k, v] of Object.entries(params)) {
+    if (known.has(k)) continue;
+    if (FLAG_FIELDS[k]) {
+      if (typeof v !== 'boolean') throw new UsageError(`${k} must be true or false`);
+      if (v) argv.push(FLAG_FIELDS[k]);
+    } else if (k === 'reason') {
+      for (const r of strings('reason', v, 'list')) argv.push('--reason', r);
+    } else if (VALUE_FIELDS[k]) {
+      if (typeof v !== 'string' && typeof v !== 'number') throw new UsageError(`${k} must be a string or number`);
+      argv.push(VALUE_FIELDS[k], String(v));
+    } else {
+      throw new UsageError(`unknown field for ${cmd}: ${k}`);
+    }
+  }
+  return argv;
+}
+
+export async function main(argv = process.argv.slice(2), { env = process.env, print = (l) => process.stdout.write(`${l}\n`), run = marketMain } = {}) {
+  const [cmd, raw = '{}'] = argv;
+  if (cmd === 'help' || cmd === '--help') { print(USAGE); return EXIT.OK; }
+  let moduleArgv;
+  try {
+    if (argv.length > 2) throw new UsageError('pass the parameters as one JSON argument');
+    let params;
+    try { params = JSON.parse(raw); } catch { throw new UsageError('params are not valid JSON'); }
+    moduleArgv = toArgv(cmd, params);
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    print(`${err.message}\n${USAGE}`);
+    return EXIT.USAGE;
+  }
+  return run(moduleArgv, { env, print });
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main();
+}
