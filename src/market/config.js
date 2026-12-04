@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isOrgOrMemberId } from './ids.js';
+import { deriveFromOpenmax, readOpenmaxConfig } from './openmax-config.js';
 
 export const COMPONENT_NAME = 'om-marketplace-client';
 // The market module ships inside the openmax skill: <skills>/openmax/src/market.
@@ -36,8 +37,13 @@ export class ConfigError extends Error {
   }
 }
 
+export function zylosDirOf(env = process.env) {
+  return path.resolve(env.ZYLOS_DIR || path.join(env.HOME || os.homedir(), 'zylos'));
+}
+
+// The module keeps its state inside the openmax component's data directory.
 export function defaultDataDir(env = process.env) {
-  return path.join(env.HOME || os.homedir(), 'zylos', 'components', COMPONENT_NAME);
+  return path.join(zylosDirOf(env), 'components', HOST_SKILL, 'market');
 }
 
 export function resolveDataDir(env = process.env) {
@@ -247,4 +253,70 @@ export function loadConfig(dataDir, { uid = process.getuid?.() } = {}) {
     throw new ConfigError(`${file} is not valid JSON`);
   }
   return validateConfig(parsed);
+}
+
+export const MARKET_MODES = new Set(['auto', 'off']);
+
+// Optional openmax config section {"market": {mode, log_level, starter_message, storage_emulator_origin}}.
+function marketSection(data) {
+  const m = data.market;
+  if (m == null) return {};
+  if (typeof m !== 'object' || Array.isArray(m)) throw new ConfigError('openmax config market must be an object');
+  const allowed = new Set(['mode', 'log_level', 'starter_message', 'storage_emulator_origin']);
+  const unknown = Object.keys(m).filter((k) => !allowed.has(k));
+  if (unknown.length) throw new ConfigError(`openmax config market has unknown fields: ${unknown.join(', ')}`);
+  if (m.mode != null && !MARKET_MODES.has(m.mode)) throw new ConfigError('openmax config market.mode must be "auto" or "off"');
+  return m;
+}
+
+const OPENMAX_FIELD = {
+  COCO_BFF_URL: 'server.bff_url',
+  COCO_API_KEY: 'agent.api_key',
+  COCO_ORG_ID: 'orgs.<org_id> (an enabled org)',
+  COCO_MEMBER_ID: 'orgs.<org_id>.self.member_id',
+};
+
+// Builds the module config from the openmax component config. Credentials come only from that file, never from env.
+export function configFromOpenmax(data) {
+  const market = marketSection(data);
+  const { values, extraOrgs } = deriveFromOpenmax(data, {});
+  const missing = missingRequired(values);
+  if (missing.length) {
+    throw new ConfigError(`openmax config is missing: ${missing.map((n) => OPENMAX_FIELD[n]).join(', ')}`, { missing });
+  }
+  let bffUrl;
+  try {
+    bffUrl = normalizeBffUrl(values.COCO_BFF_URL);
+  } catch (err) {
+    throw new ConfigError(`openmax config server.bff_url: ${err.message.replace(/^COCO_BFF_URL /, '')}`);
+  }
+  const raw = { schema_version: CONFIG_SCHEMA_VERSION };
+  for (const [envName, field] of ENV_FIELDS) raw[field] = envName === 'COCO_BFF_URL' ? bffUrl : (values[envName] || null);
+  if (extraOrgs) raw.orgs = extraOrgs;
+  for (const k of ['log_level', 'starter_message', 'storage_emulator_origin']) if (market[k] != null) raw[k] = market[k];
+  let config;
+  try {
+    config = validateConfig(raw);
+  } catch (err) {
+    if (!(err instanceof ConfigError)) throw err;
+    throw new ConfigError(`openmax config: ${err.message.replace(/^config\.json /, '')}`, { missing: err.missing });
+  }
+  config.mode = market.mode ?? 'auto';
+  return config;
+}
+
+/**
+ * Runtime entry point for the service and the CLI.
+ * A config.json in the data directory (development and tests) overrides the openmax component config; otherwise the
+ * module reads <zylos>/components/openmax/config.json. Returns the validated config with `mode` ('auto' | 'off') and
+ * `source` ('openmax' | 'override').
+ */
+export function loadRuntimeConfig({ dataDir, env = process.env, zylosDir = zylosDirOf(env), uid = process.getuid?.() } = {}) {
+  dataDir ??= resolveDataDir(env);
+  let override = false;
+  try { fs.lstatSync(configPath(dataDir)); override = true; } catch { /* no override file */ }
+  if (override) return { ...loadConfig(dataDir, { uid }), mode: 'auto', source: 'override' };
+  const read = readOpenmaxConfig(zylosDir, { uid });
+  if (!read.ok) throw new ConfigError(`openmax config ${read.reason}`);
+  return { ...configFromOpenmax(read.data), source: 'openmax' };
 }

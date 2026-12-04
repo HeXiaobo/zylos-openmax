@@ -41,7 +41,7 @@ test('writeConfig rejects an invalid URL without creating config.json', () => {
 
 test('data dir override and default', () => {
   assert.equal(resolveDataDir({ OM_MARKETPLACE_CLIENT_HOME: '/tmp/x' }), '/tmp/x');
-  assert.equal(resolveDataDir({ HOME: '/home/u' }), '/home/u/zylos/components/om-marketplace-client');
+  assert.equal(resolveDataDir({ HOME: '/home/u' }), '/home/u/zylos/components/openmax/market');
 });
 
 test('loadConfig accepts a 0600 file written by writeConfig', () => {

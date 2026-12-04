@@ -155,10 +155,10 @@ test('pre-uninstall stub exits 0', () => {
   assert.equal(runHook('pre-uninstall.js', { env: baseEnv(dataDir) }).status, 0);
 });
 
-// zylos add creates the component data directory with the default umask before post-install runs.
+// The default market data dir may already exist with the default umask (e.g. created by zylos add / a prior run).
 test('default data dir pre-created 0755 by zylos add is narrowed to 0700 and written', () => {
   const home = tmpHome();
-  const dataDir = path.join(home, 'zylos', 'components', 'om-marketplace-client');
+  const dataDir = path.join(home, 'zylos', 'components', 'openmax', 'market');
   fs.mkdirSync(dataDir, { recursive: true });
   fs.chmodSync(dataDir, 0o755);
   const r = runHook('post-install.js', { env: { PATH: process.env.PATH, HOME: home, ...VALID_ENV } });

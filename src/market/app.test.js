@@ -215,7 +215,7 @@ async function runSupervised(t, dataDir) {
 test('a configuration error exits with 78 even when a supervisor IPC channel holds the event loop', async (t) => {
   const r = await runSupervised(t, path.join(tmpHome(), 'd'));
   assert.deepEqual([r.code, r.signal], [78, null]);
-  assert.match(r.stderr, /cannot start: config not found/);
+  assert.match(r.stderr, /cannot start: openmax config not found/);
 });
 
 test('a start-up error that is not a configuration error exits with 1 so pm2 restarts the service', async (t) => {

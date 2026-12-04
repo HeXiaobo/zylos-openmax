@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { ConfigError, EXIT_CONFIG, loadConfig, resolveDataDir } from './config.js';
+import { ConfigError, EXIT_CONFIG, loadRuntimeConfig, resolveDataDir } from './config.js';
 import { CLIENT_VERSION } from './version.js';
 import { createLogger } from './logger.js';
 import { createScheduler, POLL_INTERVAL_MS } from './scheduler.js';
@@ -232,10 +232,14 @@ export async function main({ dataDir } = {}) {
   dataDir ??= resolveDataDir(process.env);
   let config;
   try {
-    config = loadConfig(dataDir);
+    config = loadRuntimeConfig({ dataDir });
   } catch (err) {
     createLogger().error(`cannot start: ${err.message}`);
     return startupExit(err);
+  }
+  if (config.mode === 'off') {
+    createLogger().info('market.mode is "off" in the openmax config; not starting');
+    return EXIT_CONFIG;
   }
   const logger = createLogger(config.log_level);
 

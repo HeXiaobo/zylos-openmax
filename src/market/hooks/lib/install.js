@@ -15,7 +15,7 @@ import {
   defaultDataDir,
 } from '../../config.js';
 import { defaultZylosDir } from '../../shards.js';
-import { deriveFromOpenmax, openmaxConfigPath, readOpenmaxConfig } from './openmax.js';
+import { deriveFromOpenmax, openmaxConfigPath, readOpenmaxConfig } from '../../openmax-config.js';
 
 const PROMPTS = {
   COCO_BFF_URL: 'Workspace BFF URL (https://...)',

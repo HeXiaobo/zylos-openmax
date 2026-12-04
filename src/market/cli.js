@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ConfigError, loadConfig, resolveDataDir } from './config.js';
+import { ConfigError, loadRuntimeConfig, resolveDataDir } from './config.js';
 import { CLIENT_VERSION } from './version.js';
 import { createLogger } from './logger.js';
 import { StateLockedError, readJson, stateScope, verifiedLockHolder } from './state.js';
@@ -82,6 +82,8 @@ export function readStatus(dataDir, config, now = Date.now()) {
   for (const q of queue) byStatus[q.status] = (byStatus[q.status] ?? 0) + 1;
   return {
     version: CLIENT_VERSION,
+    mode: config.mode ?? 'auto',
+    config_source: config.source ?? null,
     service: lockHolder(dataDir),
     orgs,
     too_old: doc('gate', {}).too_old ?? null,
@@ -105,6 +107,7 @@ export function readStatus(dataDir, config, now = Date.now()) {
 
 export function renderStatus(s) {
   const out = [`om-marketplace-client ${s.version}`];
+  out.push(`mode: ${s.mode}${s.config_source ? ` (config: ${s.config_source === 'override' ? 'data-dir config.json override' : 'openmax component config'})` : ''}`);
   out.push(`service: ${s.service === null ? 'not running' : s.service > 0 ? `running (pid ${s.service})` : 'state lock held by a process that cannot be identified'}`);
   out.push('orgs:');
   for (const o of s.orgs) {
@@ -398,7 +401,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
   }
   let config;
   try {
-    config = loadConfig(dataDir);
+    config = loadRuntimeConfig({ dataDir, env });
   } catch (err) {
     if (!(err instanceof ConfigError)) throw err;
     print(`configuration error: ${err.message}`);
