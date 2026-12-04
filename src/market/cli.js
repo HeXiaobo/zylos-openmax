@@ -13,7 +13,7 @@ import { STALE_AFTER_MS } from './revocations.js';
 import { AGENT_COMMANDS, SUBMIT_COMMANDS, runMarketCommand, runSubmitCommand } from './agent/commands.js';
 import { describeGuard, readGuard } from './guard.js';
 
-const USAGE = `usage: market-client <command>
+const USAGE = `usage (market module; Agents run \`node src/cli/market.js <command> '<json>'\`, see \`node src/cli/market.js help\`): <command>
   status [--json]           orgs, client version gate, last pulls, installed content, queue, alerts
   sync                      run one poll round now
   rollback <slug>           restore the version kept by the last upgrade

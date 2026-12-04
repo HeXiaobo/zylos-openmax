@@ -218,7 +218,7 @@ export async function installPermission({ http, orgId, agentId }) {
   };
 }
 
-const REQUEST_HINT = 'propose again with `market-client request-install` and ask the owner again';
+const REQUEST_HINT = 'propose again with `node src/cli/market.js request-install` and ask the owner again';
 
 export function explainProposalError(err) {
   if (err?.code === 'AGENT_OWNER_REQUIRED') {
@@ -233,7 +233,7 @@ export function explainProposalError(err) {
       return `a skill is already installed (or being installed) on this Agent${at}; leave it out`;
     case 'INSTALL_PROPOSAL_PENDING':
       return `your previous install request is being confirmed or installed${x.detail ? ` ${marketQuote(x.detail)}` : ''}; nothing new was requested. `
-        + 'Wait for it to finish (`market-client install-requests`), then propose again. Tell the user: 「上一条安装请求正在确认或安装中，请稍后再提新的。」';
+        + 'Wait for it to finish (`node src/cli/market.js install-requests \'{}\'`), then propose again. Tell the user: 「上一条安装请求正在确认或安装中，请稍后再提新的。」';
     case 'SKILL_RECENTLY_DECLINED':
       return `a person declined this skill for this Agent recently (no new request for it for 7 days by default)${at}; do not propose it again before then`;
     case 'AGENT_ATTESTATION_REFUSED':
@@ -249,7 +249,7 @@ export function explainProposalError(err) {
       return `${err.reason === 'agent_changed' ? 'this Agent' : 'a skill version'} changed since the request${err.reason ? ` (${err.reason})` : ''}; nothing was installed. ${REQUEST_HINT}`;
     case 'INSTALL_PROPOSAL_NOT_PENDING':
       return `this install request is no longer waiting for a decision (${err.reason ?? 'decided or gone'}); nothing was changed. `
-        + 'Tell the owner it was already decided or has expired (`market-client install-requests` shows it)';
+        + 'Tell the owner it was already decided or has expired (`node src/cli/market.js install-requests \'{}\'` shows it)';
     case 'VALIDATION_FAILED': {
       const list = (err.errors ?? []).slice(0, 5).map((e) => `${e?.field ?? 'request'}${e?.message ? `: ${e.message}` : ''}`).join('; ');
       return `refused: invalid request${list ? ` (${list})` : x.field ? ` (${x.field})` : ''}; nothing was changed`;
@@ -259,7 +259,7 @@ export function explainProposalError(err) {
     case 'NOT_FOUND':
       return `not found${at}: the skill is not listed for this organization, the request does not exist, or Agent market requests are turned off`;
     case 'AGENT_NO_CLIENT':
-      return 'the market does not see this Agent\'s client as active; run `market-client status` and make sure the service is running, then try again';
+      return 'the market does not see this Agent\'s client as active; run `node src/cli/market.js status \'{}\'` and make sure the openmax service (zylos-openmax) is running, then try again';
     case 'AGENT_QUEUE_FULL':
       return `this Agent already has ${x.queue_limit ?? 'the maximum number of'} unfinished install orders; wait for them to finish`;
     case 'VERSION_NOT_FOUND':
@@ -268,7 +268,7 @@ export function explainProposalError(err) {
     case 'VERSION_REVOKED':
       return `the skill version was revoked and cannot be installed${at}`;
     case 'NOT_AGENT_OWNER':
-      return 'the market refused this for the Agent (it may have no active owner). `market-client install-permission` shows who may install; that person installs it in the workspace';
+      return 'the market refused this for the Agent (it may have no active owner). `node src/cli/market.js install-permission \'{}\'` shows who may install; that person installs it in the workspace';
     default:
       return explainOther(err);
   }

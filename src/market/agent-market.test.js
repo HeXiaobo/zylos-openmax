@@ -562,9 +562,9 @@ test('CLI: --owner-message-file sends a /tmp file verbatim; bad files and mixed 
     [['--owner-message-file', dir], /not a regular file/],
     [['--owner-message-file', big], /over 65536 bytes/],
     [['--owner-message-file', bad], /not valid UTF-8/],
-    [['--owner-message-file', file, '--owner-message-text', 'y'], /usage: market-client/],
-    [['--owner-message-file', file, '--owner-message-text-stdin'], /usage: market-client/],
-    [['--owner-message-file', file, '--owner-message-file', file], /usage: market-client/],
+    [['--owner-message-file', file, '--owner-message-text', 'y'], /usage \(market module; Agents run `node src\/cli\/market\.js <command> '<json>'`/],
+    [['--owner-message-file', file, '--owner-message-text-stdin'], /usage \(market module; Agents run `node src\/cli\/market\.js <command> '<json>'`/],
+    [['--owner-message-file', file, '--owner-message-file', file], /usage \(market module; Agents run `node src\/cli\/market\.js <command> '<json>'`/],
   ]) {
     const r = await cliRun([...base, ...args], { dataDir, input: 'z' });
     assert.equal(r.code, 2, args.join(' '));
