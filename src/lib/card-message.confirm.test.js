@@ -1,6 +1,7 @@
 /**
- * OPENM-1239: a `connector.write_confirm` card has a fixed shape (one askedOf,
- * options 确认执行 / 取消, meta.actions from conn.confirm_prepare) because
+ * OPENM-1239 / OPENM-1667: a `connector.write_confirm` card has a fixed shape
+ * (a one-question form with answerers = [the requester], options 确认执行 /
+ * 取消, meta.actions from conn.confirm_prepare) because
  * conn.invoke's gate reads it back. A malformed one is refused before it is
  * posted; a well-formed one is posted and recorded like any card.
  */
@@ -18,13 +19,18 @@ const action = (extra = {}) => ({
   app: 'shopify-app', action: 'shopify-app-products/update-variant', connectionId: 'c1',
   summary: '夏季亚麻衬衫 价格 199.00 → 179.10', effect: 'write', digest: paramsDigest({ a: 1 }), ...extra,
 });
+const confirmField = (extra = {}) => ({
+  key: 'confirm', label: '是否执行以上操作？', required: true, allow_other: false,
+  options: [{ label: '确认执行' }, { label: '取消' }], ...extra,
+});
 const confirmCard = (extra = {}) => ({
   kind: 'connector.write_confirm',
   askedOf: 'u-req',
+  answerers: ['u-req'],
   title: '请确认：Shopify 改价 1 个商品',
   summary: '连接：Shopify · lin-store',
   blocks: [{ type: 'markdown', text: '· 夏季亚麻衬衫 价格 ¥199.00 → ¥179.10' }],
-  options: [{ label: '确认执行' }, { label: '取消' }],
+  fields: [confirmField()],
   meta: { actions: [action()] },
   ...extra,
 });
@@ -32,34 +38,78 @@ const asMessage = (payload) => `${CARD_PREFIX}${JSON.stringify(payload)}`;
 const refused = (payload, re) => assert.throws(() => parseCardMessage(asMessage(payload)),
   (e) => e instanceof CardMessageError && /connector\.write_confirm/.test(e.message) && re.test(e.message));
 
-test('a well-formed confirmation card parses, posts, and is recorded with its meta.actions', async () => {
-  const parsed = parseCardMessage(asMessage(confirmCard()));
+async function send(payload, convType = 'group') {
+  const parsed = parseCardMessage(asMessage(payload));
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'card-confirm-')), 'pending.json');
   const calls = [];
   const res = await sendCardMessage('cv-1', parsed, {
-    post: async (url, body) => { calls.push(body); return { message_id: 'msg-c', action_ids: ['o1', 'o2'] }; },
+    post: async (url, body) => { calls.push(body); return { message_id: 'msg-c', form_option_ids: { confirm: ['o1', 'o2'] } }; },
+    conversationType: async () => convType,
     now: () => '2026-11-23T10:00:00.000Z',
     recordOptions: { file },
   });
+  return { res, body: calls[0], rec: findPendingQuestion('msg-c', { file }) };
+}
+
+test('a well-formed confirmation card is a form only the requester can answer; posted and recorded with its meta.actions', async () => {
+  const { res, body, rec } = await send(confirmCard());
   assert.equal(res.message_id, 'msg-c');
-  assert.deepEqual(calls[0].choice.options.map((o) => o.label), ['确认执行', '取消']);
-  const rec = findPendingQuestion('msg-c', { file });
+  assert.equal(body.interaction_type, 'form');
+  assert.deepEqual(body.form.answerers, ['u-req'], 'in a group the platform lets only the requester submit (OPENM-1667)');
+  assert.equal(body.form.fields.length, 1);
+  assert.equal(body.form.fields[0].key, 'confirm');
+  assert.equal(body.form.fields[0].required, true);
+  assert.equal(body.form.fields[0].allow_other, false);
+  assert.deepEqual(body.form.fields[0].options.map((o) => o.label), ['确认执行', '取消']);
   assert.equal(rec.kind, 'connector.write_confirm');
-  assert.equal(rec.askedOf, 'u-req');
+  assert.equal(rec.interactionType, 'form');
+  assert.deepEqual(rec.askedOf, ['u-req']);
+  assert.deepEqual(rec.fields, { confirm: ['o1', 'o2'] });
   assert.deepEqual(rec.meta.actions, [action()]);
 });
 
-test('options must be exactly 确认执行 / 取消 in that order', () => {
-  refused(confirmCard({ options: [{ label: '取消' }, { label: '确认执行' }] }), /options/);
-  refused(confirmCard({ options: [{ label: '确认' }, { label: '取消' }] }), /options/);
-  refused(confirmCard({ options: [{ label: '确认执行' }, { label: '取消' }, { label: '稍后' }] }), /options/);
+test('in a DM the answerers are dropped as for any form; askedOf still names the requester', async () => {
+  const { body, rec } = await send(confirmCard(), 'dm');
+  assert.equal(body.form.answerers, undefined);
+  assert.deepEqual(rec.askedOf, ['u-req']);
+});
+
+test('askedOf may be left out: answerers stand in for it', async () => {
+  const { askedOf: _a, ...rest } = confirmCard();
+  const { rec } = await send(rest);
+  assert.deepEqual(rec.askedOf, ['u-req']);
+});
+
+test('a quick-reply card (options) can no longer be a confirmation card (OPENM-1667)', () => {
+  const { fields: _f, answerers: _an, ...rest } = confirmCard();
+  refused({ ...rest, options: [{ label: '确认执行' }, { label: '取消' }] }, /not a quick-reply card/);
+  refused({ ...rest, interactionType: 'choice', options: ['确认执行', '取消'] }, /not a quick-reply card/);
+});
+
+test('answerers must be exactly the requester', () => {
+  refused(confirmCard({ answerers: undefined }), /answerers must be exactly \["u-req"\]/);
+  refused(confirmCard({ answerers: ['u-req', 'u-2'] }), /answerers/);
+  refused(confirmCard({ answerers: ['u-2'] }), /answerers/);
+});
+
+test('the one question: key confirm, required, no other, options exactly 确认执行 / 取消 in that order', () => {
+  refused(confirmCard({ fields: [confirmField({ options: [{ label: '取消' }, { label: '确认执行' }] })] }), /options/);
+  refused(confirmCard({ fields: [confirmField({ options: [{ label: '确认' }, { label: '取消' }] })] }), /options/);
+  refused(confirmCard({ fields: [confirmField({ options: ['确认执行', '取消', '稍后'] })] }), /options/);
+  refused(confirmCard({ fields: [confirmField({ key: 'ok' })] }), /key "confirm"/);
+  refused(confirmCard({ fields: [confirmField(), confirmField({ key: 'more' })] }), /exactly one question/);
+  refused(confirmCard({ fields: [confirmField({ required: undefined })] }), /required: true/);
+  refused(confirmCard({ fields: [confirmField({ allow_other: true })] }), /allow_other: false/);
+  refused(confirmCard({ fields: [confirmField({ selection_mode: 'multiple' })] }), /single-choice/);
+  refused(confirmCard({ group: { id: 'g', index: 1, total: 2 } }), /group/);
   // String options with the right labels are fine.
-  assert.ok(parseCardMessage(asMessage(confirmCard({ options: ['确认执行', '取消'] }))));
+  assert.ok(parseCardMessage(asMessage(confirmCard({ fields: [confirmField({ options: ['确认执行', '取消'] })] }))));
 });
 
 test('askedOf must be one member id (the requester)', () => {
   refused(confirmCard({ askedOf: ['u-req', 'u-2'] }), /ONE member/);
-  refused(confirmCard({ askedOf: ['u-req'] }), /ONE member/);
+  // A one-element list names one member.
+  assert.ok(parseCardMessage(asMessage(confirmCard({ askedOf: ['u-req'] }))));
 });
 
 test('meta.actions must be non-empty and each carry app/action/connectionId/summary/digest', () => {
@@ -71,8 +121,7 @@ test('meta.actions must be non-empty and each carry app/action/connectionId/summ
   refused(confirmCard({ meta: { actions: [noConn] } }), /connectionId/);
 });
 
-test('a form cannot be a confirmation card; other kinds are not affected', () => {
-  const { options: _o, ...rest } = confirmCard();
-  refused({ ...rest, fields: [{ key: 'a', label: 'A', options: ['x'] }] }, /choice card/);
-  assert.ok(parseCardMessage(asMessage({ ...confirmCard(), kind: 'something-else', meta: {} })));
+test('other kinds are not affected', () => {
+  const { fields: _f, answerers: _an, ...rest } = confirmCard();
+  assert.ok(parseCardMessage(asMessage({ ...rest, options: ['确认执行', '取消'], kind: 'something-else', meta: {} })));
 });

@@ -340,7 +340,10 @@ function startDispatchServer() {
     req.on('end', () => {
       const body = raw ? JSON.parse(raw) : {};
       if (req.method === 'POST') posts.push({ url: req.url, body });
-      const out = req.url.endsWith('/interaction-requests')
+      // The conversation roster, for the "@name" check of an explicit mention.
+      const out = req.method === 'GET' && req.url.endsWith('/members')
+        ? { data: [{ member_id: LUNA_ID, display_name: 'luna.coco', kind: 'agent' }] }
+        : req.url.endsWith('/interaction-requests')
         ? { message_id: `7300000000000000${String(posts.length).padStart(3, '0')}`, action_ids: (body.choice?.options || []).map((_, i) => `act_${i}`) }
         : { id: `7300000000000001${String(posts.length).padStart(3, '0')}` };
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -369,7 +372,8 @@ test('T9: [STRUCTURED] — one POST built like comm.send: explicit mentions (str
     content: { content_type: 'report', body: { title: '周报', rows: [1, 2] } },
     mentions: [LUNA_ID, { type: 'all' }],
     metadata: { source: 'weekly' },
-    fallback_text: '周报：2 行',
+    // No body.text in a structured message: the "@name" of each mention is in fallback_text.
+    fallback_text: '@luna.coco @所有人 周报：2 行',
   };
   const { code, stderr, stdout, posts } = await dispatch(`${DISPATCH_CONV}|type:group|reply:7300000000000000005|msg:7300000000000000006`, `[STRUCTURED]${JSON.stringify(payload)}`);
   assert.equal(code, 0, stderr);
@@ -380,7 +384,7 @@ test('T9: [STRUCTURED] — one POST built like comm.send: explicit mentions (str
   assert.deepEqual(body.content, { content_type: 'report', body: { title: '周报', rows: [1, 2] }, attachments: [] });
   assert.deepEqual(body.mentions, [{ type: 'member', member_id: LUNA_ID }, { type: 'all' }]);
   assert.deepEqual(body.metadata, { source: 'weekly' });
-  assert.equal(body.fallback_text, '周报：2 行');
+  assert.equal(body.fallback_text, '@luna.coco @所有人 周报：2 行');
   assert.equal(body.parent_id, '7300000000000000005', '|reply: is the quote');
   assert.match(body.client_msg_id, /^cmsg_/);
   assert.equal(JSON.parse(stdout).structured, true);

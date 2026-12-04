@@ -162,6 +162,39 @@ test('comm.answered still reads a choice record written before forms (askedOf a 
   assert.equal(r.out.optionIndex, 1);
 });
 
+// OPENM-1667: the connector write-confirmation card is a form only the
+// requester can answer; a quick-reply one is refused before sending.
+const CONFIRM_ACTION = { app: 'shopify-app', action: 'p/update', connectionId: 'c1', summary: 's', digest: `sha256:${'a'.repeat(64)}` };
+const CONFIRM_FORM = {
+  conversationId: '019f0000-aaaa-7bbb-8ccc-000000000303', kind: 'connector.write_confirm', askedOf: 'm-req', answerers: ['m-req'], title: '请确认',
+  fields: [{ key: 'confirm', label: '是否执行以上操作？', required: true, allow_other: false, options: [{ label: '确认执行' }, { label: '取消' }] }],
+  meta: { actions: [CONFIRM_ACTION] },
+};
+
+test('comm.ask: a connector confirmation form goes out with answerers = the requester; comm.answered adds the gate note', async () => {
+  const home = tmpHome();
+  const r = await run(home, 'comm.ask', CONFIRM_FORM, (req) => (req.method === 'POST'
+    ? { data: { message_id: 'cf1', form_option_ids: { confirm: ['opt_1', 'opt_2'] } } }
+    : { data: { type: 'group' } }));
+  assert.equal(r.code, 0, r.err);
+  const post = r.requests.find((q) => q.method === 'POST');
+  assert.deepEqual(post.body.form.answerers, ['m-req']);
+  const a = await run(home, 'comm.answered', { cardMessageId: 'cf1', selectedActionIds: 'opt_1', otherSelected: '', otherTextKeys: '', textKeys: '', actorMemberId: 'm-req' });
+  assert.equal(a.code, 0, a.err);
+  assert.equal(a.out.receiptOutcome, null);
+  assert.match(a.out.note, /gate trusts only the receipt-recorded outcome/);
+});
+
+test('comm.ask / comm.ask_card: a quick-reply connector confirmation card is refused before sending', async () => {
+  const { fields: _f, answerers: _a, ...rest } = CONFIRM_FORM;
+  for (const verb of ['comm.ask', 'comm.ask_card']) {
+    const r = await run(tmpHome(), verb, { ...rest, options: ['确认执行', '取消'] });
+    assert.notEqual(r.code, 0, verb);
+    assert.match(r.err, /not a quick-reply card/, verb);
+    assert.equal(r.requests.filter((q) => q.method === 'POST').length, 0, verb);
+  }
+});
+
 test('split cards: wait for the group, remind at most once, then one complete answer', async () => {
   const home = tmpHome();
   const g = (i) => ({ group: { id: 'sdlc-1024', index: i, total: 2 } });

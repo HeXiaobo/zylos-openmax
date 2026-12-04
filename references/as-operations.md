@@ -23,7 +23,7 @@
 - IM upload requires a `conversationId` first (obtained from `comm.create_dm` / `comm.list_conversations`)
 - The `parentId` (folder node id) for KB upload comes from `kb.tree_roots` / `kb.node_children`; if omitted, it attaches to the KB root
 - `as.url` / `as.download` require an already-obtained `artifactId` or `artifact://` URI (usually from a previous `as.upload` response, or a reference someone else sent)
-- For the full parameter dependency tree, see [`SKILL.md` Efficiency Shortcuts > Parameter Resolution](../SKILL.md)
+- For the full parameter dependency tree, see [Message Context](message-context.md) "Parameter Resolution"
 
 ---
 
@@ -281,13 +281,13 @@ node src/cli/as.js as.resolve '{"uris":["artifact://art_a","artifact://art_b"]}'
 
 ## Relationship with SKILL.md
 
-This document is a Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible only for the **command mechanics** of the AS CLI (plus the unique "which path to choose" question of IM vs KB dual-mode). The following behavioral-surface content is **in SKILL.md** and is not repeated in this document:
+This document is a Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible only for the **command mechanics** of the AS CLI (plus the unique "which path to choose" question of IM vs KB dual-mode). The following behavioral-surface content is **in SKILL.md or the behavioral references it links** and is not repeated in this document:
 
-| Want to see | Which section of SKILL.md to go to |
+| Want to see | Where |
 |---|---|
-| Where to attach Lead experience distillation vs Worker task output | [Role Model](../SKILL.md) (the KB writing line) |
-| How the output of `as.upload` is passed to a Task via `contextPageIds` | [Efficiency Shortcuts > Context Passing](../SKILL.md) |
-| General error protection (do not curl direct-upload / do not bypass the CLI) | [Behavior Guardrails > Common Mistakes](../SKILL.md) |
+| Where to attach Lead experience distillation vs Worker task output | [Task Lifecycle > Role Model](task-lifecycle.md) (the KB writing line) |
+| How the output of `as.upload` is passed to a Task via `contextPageIds` | [Message Context > Context Passing](message-context.md) |
+| General error protection (do not curl direct-upload / do not bypass the CLI) | [Common Mistakes](common-mistakes.md) |
 
 ## AS-specific Notes
 

@@ -204,10 +204,13 @@ test('comm-bridge passes the message metadata wf_ref into formatInboundForC4', (
 
 // --- shipped Agent instructions (SKILL.md) ------------------------------------
 
-test('SKILL.md: <wf-context> is a hint only; the workflows records are authoritative', () => {
-  const SKILL = fs.readFileSync(fileURLToPath(new URL('../../SKILL.md', import.meta.url)), 'utf8');
+test('message-context.md: <wf-context> is a hint only; the workflows records are authoritative', () => {
+  // Since #868 the paragraph lives in references/message-context.md, linked from SKILL.md.
+  const CORE = fs.readFileSync(fileURLToPath(new URL('../../SKILL.md', import.meta.url)), 'utf8');
+  assert.match(CORE, /`<wf-context>`[^\n]*\]\(references\/message-context\.md\)/);
+  const SKILL = fs.readFileSync(fileURLToPath(new URL('../../references/message-context.md', import.meta.url)), 'utf8');
   const section = SKILL.split('**Workflow context (`<wf-context>`).**')[1]?.split('\n\n')[0] ?? '';
-  assert.ok(section, 'SKILL.md has no Workflow context section');
+  assert.ok(section, 'message-context.md has no Workflow context section');
   assert.match(section, /hint only/i);
   assert.match(section, /workflows[^.]*own records[^.]*source of truth/i);
 });

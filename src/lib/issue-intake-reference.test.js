@@ -12,6 +12,15 @@ import { formatInboundForC4 } from './message.js';
 const rawSkill = readFileSync(new URL('../../SKILL.md', import.meta.url), 'utf8');
 const flat = s => s.replace(/\s+/g, ' ');
 const skill = flat(rawSkill);
+// Since #868 these rules moved out of SKILL.md verbatim; SKILL.md links each file.
+const ref = name => flat(readFileSync(new URL(`../../references/${name}`, import.meta.url), 'utf8'));
+const replyCards = ref('reply-cards.md');
+const messageContext = ref('message-context.md');
+const taskLifecycle = ref('task-lifecycle.md');
+const commonMistakes = ref('common-mistakes.md');
+// The core plus every behavioral reference split out of it: "anywhere" checks scan all of them.
+const allSkill = [skill, replyCards, messageContext, taskLifecycle, commonMistakes,
+  ref('session-groups.md'), ref('conn-guardrails.md'), ref('access-control.md')].join(' ');
 
 function boundedSection(source, start, end) {
   const from = source.indexOf(start);
@@ -150,7 +159,7 @@ test('🔴 card rule itself is unchanged by the exemption', () => {
 });
 
 test('"A card asks only about its content" matches the 🔴 exemption', () => {
-  const rule = boundedSection(skill, '**A card asks only about its content.**', '**Do not write `required`.**');
+  const rule = boundedSection(replyCards, '**A card asks only about its content.**', '**Do not write `required`.**');
   assert.ok(rule.includes('after the work is done and handed back'));
   assert.ok(rule.includes('for an unsure request, after the part you could finish now is handed back'));
   assert.ok(rule.includes('never a card'));
@@ -158,9 +167,9 @@ test('"A card asks only about its content" matches the 🔴 exemption', () => {
 });
 
 test('old "every output is a task / ask even when simple" wording is gone', () => {
-  assert.ok(!skill.includes('is a task even when the output is short'));
-  assert.ok(!skill.includes('simple enough to finish in the conversation'));
-  assert.ok(!skill.includes('Is a task and does not reference an existing Issue'));
+  assert.ok(!allSkill.includes('is a task even when the output is short'));
+  assert.ok(!allSkill.includes('simple enough to finish in the conversation'));
+  assert.ok(!allSkill.includes('Is a task and does not reference an existing Issue'));
   assert.ok(intake.includes('ordinary wording, not an Issue decision'));
   assert.ok(intake.includes('"直接做"'), '"直接做" is listed as ordinary wording, not special-cased');
   assert.ok(intake.includes('Applies only to new **cross-team or cross-time work**'));
@@ -213,12 +222,12 @@ test('automation handoffs still route before generic Issue intake', () => {
 });
 
 test('no blanket "every task goes through intake" wording anywhere', () => {
-  assert.ok(!/every new task/i.test(skill), 'no "every new task …" rule');
-  assert.ok(!/always (run|send|ask)[^.]*intake/i.test(skill), 'no "always run the intake" rule');
-  assert.ok(!/\bin doubt\b[^.]*intake/i.test(skill), 'doubt goes to "Unsure which", not to the intake card');
+  assert.ok(!/every new task/i.test(allSkill), 'no "every new task …" rule');
+  assert.ok(!/always (run|send|ask)[^.]*intake/i.test(allSkill), 'no "always run the intake" rule');
+  assert.ok(!/\bin doubt\b[^.]*intake/i.test(allSkill), 'doubt goes to "Unsure which", not to the intake card');
   assert.ok(!/(two|both|several) signals/i.test(trigger), 'one signal is enough');
-  assert.ok(!skill.includes('new task first registers an Issue'));
-  assert.ok(!skill.includes('recognizes it as a work goal (not a simple Q&A)'));
+  assert.ok(!allSkill.includes('new task first registers an Issue'));
+  assert.ok(!allSkill.includes('recognizes it as a work goal (not a simple Q&A)'));
 });
 
 test('New-Issue Intake states exactly when it applies', () => {
@@ -227,11 +236,11 @@ test('New-Issue Intake states exactly when it applies', () => {
 });
 
 test('references and Complex Task Flow use the Trigger, not the old task/intake split', () => {
-  const refs = boundedSection(skill, '### Work Object References', '**Trigger (do this for every message)**');
+  const refs = boundedSection(messageContext, '## Work Object References', '## Efficiency Shortcuts');
   assert.ok(refs.includes('advance along the existing lifecycle; do not run New-Issue Intake for it.'));
   assert.ok(refs.includes('classify the rest of the message by the Trigger below; if it runs New-Issue Intake, the Project is already explicit'));
   assert.ok(refs.includes('(「proj://X 总结一下进度」 is quick work: answer it, no card.)'));
-  const complex = boundedSection(skill, '### Complex Task Flow', '2. **Resolve new-Issue intake');
+  const complex = boundedSection(taskLifecycle, '### Complex Task Flow', '2. **Resolve new-Issue intake');
   assert.ok(complex.includes('recognizes it as cross-team or multi-Agent work (not chat or quick single-Agent work)'));
 });
 
@@ -240,10 +249,10 @@ test('Common Mistakes, Guardrail #1 and the Onboarding exception still carry the
     '| Sending the Issue intake card for work one Agent can finish quickly in the conversation (read a doc, summarize, answer, look up, small edit, a short report, a small fix with its same-team-reviewed PR) | Do it directly; at most one plain-text line offering to track it |',
     '| Treating cross-team or cross-time work as quick because the first step is easy | Any collaboration or time-span signal (other teams / people / Agents, a PR another team must review, future deadline, several days, later acceptance) sends it through intake |',
   ]) {
-    assert.ok(skill.includes(row), `Common Mistakes lost: ${row}`);
+    assert.ok(commonMistakes.includes(row), `Common Mistakes lost: ${row}`);
   }
-  assert.ok(skill.includes('(Quick single-Agent work never reaches this step; see the Trigger in "Task Classification and Execution Flow".)'));
-  assert.ok(skill.includes("- **Exception — Onboarding**: the owner's first task in the onboarding DM is executed directly in the conversation without this intake, unless they explicitly ask for an Issue."));
+  assert.ok(taskLifecycle.includes('(Quick single-Agent work never reaches this step; see the Trigger in "Task Classification and Execution Flow".)'));
+  assert.ok(taskLifecycle.includes("- **Exception — Onboarding**: the owner's first task in the onboarding DM is executed directly in the conversation without this intake, unless they explicitly ask for an Issue."));
 });
 
 test('inbound instruction covers explicit tracking requests and the unsure path', () => {
@@ -251,4 +260,11 @@ test('inbound instruction covers explicit tracking requests and the unsure path'
   const instruction = flat(boundedSection(out, '<openmax-instruction>', '</openmax-instruction>'));
   assert.ok(instruction.includes('or that the human asks to track;'));
   assert.ok(instruction.includes('if unsure, do the part you can finish now, then offer in one plain-text line to track the rest.'));
+});
+
+test('SKILL.md links every reference the intake and flow rules moved to (#868)', () => {
+  for (const name of ['reply-cards.md', 'message-context.md', 'task-lifecycle.md', 'common-mistakes.md']) {
+    assert.ok(skill.includes(`](references/${name})`), `SKILL.md does not link ${name}`);
+  }
+  assert.ok(skill.includes('### Simple Task Flow') && skill.includes('### Complex Task Flow'), 'flow headings stay in the core');
 });

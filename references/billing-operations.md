@@ -8,6 +8,39 @@
 
 **Prerequisites**: none beyond a working OpenMax login. CLI: `node src/cli/billing.js <command> '<json>'` from the OpenMax directory.
 
+## Routing and replies
+
+Moved verbatim from SKILL.md "Credits, plan, renewal and per-Agent spend" (#868); the 🔴 rule also stays in SKILL.md.
+
+"还剩多少积分 / 什么套餐 / 哪天续费 / 哪个 Agent 花得最多 / 这个月花了多少" and the like, from **any** channel →
+`src/cli/billing.js` (`billing.overview`, `billing.spend`; Agent's own token, no usage credential).
+Read billing operations before the first call.
+
+- 🔴 **Only org Owners and admins get numbers, and the CLI decides it, not you.** Every call passes where
+  the question came from: in Workspace the exact `conversationId` + `messageId` from the asking message's
+  `<message-context conversation-id source-message-id>`; in an external IM channel `{"channel","endpoint"}` copied
+  verbatim from that message's own `reply via` line. Never pass a member id, name or role you inferred; never reuse
+  another person's message id or another chat's endpoint.
+- Workspace: Owner/admin askers are answered in DMs and groups. **External channels (d159): only a private chat
+  with your bound owner on that channel** (checked by the CLI, same rules as the ops-push owner DM lookup) and
+  only if your Workspace owner is an Owner/admin. Groups — even your owner asking in one — and anyone else get
+  「这类信息请到 Workspace 里问我，或找组织管理员」 (the `reply`), no numbers.
+  The CLI can only prove your owner messaged in that DM within 30 minutes, **not** that the current question came
+  from there: passing your owner's DM endpoint while answering any other conversation (a group, another person's DM,
+  another channel, or Workspace) would release the numbers — so only ever pass the asking message's own endpoint.
+- `allowed:false` → send its `reply` as-is, with **no** figures (not approximate, not from earlier answers or
+  memory). Only fix-and-retry for the parameter reasons listed in the reference. `verification_unavailable`
+  (server hiccup) has its own reply — "身份核验暂时不可用，请稍后再试 / identity check temporarily unavailable,
+  please retry" — never turn it into "ask an org admin". `owner_unverifiable` (lark / feishu private chat whose
+  log entry has no sender id at all — usually the app lacks the "get user ID" permission) has its own reply too;
+  send it as-is; the fix is granting that permission. Missing / incomplete owner binding → the fixed reply.
+- `billing.spend` with `complete:false`: totals, ranking and categories all cover only `covered_from`–`covered_to`;
+  say which period they cover and do not call anyone "the top spender" of the full range. If that covered span is
+  empty (`covered_from` = `covered_to`), it does **not** mean zero spend — say the data could not be fully read.
+- Read-only: buying credits, upgrading the plan, seats and auto top-up are web-only — reply with
+  `billing.links` (`credit_page_url`), never attempt them yourself.
+- Each call is audit-logged locally; don't fabricate or skip calls to "save time" — no CLI call, no numbers.
+
 ## Who gets numbers
 
 Only an org **Owner** (`org-owner`) or **admin** (`org-admin`). The CLI decides this itself before it reads any billing data; you pass where the question came from, never who you think asked.

@@ -2446,9 +2446,13 @@ test('conn.invoke 群聊闸关闭：ownerScope 未知 + 群聊 → 不为闸刷�
 
 test('docs pin: Agent-facing docs follow GROUP_PERSONAL_CONNECTOR_GUARD_ENABLED', () => {
   const read = (rel) => fs.readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-  const skill = read('../../SKILL.md');
+  // SKILL.md keeps the conversationId rule; the connector rules moved to
+  // references/conn-guardrails.md (#868).
+  const core = read('../../SKILL.md');
+  const skill = read('../../references/conn-guardrails.md');
   const ops = read('../../references/conn-operations.md');
-  assert.match(skill, /In an OpenMax conversation, also pass `conversationId`/);
+  assert.match(core, /In an OpenMax conversation, also pass `conversationId`/);
+  assert.match(core, /\]\(references\/conn-guardrails\.md\)/);
   if (GROUP_PERSONAL_CONNECTOR_GUARD_ENABLED) {
     // Guard on: restore the 2.27.1 text (see the comment above the constant in conn.js).
     assert.match(skill, /\*\*Personal connectors are for direct messages only\.\*\*/);

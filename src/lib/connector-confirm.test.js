@@ -10,11 +10,12 @@ import {
   CONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS, DIGEST_MISMATCH_USER_TEXT,
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
   EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
+  confirmCardTemplate, CONFIRM_FIELD_KEY,
 } from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
 } from './pending-question.js';
-import { paramsDigest } from './conn-effect.js';
+import { classifyEffect, paramsDigest } from './conn-effect.js';
 
 const T0 = Date.parse('2026-11-23T10:00:00.000Z');
 const iso = (ms) => new Date(ms).toISOString();
@@ -199,12 +200,24 @@ test('irreversible: confirmation_required names the marker; a valid card lets it
 // --- card shape -------------------------------------------------------------
 
 test('confirmCardProblem: well-formed card passes; each broken field is named', () => {
-  const ok = { askedOf: 'u-req', meta: { actions: [A(P1)] }, card: { options: CONFIRM_OPTIONS.map((label) => ({ label })) } };
+  const field = (o = {}) => ({ key: 'confirm', label: 'Q', required: true, allow_other: false, options: CONFIRM_OPTIONS.map((label) => ({ label })), ...o });
+  const ok = { askedOf: 'u-req', meta: { actions: [A(P1)] }, card: { answerers: ['u-req'], fields: [field()] } };
+  const withField = (o) => ({ ...ok, card: { ...ok.card, fields: [field(o)] } });
   assert.equal(confirmCardProblem(ok), null);
-  assert.equal(confirmCardProblem({ ...ok, card: { options: [...CONFIRM_OPTIONS] } }), null);
-  assert.match(confirmCardProblem({ ...ok, askedOf: ['u-req'] }), /ONE member/);
-  assert.match(confirmCardProblem({ ...ok, card: { options: [{ label: '取消' }, { label: '确认执行' }] } }), /options/);
-  assert.match(confirmCardProblem({ ...ok, card: { options: [{ label: '确认执行' }] } }), /options/);
+  assert.equal(confirmCardProblem({ ...ok, interactionType: 'form' }), null);
+  assert.equal(confirmCardProblem(withField({ options: [...CONFIRM_OPTIONS] })), null);
+  assert.equal(confirmCardProblem({ ...ok, askedOf: ['u-req'] }), null, 'a one-element list names one member');
+  assert.match(confirmCardProblem({ ...ok, askedOf: ['u-req', 'u-2'] }), /ONE member/);
+  assert.match(confirmCardProblem({ ...ok, card: { ...ok.card, answerers: undefined } }), /answerers must be exactly/);
+  assert.match(confirmCardProblem({ ...ok, card: { ...ok.card, answerers: ['u-2'] } }), /answerers must be exactly/);
+  assert.match(confirmCardProblem({ ...ok, card: { ...ok.card, group: { id: 'g', index: 1, total: 2 } } }), /group/);
+  assert.match(confirmCardProblem(withField({ options: [{ label: '取消' }, { label: '确认执行' }] })), /options/);
+  assert.match(confirmCardProblem(withField({ options: [{ label: '确认执行' }] })), /options/);
+  assert.match(confirmCardProblem(withField({ key: 'x' })), /key "confirm"/);
+  assert.match(confirmCardProblem(withField({ required: false })), /required: true/);
+  assert.match(confirmCardProblem(withField({ allow_other: undefined })), /allow_other: false/);
+  assert.match(confirmCardProblem(withField({ type: 'text' })), /single-choice/);
+  assert.match(confirmCardProblem(withField({ max_select: 2 })), /single-choice/);
   assert.match(confirmCardProblem({ ...ok, meta: { actions: [] } }), /meta\.actions/);
   assert.match(confirmCardProblem({ ...ok, meta: {} }), /meta\.actions/);
   for (const k of ['app', 'action', 'connectionId', 'summary', 'digest']) {
@@ -212,7 +225,20 @@ test('confirmCardProblem: well-formed card passes; each broken field is named', 
     assert.match(confirmCardProblem({ ...ok, meta: { actions: [a] } }), new RegExp(`\\.${k} is required`));
   }
   assert.match(confirmCardProblem({ ...ok, meta: { actions: [A(P1, { digest: 'abc' })] } }), /sha256/);
-  assert.match(confirmCardProblem({ ...ok, interactionType: 'form' }), /choice card/);
+  // OPENM-1667: a quick-reply card has no answerers, so in a group anyone
+  // could close it; it is refused as a confirmation card.
+  const quick = { askedOf: 'u-req', meta: { actions: [A(P1)] }, card: { options: CONFIRM_OPTIONS.map((label) => ({ label })) } };
+  assert.match(confirmCardProblem(quick), /not a quick-reply card/);
+  assert.match(confirmCardProblem({ ...ok, interactionType: 'choice' }), /not a quick-reply card/);
+});
+
+test('confirmCardTemplate: the card conn.confirm_prepare returns passes the shape check as is', () => {
+  const t = confirmCardTemplate('u-req', [A(P1)]);
+  const { kind, askedOf, meta, ...rest } = t;
+  assert.equal(kind, CONNECTOR_CONFIRM_KIND);
+  assert.deepEqual(t.answerers, ['u-req']);
+  assert.equal(t.fields[0].key, CONFIRM_FIELD_KEY);
+  assert.equal(confirmCardProblem({ askedOf, meta, card: rest }), null);
 });
 
 // --- gate ---------------------------------------------------------------------
@@ -624,6 +650,55 @@ test('recordConfirmReceipt: ignoredReceipts is bounded', () => {
   assert.equal(rec.ignoredReceipts.at(-1).actorMemberId, 'u-14');
 });
 
+// --- OPENM-1667: the form confirmation card ---------------------------------
+
+function formCard(file, { id = 'mf', askedOf = ['u-req'], actions = [A(P1)] } = {}) {
+  recordPendingQuestion({
+    kind: CONNECTOR_CONFIRM_KIND, interactionType: 'form', askedOf, conversationId: 'conv-1', cardMessageId: id,
+    fields: { confirm: ['opt_a', 'opt_b'] }, questions: { confirm: { label: 'Q', required: true, allowOther: false, optionKeys: ['', ''], optionLabels: [...CONFIRM_OPTIONS] } },
+    askedAt: iso(T0), meta: { actions },
+  }, { file });
+}
+const formFacts = (o = {}) => facts({ interactionType: 'form', cardMessageId: 'mf', selectedActionIds: ['opt_a'], selectedCount: 1, otherSelected: [], ...o });
+
+test('form card: the requester submitting 确认执行 is recorded and the gate passes', () => {
+  const f = tmpFile(); formCard(f);
+  const out = recordConfirmReceipt(formFacts(), { now: T0 + 91_000, file: f });
+  assert.equal(out.source, 'receipt');
+  assert.equal(out.optionIndex, 0);
+  assert.equal(out.actionId, 'opt_a');
+  const ok = checkConfirmation({ confirmation: 'mf', call: call(P1), now: T0 + 100_000, file: f });
+  assert.equal(ok.mode, 'card');
+  assert.equal(ok.confirmer, 'u-req');
+});
+
+test('form card: 取消 → not_confirmed; anything but exactly one known option → not confirmed', () => {
+  let f = tmpFile(); formCard(f);
+  assert.equal(recordConfirmReceipt(formFacts({ selectedActionIds: ['opt_b'] }), { file: f }).optionIndex, 1);
+  rejects(() => checkConfirmation({ confirmation: 'mf', call: call(P1), now: T0 + 100_000, file: f }), 'confirmation_invalid', 'not_confirmed');
+  for (const o of [{ selectedActionIds: [] }, { selectedActionIds: ['opt_a', 'opt_b'], selectedCount: 2 }, { selectedActionIds: ['opt_zz'] }, { otherSelected: ['confirm'] }]) {
+    f = tmpFile(); formCard(f);
+    assert.equal(recordConfirmReceipt(formFacts(o), { file: f }).optionIndex, -1, JSON.stringify(o));
+    rejects(() => checkConfirmation({ confirmation: 'mf', call: call(P1), now: T0 + 100_000, file: f }), 'confirmation_invalid', 'not_confirmed');
+  }
+});
+
+test('form card: a non-requester submit (only possible in a DM, where answerers are dropped) is ignored, never the answer', () => {
+  const f = tmpFile(); formCard(f);
+  assert.equal(recordConfirmReceipt(formFacts({ actorMemberId: 'u-other' }), { file: f }).ignored, true);
+  assert.equal(findPendingQuestion('mf', { file: f }).outcome, undefined);
+  rejects(() => checkConfirmation({ confirmation: 'mf', call: call(P1), now: T0 + 100_000, file: f }), 'confirmation_invalid', 'answerer_not_asked');
+});
+
+test('form / choice receipt that does not match the card type writes nothing', () => {
+  let f = tmpFile(); formCard(f);
+  assert.equal(recordConfirmReceipt(formFacts({ interactionType: undefined }), { file: f }), null);
+  assert.equal(findPendingQuestion('mf', { file: f }).outcome, undefined);
+  f = tmpFile(); card(f);
+  assert.equal(recordConfirmReceipt(facts({ interactionType: 'form' }), { file: f }), null);
+  assert.equal(findPendingQuestion('m1', { file: f }).outcome, undefined);
+});
+
 test('gate: requesterMemberId is required for every confirmed call (card and external) → requester_missing', () => {
   const f = tmpFile(); card(f, { outcome: receiptOutcome() });
   for (const requesterMemberId of [undefined, '', '  ']) {
@@ -796,4 +871,33 @@ test('expiry notice: rendered with the bridge\'s empty System sender id, it read
   assert.doesNotMatch(body, /System \(/);
   assert.doesNotMatch(body, /<message-context/);
   assert.match(body, /\n {2}- 草帽 89 → 80/);
+});
+
+// --- [READ-ONLY] marker vs the gate (acceptance #903) -------------------------------
+
+test('[READ-ONLY] managed POST is a read the gate lets through; with [IRREVERSIBLE] it is a write and always confirmed', () => {
+  const on = resolveConfirmPolicy({ enabled: true, scope: 'all' });
+  const off = resolveConfirmPolicy(undefined);
+  const call = { slug: 'tiktok-shop' };
+  const classify = (description, credentialSource = 'managed') => {
+    const actionDef = { method: 'POST', url_template: 'https://{shop_host}/x/search', description };
+    const { effect } = classifyEffect({ mode: 'direct', credentialSource, action: 'tiktok_shop_x/search', actionDef });
+    return { effect, irreversible: irreversibleCall({ actionDef, params: {}, catalog: [] }) };
+  };
+  const ro = classify('[READ-ONLY] Search creators.');
+  assert.deepEqual(ro, { effect: 'read', irreversible: false });
+  assert.equal(gateDecision(on, ro.effect, call, { irreversible: ro.irreversible }), 'read');
+  // Same action on a custom connector: write → confirm.
+  const custom = classify('[READ-ONLY] Search creators.', 'custom');
+  assert.equal(custom.effect, 'write');
+  assert.equal(gateDecision(on, custom.effect, call, { irreversible: custom.irreversible }), 'confirm');
+  // [READ-ONLY] + [IRREVERSIBLE]: write, irreversible, confirmed even with the switch off.
+  const both = classify('[READ-ONLY] [IRREVERSIBLE] Claims the result set.');
+  assert.deepEqual(both, { effect: 'write', irreversible: true });
+  assert.equal(gateDecision(on, both.effect, call, { irreversible: both.irreversible }), 'confirm');
+  assert.equal(gateDecision(off, both.effect, call, { irreversible: both.irreversible }), 'confirm');
+  // Lower-case [irreversible] counts too (write markers are case-insensitive).
+  const lower = classify('[READ-ONLY] [irreversible] Claims the result set.');
+  assert.deepEqual(lower, { effect: 'write', irreversible: true });
+  assert.equal(gateDecision(off, lower.effect, call, { irreversible: lower.irreversible }), 'confirm');
 });
