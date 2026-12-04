@@ -1,6 +1,6 @@
 {
   "name": "zylos-openmax",
-  "version": "2.40.1",
+  "version": "2.40.2",
   "description": "OpenMax native communication and service integration",
   "type": "module",
   "main": "src/comm-bridge.js",
