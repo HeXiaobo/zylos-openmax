@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Summary
 
+- **Upstream v2.40.0 merged.** Includes the upstream changes below; fork patches from v2.39.1 are retained.
 - **Tables and charts in cards (#335, #341, #343).** The Agent is taught to put GFM tables and `chart` blocks (line / bar / pie) in card bodies, with the server's limits, a total row in every table that adds up, never dropping a field on its own (wide tables are split), ratios recomputed in total rows and shares that add up to exactly 100%. A `[CARD]` without options is now a display card (`interaction_type: "display"`). Long ordinary replies are no longer cut inside a table or a fenced block. Needs the server releases that accept tables, chart blocks and display requests; until then such cards are refused by the server.
 - **HTML knowledge base pages (#332).** `kb.page_create` / `kb.page_content_write` take `format: "html"` and `bodyFile`, print the page's `read_url`, and pages can be read back to a file (`saveTo`). Needs the matching cws-core and cws-kb releases.
 - **Signed multipart uploads (#337).** `multipart_form` uploads now work on connections that require request signing (TikTok Shop product images); new client capability `request_signing_multipart`.
