@@ -29,7 +29,7 @@ import { parseEndpoint } from '../lib/message.js';
 import { contextMetadata, fitsContextDataLimit } from '../lib/message-context.js';
 import { invokeDirect, resolveActionDef, resolveCredential, unknownActionError } from '../lib/direct-exec.js';
 import {
-  appendEffectLog, classifyEffect, paramsDigest, readEffectLog, summarizeEffectLog,
+  appendEffectLog, classifyEffect, paramsDigest, readEffectLog, readOnlyMarkerCandidate, summarizeEffectLog,
 } from '../lib/conn-effect.js';
 import {
   CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmPolicyLoosening, createExternalConfirmRecord,
@@ -1693,10 +1693,28 @@ export const externalC4Reader = {
   },
 };
 
+// [READ-ONLY] needs the connection's credential source, which an index entry
+// written before it was recorded (or by a sparse WS event) lacks; conn.list /
+// conn.status do not write the index. Mirroring the credential_mode self-heal:
+// when the source is missing on a direct connection AND this action could be
+// released by the marker, refresh the index ONCE and re-read the entry. A
+// failed refresh, or a source still missing after it, leaves the entry as is:
+// the marker is then not trusted (write), never an extra error.
+async function healCredentialSource(entry, actionDef, { mode, orgId, agentId }) {
+  if (!entry || entry.credentialSource != null || mode !== 'direct' || !readOnlyMarkerCandidate(actionDef)) return entry;
+  try {
+    await refreshIndex(orgId, agentId);
+    return readIndex(indexPathForOrg(orgId)).connections[entry.id] || entry;
+  } catch {
+    return entry;
+  }
+}
+
 async function applyConnectorGate(trace, { actionDef, catalog = null }) {
+  if (trace.entry) trace.entry = await healCredentialSource(trace.entry, actionDef, { mode: trace.mode, orgId: trace.orgId, agentId: trace.agentId });
   const entry = trace.entry || {};
   const callParams = params.params || {};
-  const cls = classifyEffect({ mode: trace.mode, slug: entry.slug, action: params.action, actionDef, params: callParams });
+  const cls = classifyEffect({ mode: trace.mode, credentialSource: entry.credentialSource ?? null, slug: entry.slug, action: params.action, actionDef, params: callParams });
   Object.assign(trace, { classified: true, effect: cls.effect, basis: cls.basis, verb: cls.verb });
   const policy = orgConfirmPolicy(trace.orgId);
   trace.policy = policy;
@@ -1753,7 +1771,7 @@ function effectLogFields(trace, result, error) {
   if (!trace.classified) {
     // Never reached the gate (resolution / credential / catalog failure,
     // needs_selection, unsupported mode): still classify by what is known.
-    const cls = classifyEffect({ mode: trace.mode, slug: entry.slug, action: params.action, actionDef: null, params: params.params || {} });
+    const cls = classifyEffect({ mode: trace.mode, credentialSource: entry.credentialSource ?? null, slug: entry.slug, action: params.action, actionDef: null, params: params.params || {} });
     Object.assign(trace, { effect: cls.effect, basis: cls.basis, verb: cls.verb });
   }
   let policy = trace.policy;
@@ -1899,8 +1917,9 @@ async function runConfirmPrepare() {
         throw Object.assign(unknownActionError(a.action), { action_index: i });
       }
     }
+    entry = await healCredentialSource(entry, actionDef, { mode: entry.credentialMode, orgId, agentId });
     const p = a.params || {};
-    const cls = classifyEffect({ mode: entry.credentialMode, slug: entry.slug, action: a.action, actionDef, params: p });
+    const cls = classifyEffect({ mode: entry.credentialMode, credentialSource: entry.credentialSource ?? null, slug: entry.slug, action: a.action, actionDef, params: p });
     const irreversible = irreversibleCall({ actionDef, params: p, catalog });
     const decision = gateDecision(policy, cls.effect, { slug: entry.slug, applicationId: entry.applicationId, connectionId: entry.id }, { irreversible });
     out.push({
