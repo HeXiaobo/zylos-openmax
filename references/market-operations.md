@@ -151,6 +151,16 @@ When your owner asks you in chat to create a skill or an expert template for the
 4. `service: not running` with no `module: OFF` line: comm-bridge has not started the module (no org configured, a configuration error, or it gave up after repeated crashes). Look for `[market]` lines in the `zylos-openmax` pm2 log; a configuration error names the field, never its value.
 5. `client version: TOO OLD`: new orders wait until the owner runs `zylos upgrade openmax`.
 
+**Uninstalling openmax: where market content goes and how to get it back.** Only `zylos uninstall openmax` (or `zylos remove openmax`) runs the pre-uninstall hook; `zylos upgrade openmax`, including `--branch` reinstalls of the same version, never does. The hook stops `zylos-openmax`, revokes the module's Dashboard API key and removes the four `market-template-N` shard declarations, then moves (never deletes) market content:
+- each market-managed skill `~/zylos/.claude/skills/market--<slug>/` → `~/zylos/components/openmax/market/quarantine/market--<slug>/<version_no>-<skill_version_id>/` (`.2`, `.3`, … if that name is taken; earlier copies are never replaced);
+- each expert template `~/zylos/components/openmax/market/templates/<adoption_id>/` → `~/zylos/components/openmax/market/quarantine/<adoption_id>/` (`.<timestamp>` suffix if taken).
+
+To restore a skill, move its directory back: `mv ~/zylos/components/openmax/market/quarantine/market--<slug>/<dir> ~/zylos/.claude/skills/market--<slug>`. Templates are not restored by moving them back: the module writes a template only on a market order, and a reinstall starts a new install epoch that quarantines any adoption directory it finds. After openmax is installed again, adopt the template again in the market; the quarantined copy is kept for inspection.
+
+The quarantine lives in the openmax data directory. `zylos uninstall openmax --purge` (or answering yes to "Also remove data directory?") deletes it with everything else, so copy `~/zylos/components/openmax/market/quarantine/` elsewhere first if the content may be needed. `--yes` alone keeps the data directory.
+
+The `client_uninstalled` report to the market is best effort: it is abandoned after 10 seconds, a failed org is only logged, and the hook always exits 0, so a market outage never blocks the uninstall (zylos also continues when a pre-uninstall hook fails). If the state lock is still held after the service is stopped, content is left in place and the hook says so.
+
 ## Expert template manifest
 
 A JSON object; unknown keys are refused. Lengths count characters (a CJK

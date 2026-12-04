@@ -94,6 +94,18 @@ test('pre-uninstall bounds the report and leaves content in place while the lock
   again.state.close();
 });
 
+test('a failed client_uninstalled report does not block the uninstall', async (t) => {
+  const s = await setup(t, { status: 500, json: { error: 'boom' } });
+  s.state.close();
+  const lines = [];
+  const ok = await preUninstall({ env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: (l) => lines.push(l), stop: () => {}, sync: () => {} });
+  assert.equal(ok, true);
+  assert.ok(!fs.existsSync(path.join(s.skillsDir, 'market--demo')));
+  assert.ok(fs.existsSync(path.join(QDIR(s.dataDir), '.market-managed')), 'the skill is still quarantined');
+  assert.ok(fs.existsSync(path.join(s.dataDir, 'quarantine', ADOPTION, 'inject.md')), 'the template is still quarantined');
+  assert.ok(lines.some((l) => /client_uninstalled not reported/.test(l)), 'the failure is only logged');
+});
+
 test('pre-uninstall revokes the Dashboard API key after stopping the service and removes its file', async (t) => {
   const s = await setup(t, (req) => ({ status: 200, json: { results: req.json.items.map((_, index) => ({ index, outcome: 'recorded' })) } }));
   s.state.close();
