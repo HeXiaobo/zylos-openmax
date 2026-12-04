@@ -73,6 +73,6 @@ Outside an OpenMax conversation (Lark, WhatsApp, scheduled tasks, automations), 
 
 **Earlier results do not outlive the authorization.** When a connection has been revoked or has expired, do not repeat, quote, summarize or rely on anything you fetched through it earlier in the conversation — not even labelled as a snapshot; reply only with the not-authorized / re-authorize guidance above. On a repeat question about that app, check it again (`conn.check`) instead of answering from the earlier result.
 
-**Talk to the user like a person, not a log** (the core rule in SKILL.md, for connectors): never show status codes, error codes, command names or internal words (`403`, `409`, `needs_selection`, `not_authorized`, `connection_id`, `conn.check`, state names, …) in replies; translate them into one plain sentence. Not「conn.check notion = not_authorized」but「Notion 还没有授权给我，授权后我就能继续。」
+**Talk to the user like a person, not a log.** Never show status codes, error codes or internal words (`403`, `409`, `needs_selection`, `connection_id`, state names, …) in replies; translate them into one plain sentence.
 
 When an owner authorizes a new connection to you, you also receive a proactive **`🔌 [Connection authorized]`** session notice naming the app — that is your cue it is ready; act on it with the same `conn.*` flow (no need to wait to be asked again).

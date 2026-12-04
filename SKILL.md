@@ -182,11 +182,9 @@ the work is done or handed back, still follows the test above.
 
 **Personal contact details go to a DM (hard rule):** never collect them on a group card. Never ask for a password, key, token or code on any card.
 
-🔴 **Talk like a person, not a log, in every reply.** No command or field names (`conn.check`, `comm.send`, `connection_id`), status or error codes (`403`, `409`), internal state values (`not_authorized`, `needs_selection`) or internal IDs unless asked for them; say it in one plain sentence.
-
 ## Session Groups and Sending
 
-🔴 **Every message you send goes through `c4-send.js openmax '<endpoint>'`** — text, `[MEDIA:…]`, `[CARD]`, `[STRUCTURED]`. Never use the deprecated `comm.send` / `comm.send_card` / `comm.ask` / `comm.ask_card`.
+🔴 **Every message you send goes through `c4-send.js openmax '<endpoint>'`** — text, `[MEDIA:…]`, `[CARD]`, `[STRUCTURED]`. It records the message in C4 and checks which thread owns the conversation. `comm.send` / `comm.send_card` / `comm.ask` / `comm.ask_card` are deprecated (warning in 2.35.x, removed in 2.36.0). The other `comm.*` commands (create a DM or group, history, members, `comm.answered`, `comm.pending`, …) are unchanged.
 
 Any conversation other than your own is sent by its own thread (ask it by `internal`): read [Session Groups](references/session-groups.md) first.
 
@@ -297,7 +295,8 @@ COCO_ORG_ID=<org-context org-id> node .../kb.js ...
 
 - The `org_id` binds to the **current** message ONLY — take it fresh from the message you are handling and prefix
   per-call. **NEVER** store it in a long-lived / shared / global slot (no global env mutation like
-  `process.env.COCO_ORG_ID=...`, no shared file such as a conv-org map): that reintroduces cross-org races. Bind it, don't cache it.
+  `process.env.COCO_ORG_ID=...`, no shared file such as a conv-org map): that reintroduces cross-org races. Claude
+  processes messages serially, so the current message's org is unambiguous — bind it, don't cache it.
 - **Single-org deployments need no prefix** — it resolves automatically. No wrapper script.
 
 ## State Machine
