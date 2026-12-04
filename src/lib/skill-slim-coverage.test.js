@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { MAP_PATH, REWORDED_PATH, checkMap, readReworded, skillFiles } from '../../scripts/gen-skill-rule-map.mjs';
+import { MAP_PATH, REWORDED_PATH, RULE_COUNT, checkMap, readReworded, skillFiles } from '../../scripts/gen-skill-rule-map.mjs';
 
 // #868 split SKILL.md into an always-loaded core and on-demand references.
 // These guards keep the split honest: the core stays small, keeps its hard
@@ -131,9 +131,9 @@ test('relative links in SKILL.md and the references point to files that exist', 
 });
 
 test('every rule of the pre-split SKILL.md is still in the file the rule map names', () => {
-  const { rows, lost } = checkMap(read(MAP_PATH), read, readReworded(new URL('.', root).pathname));
-  assert.ok(rows > 600, `rule map has only ${rows} rows`);
-  assert.deepEqual(lost, [], `a migrated rule changed or disappeared. Restore it; or, if the rewording is deliberate, declare it in ${REWORDED_PATH} ({rule, old: the Hash above, file, text: the new line verbatim, why}), run node scripts/gen-skill-rule-map.mjs and commit the edit, the entry and the map diff together (steps: header of scripts/gen-skill-rule-map.mjs)`);
+  const { rows, lost } = checkMap(read(MAP_PATH), read, readReworded(new URL('.', root).pathname), { expectRows: RULE_COUNT });
+  assert.equal(rows, RULE_COUNT, `rule map has ${rows} rows, expected ${RULE_COUNT} (rows are never deleted)`);
+  assert.deepEqual(lost, [], `a migrated rule changed or disappeared. Restore it; or, if the change is deliberate, declare it in ${REWORDED_PATH}: a rewording as {rule, old: the Hash above, file, text: the new line verbatim, why}, a removal as {rule, old: the Hash above, removed: true, why}; then run node scripts/gen-skill-rule-map.mjs and commit the edit, the entry and the map diff together. Never delete or renumber a map row by hand (steps: header of scripts/gen-skill-rule-map.mjs)`);
 });
 
 // The description alone decides whether the skill loads for most messages
