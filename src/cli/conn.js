@@ -1582,7 +1582,8 @@ function connectionListOf(resp) {
 //
 // TO RESTORE: set this to true, and put the Agent-facing docs back (the docs
 // pin in conn.test.js switches with this constant and fails until you do):
-//   - SKILL.md, after the `conn.invoke` reflex step 4, the paragraph
+//   - references/conn-guardrails.md (moved out of SKILL.md by #868), after the
+//     `conn.invoke` reflex step 4, the paragraph
 //     "**Personal connectors are for direct messages only.** …" (2.27.1 text);
 //   - references/conn-operations.md, the section
 //     "### Personal connectors — direct messages only (`conversationId`)" and

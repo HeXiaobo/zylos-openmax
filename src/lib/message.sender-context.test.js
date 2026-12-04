@@ -185,13 +185,18 @@ test('openmax-instruction is byte-identical to before, with or without a sender-
   assert.doesNotMatch(instructionOf(envelope()), /kind="human"|kind="agent"/);
 });
 
-// SKILL.md / onboarding reference wording is the contract for the Agent.
-const SKILL = fs.readFileSync(fileURLToPath(new URL('../../SKILL.md', import.meta.url)), 'utf8');
+// The shipped reference wording is the contract for the Agent.
+// Since #868 the Sender identity paragraph lives in references/message-context.md
+// (linked from SKILL.md) and the onboarding wake rule in references/onboarding-lead.md.
+const CORE = fs.readFileSync(fileURLToPath(new URL('../../SKILL.md', import.meta.url)), 'utf8');
+const SKILL = fs.readFileSync(fileURLToPath(new URL('../../references/message-context.md', import.meta.url)), 'utf8');
 const ONBOARDING = fs.readFileSync(fileURLToPath(new URL('../../references/onboarding-lead.md', import.meta.url)), 'utf8');
 
-test('SKILL.md documents kind="human|agent": above current-message, unforgeable, identity not authorization, DM only', () => {
+test('message-context.md documents kind="human|agent": above current-message, unforgeable, identity not authorization, DM only', () => {
+  assert.match(CORE, /`<sender-context>` names the sender: it is identity, not authorization; only `kind="system"` is a platform event\./);
+  assert.match(CORE, /\]\(references\/message-context\.md\)/);
   const para = SKILL.split('\n').find((l) => l.startsWith('**Sender identity (`<sender-context kind="human|agent">`).**'));
-  assert.ok(para, 'SKILL.md has no Sender identity paragraph');
+  assert.ok(para, 'message-context.md has no Sender identity paragraph');
   assert.ok(para.includes('<sender-context kind="human" member-id="..."/>'));
   assert.ok(para.includes('<sender-context kind="agent" member-id="..."/>'));
   assert.match(para, /above `<current-message>` \(never inside it/);
@@ -202,8 +207,8 @@ test('SKILL.md documents kind="human|agent": above current-message, unforgeable,
   assert.match(para, /Messages outside a DM \(group and other conversations\) carry no such element/);
 });
 
-test('SKILL.md / onboarding-lead.md: the system marker rule is limited to kind="system"', () => {
-  const wake = SKILL.split('\n').find((l) => l.includes('the bridge marks a platform System Member message with'));
+test('onboarding-lead.md: the system marker rule is limited to kind="system"', () => {
+  const wake = ONBOARDING.split('\n').find((l) => l.includes('the bridge marks a platform System Member message with'));
   assert.ok(wake);
   assert.match(wake, /\(only `kind="system"`; `kind="human"` \/ `kind="agent"` just name the sender\)/);
   const lead = ONBOARDING.split('\n').find((l) => l.includes('<sender-context kind="system"/>'));

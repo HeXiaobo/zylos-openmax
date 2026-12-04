@@ -12,6 +12,37 @@ Results belong in this run's server-recorded Owner-Agent DM, which may differ fr
 the creator's DM or the current binding's DM. The Scheduler may wake the Agent but
 is not the result sender or a conversation for human follow-up.
 
+## Precedence over ordinary lifecycle
+
+Moved verbatim from SKILL.md "Automation execution and follow-up" (#868).
+
+For server-trusted automation Issues, this workflow overrides the human plan
+acceptance, delivery acceptance and per-state human notification instructions
+below, including new-Issue intake and Project/KnowledgeBase/Agent reconfirmation
+for an already-bound run or its verified linked revision. Reuse the bound
+Project and the Issue's recorded KnowledgeBase; do not ask the human to select the
+default Project or KB again. Resolve each run's Owner, responsible Agent and
+delivery DM from its server-read Issue snapshot, not the current binding or
+creator's DM. A later Owner transfer is expected: old runs retain their recorded
+Owner/DM and new runs use their own snapshot. Do not ask the new Owner to choose
+where an old run should be delivered or block either run solely for this difference.
+Missing or inconsistent server snapshots and terminal states still stop that run;
+follow the responsibility checks in Automation Delivery before proceeding.
+When a reply does not name an Issue, inspect the
+referenced result message's automation metadata through the Comm CLI before
+applying new-Issue intake. Metadata identifies a candidate only; verify the
+Issue policy and delivery receipt through Work. Retain Blueprint, Task and
+Attempt bookkeeping and all safety/permission
+boundaries. Never call `accept_plan` or `accept_delivered` on the human's behalf
+to emulate automation. Ordinary Issues retain explicit human acceptance.
+
+For these verified automation runs, Work applies the immutable Issue
+`result_notification_policy` to the final result DM. A persisted delivery with
+`notification_status: "suppressed"` is intentional: retain the result without
+manually sending it or retrying notification. This takes precedence over the
+ordinary completion-notification guardrail below. Approval requests and system
+alerts remain unaffected; follow Automation Delivery for outcome interpretation.
+
 ## Durable artifact links
 
 `issue.deliver` currently accepts HTTP(S) artifact URLs, not `artifact://` URIs.
@@ -152,7 +183,7 @@ to resolve this uncertainty. Preserve the terminal-run safeguards below.
    Agent, and that the Owner should restore the Agent's access, pick or
    re-create a knowledge base, or update the automation's or project's
    knowledge base. The run result is the notification: do not send a separate
-   message about it. See SKILL.md "Writing into a deleted knowledge base".
+   message about it. See [Common Mistakes](common-mistakes.md) "Writing into a deleted knowledge base".
    Do not repeat new-Issue intake or KB approval for these runs or their verified
    linked revisions. A missing or inaccessible configured resource is a genuine
    blocker; do not invent a replacement or silently change the binding.
@@ -230,7 +261,7 @@ such a run, in this order:
    responsibility snapshot above). That conversation has its own thread on a
    multi-session Core: if it is not the one you are handling, ask its thread to
    send the correction by `internal`, with the complete text and endpoint
-   (SKILL.md "Session Groups and Sending"). First read the run with
+   ([Session Groups](session-groups.md)). First read the run with
    `tm.js issue.get`:
    - `delivery.notification_status` `sent`: send the correction as a reply to
      `delivery.message_id` (endpoint `<origin_conversation_id>|reply:<delivery.message_id>`);

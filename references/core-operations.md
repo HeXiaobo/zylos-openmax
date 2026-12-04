@@ -26,7 +26,7 @@
 - Any command carrying `orgId` must be preceded by `core.me` or `core.org_switch` to confirm scope
 - `core.invitation_create` requires calling `core.role_list` first to obtain the `role_id`
 - `core.invitation_accept` requires the `token` from the invitation link; you cannot fabricate it yourself
-- For the full parameter dependency tree, see [`SKILL.md` Efficiency Shortcuts > Parameter Resolution](../SKILL.md)
+- For the full parameter dependency tree, see [Message Context](message-context.md) "Parameter Resolution"
 
 ---
 
@@ -242,16 +242,51 @@ rejected. Keep org/project/pageSize fixed when reading subsequent numbered pages
 An absent member is only confirmed after a complete, consistent traversal; missing
 metadata, changed totals or a failed page mean the lookup is incomplete.
 
+## Frontend Links (Frontend URL Patterns)
+
+Moved verbatim from SKILL.md (#868).
+
+When sharing Workspace resource links, **you must** prepend the `/workspace` prefix (Next.js `basePath`, see `cws-fe/apps/web/src/lib/base-path.ts`). Assembling the BFF path directly will 404.
+
+| Resource | URL template | Source |
+|---|---|---|
+| Project list | `{domain}/workspace/projects` | sidebar.tsx |
+| Project detail (selected project) | `{domain}/workspace/projects?project={project_id}` | projects/page.tsx (fusion page) |
+| Issue detail (selected project+Issue) | `{domain}/workspace/projects?project={project_id}&issue={issue_id}` | projects/page.tsx (fusion page) |
+| KB list | `{domain}/workspace/knowledge` | sidebar.tsx |
+| KB detail | `{domain}/workspace/knowledge?kb={kb_id}` | knowledge/page.tsx |
+| KB page | `{domain}/workspace/knowledge?kb={kb_id}&node={tree_node_id}` | knowledge/page.tsx |
+
+- `{domain}` = the environment domain
+- Projects and Issues are now a **fusion page**, selecting the current project and Issue via query parameters, no longer using nested paths.
+- Old paths auto-redirect: `/projects/{id}` → `/projects?project={id}`, `/projects/{id}/issues/{iid}` → `/projects?project={id}&issue={iid}`, `/issues` → `/projects`.
+- Tasks have no separate page; tasks are shown within the Issue detail as a board/list.
+- KB's `node` parameter is the **tree node ID**, not the page content id. After `kb.page_create`, use the returned `node_id` directly. For an existing page without that create response, resolve its node through the KB tree API.
+- To send someone a KB page, prefer the `read_url` that `kb.page_create` / `kb.page_content_write` return: the page's reading link (full window, no tree), used as returned. Build the `node=` link above only when you have no such response (`references/kb-operations.md` → "Page formats and HTML pages").
+
+You can generate it in one step with the CLI: `node src/cli/core.js core.frontend_url '{"path":"/knowledge?kb=xxx&node=yyy"}'`, which outputs the full URL.
+
+For an existing Issue, use its server-returned `knowledge_base_id` for output
+archival. This snapshot remains authoritative if the Project's default KB later
+changes. Preserve existing document links and do not migrate documents or grant
+access as part of a default-KB change. For older servers that omit the field,
+preserve a verified existing output location before consulting the Project's
+current default. Missing access to a recorded KB is a blocker, not a fallback.
+A page write into it answered 404 `KB_NOT_FOUND` (or a plain 404 from
+`kb.page_create`) means that KB was deleted, doesn't exist or is no longer
+accessible to you: the same blocker, handled as in "Writing into a deleted
+knowledge base", never "gateway not connected".
+
 ## Relationship with SKILL.md
 
-This document is the Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible only for the **command mechanics** of the Core CLI. The following behavioral content is **in SKILL.md** and is not repeated here:
+This document is the Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible only for the **command mechanics** of the Core CLI. The following behavioral content is **in SKILL.md or the behavioral references it links** and is not repeated here:
 
-| Want to see | Which section of SKILL.md |
+| Want to see | Where |
 |---|---|
-| When to auto-anchor identity / when to ask a human | [Efficiency Shortcuts > Context Anchoring](../SKILL.md) |
-| The position of `core.me` / `core.member_list` in the dependency tree | [Efficiency Shortcuts > Parameter Resolution](../SKILL.md) |
-| When to persist `agentId` / `orgId` to memory | [Memory Triggers](../SKILL.md) |
-| General error protection | [Behavioral Guardrails > Common Errors](../SKILL.md) |
+| When to auto-anchor identity / when to ask a human | [Message Context > Context Anchoring](message-context.md) |
+| The position of `core.me` / `core.member_list` in the dependency tree | [Message Context > Parameter Resolution](message-context.md) |
+| When to persist `agentId` / `orgId` to memory | [Task Lifecycle > Memory Triggers](task-lifecycle.md) |
+| General error protection | [Common Mistakes](common-mistakes.md) |
 
 ## Core-Specific Notes
 

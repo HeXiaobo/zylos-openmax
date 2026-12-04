@@ -39,8 +39,10 @@ All CLIs follow the same pattern: `node <cli>.js <command> '<json>'`, output JSO
 
 ### Skill Layer (progressive loading)
 
-- `SKILL.md` — Layer 1+2: role detection + Lead/Worker lifecycle (always loaded)
+- `SKILL.md` — Layer 1+2 core: classification, flow skeletons, hard rules and a pointer (with its read trigger) to every reference (always loaded; body kept under ~26K characters by `src/lib/skill-slim-coverage.test.js`)
+- `references/*.md` behavioral references (`reply-cards`, `session-groups`, `conn-guardrails`, `message-context`, `task-lifecycle`, `common-mistakes`, `access-control`, `onboarding-lead`, `automation-*`) — the detailed rules, loaded when the core says so
 - `references/*-operations.md` — Layer 3: per-service operation guides (loaded on demand)
+- New behavioral detail goes into the matching reference, not SKILL.md; only a hard rule or a routing trigger belongs in the core
 
 ### Team Ownership
 

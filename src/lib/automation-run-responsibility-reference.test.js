@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const delivery = readFileSync(new URL('../../references/automation-delivery.md', import.meta.url), 'utf8');
-const skill = readFileSync(new URL('../../SKILL.md', import.meta.url), 'utf8');
+// Since #868 the entry text lives in automation-delivery.md ("Precedence over
+// ordinary lifecycle"), linked from SKILL.md.
+const skill = delivery.split('## Durable artifact links')[0];
 const normalize = text => text.replace(/\s+/g, ' ');
 
 // These validate the shipped instructions, not a model's execution of them.

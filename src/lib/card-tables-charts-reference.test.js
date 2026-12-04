@@ -8,8 +8,11 @@ const flat = path => readFileSync(new URL(path, root), 'utf8').replace(/\s+/g, '
 // Checks the written rules for tables and charts in cards, not whether a
 // model follows them. The total-row convention is the only way the platform
 // tells a total from a data row, so it must stay in both files.
-test('SKILL.md and comm-operations.md teach tables (with the total row) and charts', () => {
-  const skill = flat('SKILL.md');
+test('reply-cards.md and comm-operations.md teach tables (with the total row) and charts', () => {
+  // Since #868 "Writing the card" lives in references/reply-cards.md, which SKILL.md
+  // tells the Agent to read before sending any card.
+  assert.match(flat('SKILL.md'), /\]\(references\/reply-cards\.md\)/);
+  const skill = flat('references/reply-cards.md');
   assert.doesNotMatch(skill, /no raw HTML, images or tables/);
   assert.match(skill, /A total row is the last row, with every non-empty cell wrapped whole in `\*\*…\*\*` and its first cell not empty/);
   assert.match(skill, /`chart_type` is `line`, `bar` or `pie`; ≤31 `labels`; `line` \/ `bar` take 1–3 series, `pie` exactly 1/);

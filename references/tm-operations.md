@@ -31,7 +31,7 @@ Never proxy acceptance to simulate that policy.
 - When you need to reference KB, first use `kb.search` to find the page, then write the link / summary into the Issue/Task description or comment
 - After a Worker receives an assignment, start work with the two steps `task.claim` → `task.start`; currently work is not picked up through a task pool
 
-> The complete parameter dependency tree (`core.me → project.list → issue.create → blueprint.create → issue.submit_plan → task.create → ...`) is in [`SKILL.md` Efficiency Shortcuts > Parameter Resolution](../SKILL.md). This document does not repeat it and only fills in TM command-level details.
+> The complete parameter dependency tree (`core.me → project.list → issue.create → blueprint.create → issue.submit_plan → task.create → ...`) is in [Message Context](message-context.md) "Parameter Resolution". This document does not repeat it and only fills in TM command-level details.
 
 > Layer 3 operations reference. This document maintains a 1:1 correspondence with the `src/cli/tm.js` dispatch table.
 > The authoritative real path is the cws-core OpenAPI: `https://zylos01.jinglever.com/cws-core/openapi.json`
@@ -435,22 +435,22 @@ Key points:
 
 ## Relationship with SKILL.md
 
-This document is a Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible only for the **command mechanics** of the TM CLI (parameters / endpoints / ordering / typical flows). The following behavioral content is **in SKILL.md** and is not repeated here:
+This document is a Layer 3 sub-skill of [`SKILL.md`](../SKILL.md), responsible only for the **command mechanics** of the TM CLI (parameters / endpoints / ordering / typical flows). The following behavioral content is **in SKILL.md or the behavioral references it links** and is not repeated here:
 
-| Want to see | Which section of SKILL.md |
+| Want to see | Where |
 |---|---|
-| The capability-boundary comparison table for Lead and Worker | [Role Model](../SKILL.md) |
-| The contract for a Worker to flow their own task / attempt | [Role Model > Explicit Boundaries of Worker State Transitions](../SKILL.md) |
-| The complete Issue / Task / Attempt state machine diagram | [State Machine](../SKILL.md) |
-| The generic "common mistakes" list (15 items) | [Behavioral Guardrails > Common Mistakes](../SKILL.md) |
-| Parameter dependency tree / context anchoring | [Efficiency Shortcuts](../SKILL.md) |
-| The timing of memory persistence | [Memory Triggers](../SKILL.md) |
+| The capability-boundary comparison table for Lead and Worker | [Task Lifecycle > Role Model](task-lifecycle.md) |
+| The contract for a Worker to flow their own task / attempt | [Task Lifecycle > Role Model](task-lifecycle.md) ("Explicit boundaries of Worker state transitions") |
+| The complete Issue / Task / Attempt state machine diagram | [Task Lifecycle > State Machine](task-lifecycle.md) |
+| The generic "common mistakes" list (15 items) | [Common Mistakes](common-mistakes.md) |
+| Parameter dependency tree / context anchoring | [Message Context > Efficiency Shortcuts](message-context.md) |
+| The timing of memory persistence | [Task Lifecycle > Memory Triggers](task-lifecycle.md) |
 
 In other words: **SKILL.md covers behavior, this document covers mechanics**, and the two are used together.
 
 ## TM-Specific Notes
 
-The following are TM command-level details that SKILL.md's "common mistakes" does not cover separately:
+The following are TM command-level details that [Common Mistakes](common-mistakes.md) does not cover separately:
 
 - **Do not** copy the entire IM message text into the task description / comment — write only the necessary background, KB links, and output addresses
 - **Do not** call `attempt.create` directly to replace `task.start` — the standard start flow creates the attempt, and a manual create may hit a conflict

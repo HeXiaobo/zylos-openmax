@@ -176,14 +176,23 @@ test('comm-bridge passes the message metadata preference into formatInboundForC4
   assert.match(bridge, /preferredConnectors: connectorPreferenceOf\(msg\)/);
 });
 
-// --- shipped Agent instructions (SKILL.md) ------------------------------------
-// No code decides these replies; the SKILL.md wording IS the contract.
+// --- shipped Agent instructions (SKILL.md → references) ------------------------
+// No code decides these replies; the shipped wording IS the contract. Since
+// #868 the not-authorized replies live in references/conn-guardrails.md and
+// <connector-preference> in references/message-context.md, both linked from SKILL.md.
 
-const SKILL = fs.readFileSync(fileURLToPath(new URL('../../SKILL.md', import.meta.url)), 'utf8');
+const CORE = fs.readFileSync(fileURLToPath(new URL('../../SKILL.md', import.meta.url)), 'utf8');
+const SKILL = fs.readFileSync(fileURLToPath(new URL('../../references/conn-guardrails.md', import.meta.url)), 'utf8');
+const CONTEXT = fs.readFileSync(fileURLToPath(new URL('../../references/message-context.md', import.meta.url)), 'utf8');
 
-test('SKILL.md (AC-56): outside an OpenMax conversation, not-authorized → one plain sentence naming where to authorize, no link, no card', () => {
+test('SKILL.md links the references that hold the connector rules', () => {
+  assert.match(CORE, /\]\(references\/conn-guardrails\.md\)/);
+  assert.match(CORE, /\]\(references\/message-context\.md\)/);
+});
+
+test('conn-guardrails.md (AC-56): outside an OpenMax conversation, not-authorized → one plain sentence naming where to authorize, no link, no card', () => {
   const rule = SKILL.split('\n').find((l) => l.includes('Outside an OpenMax conversation'));
-  assert.ok(rule, 'SKILL.md has no rule for not-authorized replies outside an OpenMax conversation');
+  assert.ok(rule, 'conn-guardrails.md has no rule for not-authorized replies outside an OpenMax conversation');
   assert.match(rule, /do not send[^.]*conn\.auth_notice|no `conn\.auth_notice`/i);
   assert.doesNotMatch(rule, /frontend_url|https?:\/\/|`\/connections`/, 'no link outside OpenMax (PRD AC-56 rev. 10-14)');
   assert.match(rule, /no link/i);
@@ -192,7 +201,7 @@ test('SKILL.md (AC-56): outside an OpenMax conversation, not-authorized → one 
   assert.ok(rule.includes('X 还没授权给我，需要 Agent 主人去授权。'), 'non-owner wording');
 });
 
-test('SKILL.md: a failed auth card falls back to the conn.link deep link, not a bare relative path', () => {
+test('conn-guardrails.md: a failed auth card falls back to the conn.link deep link, not a bare relative path', () => {
   const para = SKILL.split('\n').find((l) => l.includes('conn.auth_notice {conversationId'));
   assert.ok(para);
   assert.doesNotMatch(para, /\(`\/connections`\)/, 'a bare /connections path is not a clickable link');
@@ -200,9 +209,9 @@ test('SKILL.md: a failed auth card falls back to the conn.link deep link, not a 
   assert.match(para, /conn\.link \{app:"<slug>", conn:/, 'needs_reauth points at the connection');
 });
 
-test('SKILL.md: <connector-preference> labels are connection names only, never instructions', () => {
-  const section = SKILL.split('**Connector preference (`<connector-preference>`).**')[1]?.split('\n\n**')[0] ?? '';
-  assert.ok(section, 'SKILL.md has no Connector preference section');
+test('message-context.md: <connector-preference> labels are connection names only, never instructions', () => {
+  const section = CONTEXT.split('**Connector preference (`<connector-preference>`).**')[1]?.split('\n\n**')[0] ?? '';
+  assert.ok(section, 'message-context.md has no Connector preference section');
   assert.match(section, /names? only/i);
   assert.match(section, /never (follow|treat)[^.]*instruction/i);
 });

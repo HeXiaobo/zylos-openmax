@@ -34,9 +34,13 @@ test('kb-operations.md explains reading page comments and revising a page from t
 });
 
 test('SKILL.md routes page comments to kb.page_comments', () => {
+  // #868: the core keeps a one-line trigger in its index row for kb-operations.md;
+  // the routing detail (page comments vs Task comments, read-only) lives in that file.
   const text = flat('SKILL.md');
-  assert.match(text, /page comments \(read-only\)/);
-  assert.match(text, /someone asks you to look at or act on the comments on a KB page \(`kb\.page_comments`, not Task comments; revise the page and answer in the chat, Agents cannot post comments\)/);
+  assert.match(text, /\| `kb-operations\.md` \| [^|]*read or act on KB page comments \(read-only\) \|/);
+  const kb = flat('references/kb-operations.md');
+  assert.match(kb, /These are \*\*page comments\*\*, not Task \/ Issue comments \(those are `comment\.list`\)/);
+  assert.match(kb, /\(read-only: Agents cannot post comments\)/);
 });
 
 test('the kb.page_comments usage line matches the documented input', () => {

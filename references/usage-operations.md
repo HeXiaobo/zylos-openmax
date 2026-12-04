@@ -172,3 +172,31 @@ organization still depends on the environment's feature flags (frontend
 credential entry, Core/Billing usage API), Billing activation, backfill and
 projection readiness — ask operations when the API answers 404/503. No public
 SDK is pinned or published by this CLI.
+
+## Answering usage questions
+
+Moved verbatim from SKILL.md "Organization usage queries" (#868).
+
+**The usage CLI exists and is installed with this component: `src/cli/usage.js`.** Do not
+tell the user "there is no usage command" — run `node src/cli/usage.js --help` from the
+OpenMax directory and read usage operations first.
+The CLI owns endpoint, authentication, filters, aligned ranges and pagination:
+do not hand-roll HTTP or ask the user to assemble requests.
+
+Two prerequisites, both outside the CLI:
+1. `COCO_USAGE_API_KEY` — a `billing.usage.read` credential. The organization **Owner**
+   creates it in the workspace frontend (Account → Points panel → usage credentials); it is
+   not the Agent's own key or JWT, and those are not a fallback. Receive it through a private
+   channel or secret manager; never repeat it in replies, arguments, files or logs.
+2. `COCO_API_URL` — the Core HTTPS origin, i.e. the same origin as `server.bff_url` in
+   `config.json`. If unset, the CLI falls back to that configured value when it is HTTPS.
+
+When a variable is missing the CLI says so and exits 1 — that is a setup gap, not a missing
+feature. Check coverage, freshness, pending work and provisional metadata before reporting
+usage. Prefer returned `agent_name`; append `已删除` / `deleted` only when
+`agent_deleted` is explicitly true. Missing names use `Unknown Agent` plus
+`agent_identity_id`; a lookup miss is not proof of deletion. Keep unknown/deleted
+usage and distinguish same-name Agents by ID. Ungrouped rows are aggregates, not
+unknown Agents. Older Core deployments can omit the additive fields; see
+`references/usage-operations.md`. On 409, discard collected pages and restart the fixed
+query without its cursor. Report 503 as service/projection unavailable, never as zero usage.
