@@ -178,15 +178,18 @@ export async function assertMayBroadcast(params, mentions, verb, { get, apiPath 
 // "@" in the text before anything is sent (checked before the upload of a
 // [MEDIA:…] message):
 //   - {type:"member"}: "@<display name>" (the conversation roster's
-//     display_name, case-insensitive, not followed by a letter, digit, "_",
-//     "-" or "."+letter/digit, so "@luna.coco" does not count for "luna");
+//     display_name, case-insensitive). A name that ENDS in an ASCII letter,
+//     digit or "_" must not be followed by a letter, digit, "_", "-" or
+//     "."+letter/digit, so "@luna.coco" / "@lunatic" do not count for "luna";
+//     any other name (e.g. ending in a CJK character) may be followed by
+//     anything, so "@张三3点开会" / "@小明PR已合并" count for 张三 / 小明;
 //   - {type:"all"}: "@所有人" / "@everyone" / "@all" (not "@all agents" …);
 //   - {type:"all_agents"}: "@所有Agent" / "@all agents" / "@all_agents" / "@allagents".
 // When a member's name cannot be read (failed roster lookup, or the member is
 // not in the roster) the text must still contain at least one "@". The text
 // is never changed: a missing "@name" fails the send, it is not inserted.
 // The text checked is content.body.text plus fallback_text.
-const ALL_WORD_RE = /@(?:所有人|everyone|all(?![\s_-]*agents?))(?![A-Za-z0-9_-])/i;
+const ALL_WORD_RE = /@(?:所有人|(?:everyone|all(?![\s_-]*agents?))(?![A-Za-z0-9_-]))/i;
 const ALL_AGENTS_WORD_RE = /@(?:所有\s*agents?|all[\s_-]*agents?)(?![A-Za-z0-9_-])/i;
 
 function escapeRegExp(s) {
@@ -195,7 +198,10 @@ function escapeRegExp(s) {
 
 export function textHasAtName(text, name) {
   if (typeof text !== 'string' || typeof name !== 'string' || !name.trim()) return false;
-  const re = new RegExp(`@${escapeRegExp(name.trim())}(?![A-Za-z0-9_-])(?!\\.[A-Za-z0-9])`, 'i');
+  const n = name.trim();
+  // The word boundary only applies to a name that ends like a Latin word.
+  const edge = /[A-Za-z0-9_]$/.test(n) ? '(?![A-Za-z0-9_-])(?!\\.[A-Za-z0-9])' : '';
+  const re = new RegExp(`@${escapeRegExp(n)}${edge}`, 'i');
   return re.test(text);
 }
 
@@ -226,8 +232,10 @@ function rosterOf(res) {
 export function mentionsNotVisibleError(verb, missing) {
   return Object.assign(
     new Error(`${verb}: every mention must be visible in the text, but the text has no ${missing.join(', ')}. `
-      + 'Nothing was sent. Add the missing "@name" to the text (e.g. "@luna.coco 请看下") and send again, '
-      + 'or remove that mention.'),
+      + 'Nothing was sent. The name must be the member\'s display name from comm.member_list, right after "@"; '
+      + 'a name ending in a Latin letter/digit must also not run straight into more letters/digits, "_", "-" or ".x" '
+      + '(so "@luna.coco" does not count as "@luna"). Add the missing "@name" to the text (e.g. "@<display name> 请看下") '
+      + 'and send again — do not drop the mention to get past this check.'),
     { status: 400, code: 'mention_not_in_text' },
   );
 }

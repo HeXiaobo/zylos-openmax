@@ -1069,7 +1069,7 @@ Messages
                             #   Same gate on [STRUCTURED]
                             # every mention must be VISIBLE in the text (content.body.text + fallback_text):
                             #   member → "@<display name>" from the conversation roster (case-insensitive,
-                            #   whole name: "@luna.coco" is not "@luna"); all → "@所有人"/"@everyone"/"@all";
+                            #   Latin-ending name is a whole word: "@luna.coco" is not "@luna"; "@张三3点" is "@张三"); all → "@所有人"/"@everyone"/"@all";
                             #   all_agents → "@所有Agent"/"@all agents". Name unreadable → at least one "@".
                             #   Missing → refused (exit 1, code mention_not_in_text), nothing sent, never
                             #   inserted for you. Same check on [STRUCTURED] and [MEDIA]+[MENTIONS]

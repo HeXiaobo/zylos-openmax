@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import {
   buildSendBody, readSendExtras, parseStructuredMessage, sendStructuredMessage, StructuredMessageError, STRUCTURED_PREFIX,
-  assertMentionsInText, textHasAtName, mentionVisibleText,
+  assertMentionsInText, textHasAtName, mentionVisibleText, mentionsNotVisibleError,
 } from './send-body.js';
 import { createRunStore } from './activity/run-store.js';
 
@@ -104,6 +104,35 @@ test('textHasAtName: case-insensitive, a whole name only ("@luna.coco" is not "@
   assert.equal(textHasAtName('luna 请看', 'luna'), false);
   assert.equal(textHasAtName('@小B请看', '小B'), true);
   assert.equal(textHasAtName('@a+b(c) hi', 'a+b(c)'), true, 'regex characters in a name are literal');
+});
+
+test('textHasAtName: a name ending in a CJK character may be followed by Latin letters / digits (review R1 P2)', () => {
+  assert.equal(textHasAtName('@张三3点开会', '张三'), true);
+  assert.equal(textHasAtName('@小明PR已合并', '小明'), true);
+  assert.equal(textHasAtName('@小明Q4目标', '小明'), true);
+  assert.equal(textHasAtName('@小明.md 看下', '小明'), true);
+  assert.equal(textHasAtName('@小明 PR已合并', '小明'), true);
+  assert.equal(textHasAtName('@小明，PR已合并', '小明'), true);
+  // A name ending in an ASCII word character keeps the boundary.
+  assert.equal(textHasAtName('@小B2026年报', '小B'), false);
+  assert.equal(textHasAtName('@小B 2026年报', '小B'), true);
+});
+
+test('assertMentionsInText: "@所有人" followed by Latin letters / digits still counts for {type:"all"}', async () => {
+  const deps = { get: async () => { throw new Error('no lookup expected'); }, apiPath: (p) => p };
+  await assertMentionsInText('c1', [{ type: 'all' }], '@所有人Q4目标已更新', '[STRUCTURED]', deps);
+  await assertMentionsInText('c1', [{ type: 'all' }], '@所有人3点开会', '[STRUCTURED]', deps);
+  await assert.rejects(
+    assertMentionsInText('c1', [{ type: 'all' }], '@allhands 3点开会', '[STRUCTURED]', deps),
+    (e) => e.code === 'mention_not_in_text',
+  );
+});
+
+test('mentionsNotVisibleError: explains the display-name rule and says not to drop the mention', () => {
+  const e = mentionsNotVisibleError('[STRUCTURED]', ['"@luna"']);
+  assert.equal(e.code, 'mention_not_in_text');
+  assert.match(e.message, /display name/);
+  assert.match(e.message, /do not drop the mention/);
 });
 
 test('mentionVisibleText: content.body.text plus fallback_text', () => {
