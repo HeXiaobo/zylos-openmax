@@ -87,6 +87,7 @@ import { createDashboardClient } from './lib/dashboard-client.js';
 import { createTaskInventoryCollector, createTaskInventoryReporter } from './lib/task-inventory-reporter.js';
 import TaskRegistry from './lib/task-registry.js';
 import { startLogRotation } from './lib/log-rotate.js';
+import { settleWithin } from './lib/shutdown-deadline.js';
 import { isOrgLLMSuspended, OVERDUE_NOTICE, shouldSendOverdueNotice } from './lib/billing-status.js';
 import {
   AGENT_DIAGNOSTICS_CONFIG_EVENT,
@@ -2830,9 +2831,11 @@ function shutdown(signal) {
     );
   }
   activeReactions.clear();
-  // The market child gets SIGTERM, then SIGKILL after 3 s, so the whole
-  // shutdown stays inside pm2's 5 s kill_timeout.
-  Promise.allSettled([...removals, marketSupervisor.stop()]).then(() => {
+  // The market child gets SIGTERM, then SIGKILL after 3 s. Reaction
+  // removals are HTTP calls with no timeout of their own, so the whole wait
+  // is capped at 4.5 s to stay inside pm2's 5 s kill_timeout.
+  settleWithin([...removals, marketSupervisor.stop()]).then(({ timedOut }) => {
+    if (timedOut) warn('shutdown cleanup hit the 4.5 s deadline; exiting anyway');
     for (const c of wsClients) { try { c.ws.stop(); } catch {} }
     for (const l of inboxLedgers) { try { l.stop(); } catch {} }
     log('shutdown complete');
