@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXIT } from '../market/commands.js';
+import { EXIT, EXIT_INTERRUPTED } from '../market/commands.js';
 import { writeConfig } from '../market/config.js';
 import { VALID_ENV, baseEnv, tmpHome } from '../market/test-support/helpers.js';
 import { USAGE, UsageError, errorObject, main, toArgv } from './market.js';
@@ -109,6 +109,8 @@ test('main turns a module failure into one stderr JSON error and exit 1', async 
     const run = async (argv, opts) => { if (printed) opts.print(printed); return rc; };
     assert.equal(await main(['sync', '{}'], { env: {}, print: out.print, printErr: err.print, run }), EXIT.FAILED);
     assert.deepEqual(out.lines, []);
+    assert.equal(err.lines.length, 1);
+    assert.doesNotMatch(err.lines[0], /\n/, 'the error JSON is one line');
     assert.deepEqual(JSON.parse(err.text()), want);
   }
   const err = capture();
@@ -117,6 +119,22 @@ test('main turns a module failure into one stderr JSON error and exit 1', async 
   assert.deepEqual(JSON.parse(err.text()), { ok: false, error: 'failed', message: 'sync failed: boom' });
   // An error object from the market keeps its extra fields; a missing message falls back to the code.
   assert.deepEqual(errorObject(1, '{"ok":false,"error":"slug_taken","existing":"x"}'), { ok: false, error: 'slug_taken', existing: 'x', message: 'slug_taken' });
+});
+
+test('main passes an interrupted command through as one stderr JSON error and exit 130', async () => {
+  for (const printed of ['{"ok":false,"error":"interrupted","message":"interrupted; nothing was done"}', '']) {
+    const out = capture();
+    const err = capture();
+    const run = async (argv, opts) => { if (printed) opts.print(printed); return EXIT_INTERRUPTED; };
+    assert.equal(await main(['sync', '{}'], { env: {}, print: out.print, printErr: err.print, run }), EXIT_INTERRUPTED);
+    assert.deepEqual(out.lines, []);
+    assert.equal(err.lines.length, 1);
+    assert.doesNotMatch(err.lines[0], /\n/);
+    const doc = JSON.parse(err.lines[0]);
+    assert.deepEqual([doc.ok, doc.error], [false, 'interrupted']);
+  }
+  assert.match(USAGE, /codes: .*\binterrupted\b/);
+  assert.match(USAGE, /exit 130/);
 });
 
 test('main reports bad input as a usage error on stderr, exit 1, without calling the module', async () => {

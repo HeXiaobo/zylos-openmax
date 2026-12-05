@@ -61,14 +61,14 @@ Invocation: `node src/cli/market.js <command> '<json>'`
 - Agent Market commands: `"org": "<org_id>"` (default: the primary org). `sync`, `rollback`, `enable`, `disable`, `uninstall`: `"wait": <seconds>` (default 900) for the running module to answer.
 - Unknown commands or fields are refused (error `usage`) before anything runs.
 
-Output: on success, JSON on stdout and exit 0 (`sync`, `rollback`, `enable`, `disable`, `uninstall` print `{"ok": true, "message": "..."}`). On error, one JSON object `{"ok": false, "error": "<code>", "message": "..."}` on stderr and exit 1; progress lines also go to stderr. Error codes:
+Output: on success, JSON on stdout and exit 0 (`sync`, `rollback`, `enable`, `disable`, `uninstall` print `{"ok": true, "message": "..."}`). On error, one JSON object `{"ok": false, "error": "<code>", "message": "..."}` on one line on stderr and exit 1 (exit 130 for `interrupted`); progress lines also go to stderr. Error codes:
 
 - `usage`: unknown command or field, or a bad value; nothing ran.
 - `config`: the openmax config has no usable org or market settings (the message names the field, never its value).
 - `refused`: the command was refused (for example the slug is not a market skill, or the change is not allowed).
 - `busy`: the running module did not answer within `wait`.
 - `failed`: the command ran and failed.
-- `interrupted`: stopped with Ctrl-C while waiting.
+- `interrupted`: stopped with Ctrl-C or SIGTERM, exit 130. Run locally, the current step finishes first and the message says so (a second Ctrl-C stops at once; every step is journaled, so the next start completes or undoes it). While waiting for the running module, the request is withdrawn if the module has not taken it yet ("nothing was done"); otherwise the module finishes it, check with `status`.
 - `market_check_unavailable`: `submit-template` dry run: local checks passed but the market could not check (「市场端校验不可用（未启用 Agent 提交或市场版本过旧），仅完成本地校验」); not a pass, tell your owner.
 - `mode_off`, `guard_tripped`: `sync`, `rollback`, `enable`, `disable` and `uninstall` are refused while the module is off (`market.mode: "off"`, or the standalone `om-marketplace-client` is present), so they never run beside another writer. A guard check that cannot run also refuses them (`guard_tripped`, message `guard check could not run: …`); retry once the check runs again. `status`, `search`, `submissions`, `install-requests`, `install-permission` and the Agent Market commands are not affected.
 - or a more specific code from the market.

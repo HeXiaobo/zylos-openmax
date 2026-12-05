@@ -7,7 +7,7 @@ import { CLIENT_VERSION } from './version.js';
 import { createLogger } from './logger.js';
 import { StateLockedError, readJson, stateScope, verifiedLockHolder } from './state.js';
 import { createRuntime, pollRound } from './app.js';
-import { ERROR_CODES, EXIT, execute, spool } from './commands.js';
+import { ERROR_CODES, EXIT, EXIT_INTERRUPTED, execute, spool } from './commands.js';
 import { membershipMessage } from './orgs.js';
 import { STALE_AFTER_MS } from './revocations.js';
 import { AGENT_COMMANDS, SUBMIT_COMMANDS, runMarketCommand, runSubmitCommand } from './agent/commands.js';
@@ -139,38 +139,46 @@ export function renderStatus(s) {
 }
 
 // What a signal does while a command runs: locally it aborts what can be aborted and lets the current step finish, and
-// a second SIGINT exits at once (every step is journaled, so the next start completes or undoes it); while waiting for
-// the service it withdraws the request when the service has not taken it yet, and exits.
-export function commandSignals(ctx, { abort, sp, print, exit = (code) => process.exit(code) }) {
+// a second SIGINT stops at once (every step is journaled, so the next start completes or undoes it); while waiting for
+// the service it withdraws the request when the service has not taken it yet, and stops. stop(message) ends the command
+// as interrupted (exit 130); the caller prints the one interrupted result.
+export function commandSignals(ctx, { abort, sp, print, stop }) {
   return (sig) => {
     abort.abort();
     if (ctx.local) {
       if (ctx.interrupted && sig === 'SIGINT') {
-        print('interrupted again; exiting now');
-        exit(130);
+        stop('interrupted again; stopped before the current step finished (it is journaled: the next start completes or undoes it)');
         return;
       }
       if (!ctx.interrupted) print(`interrupted; finishing the current step first${sig === 'SIGINT' ? ' (Ctrl-C again to exit now)' : ''}`);
       ctx.interrupted = true;
       return;
     }
-    if (ctx.reqId && sp.withdraw(ctx.reqId)) print('request withdrawn');
-    else if (ctx.reqId) print('the service already started the request; see `node src/cli/market.js status \'{}\'`');
-    exit(130);
+    if (!ctx.reqId) stop('interrupted; nothing was done');
+    else if (sp.withdraw(ctx.reqId)) stop('interrupted; the request was withdrawn before the service took it, nothing was done');
+    else stop('interrupted; the service already started the request and finishes it; see `node src/cli/market.js status \'{}\'`');
   };
 }
 
-// Runs the command with the state lock, or hands it to the lock holder (the service) and waits for its answer.
+// Runs the command with the state lock, or hands it to the lock holder (the service) and waits for its answer. An
+// interrupt returns code 130 at once; the command loop left behind is not awaited (the process exits on 130).
 async function runCommand({ cmd, arg, config, dataDir, logger, waitMs, print }) {
   const abort = new AbortController();
   const sp = spool(dataDir);
   const ctx = { reqId: null, local: false, interrupted: false };
-  const onSignal = commandSignals(ctx, { abort, sp, print });
+  let stop;
+  const stopped = new Promise((resolve) => { stop = (message) => resolve({ code: EXIT_INTERRUPTED, message }); });
+  const onSignal = commandSignals(ctx, { abort, sp, print, stop });
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
   try {
-    const r = await commandLoop();
-    return ctx.interrupted ? { ...r, code: 130 } : r;
+    const loop = commandLoop();
+    loop.catch(() => {});
+    const r = await Promise.race([loop, stopped]);
+    if (ctx.interrupted && r.code !== EXIT_INTERRUPTED) {
+      return { code: EXIT_INTERRUPTED, message: `interrupted; the current step finished first (${r.message})` };
+    }
+    return r;
   } finally {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
@@ -392,11 +400,11 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
   if ([opts.name, opts.description, opts.i18n].some((v) => v != null) && cmd !== 'submit-skill') badOpt = true;
   if (badOpt || arity !== pos.length || !(opts.wait >= 0)) {
     const help = cmd === 'help' || cmd === '--help';
-    print(opts.json && !help ? JSON.stringify({ ok: false, error: 'usage', message: `invalid command or arguments: ${cmd ?? '(none)'}`, usage: USAGE }, null, 2) : USAGE);
+    print(opts.json && !help ? JSON.stringify({ ok: false, error: 'usage', message: `invalid command or arguments: ${cmd ?? '(none)'}`, usage: USAGE }) : USAGE);
     return help ? EXIT.OK : EXIT.USAGE;
   }
   const fail = (code, error, message) => {
-    print(opts.json ? JSON.stringify({ ok: false, error, message }, null, 2) : message);
+    print(opts.json ? JSON.stringify({ ok: false, error, message }) : message);
     return code;
   };
   const arg = pos[0];
@@ -409,7 +417,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
       opts.ownerMessageText = raw.replace(/\r?\n$/, '');
     } catch (err) {
       if (!(err instanceof InputError)) throw err;
-      print(opts.json ? JSON.stringify({ ok: false, error: 'usage', message: err.message }, null, 2) : `${cmd} refused: ${err.message}`);
+      print(opts.json ? JSON.stringify({ ok: false, error: 'usage', message: err.message }) : `${cmd} refused: ${err.message}`);
       return EXIT.USAGE;
     }
     delete opts.ownerMessageFile;
@@ -451,5 +459,8 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = await main();
+  const code = await main();
+  // An interrupted command may leave a step or a wait behind; exit now instead of waiting for it.
+  if (code === EXIT_INTERRUPTED) process.exit(code);
+  process.exitCode = code;
 }

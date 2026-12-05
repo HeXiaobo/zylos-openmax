@@ -5,11 +5,13 @@ import { readJson, writeJsonAtomic } from './state.js';
 
 export const COMMANDS = new Set(['sync', 'rollback', 'enable', 'disable', 'uninstall']);
 export const EXIT = Object.freeze({ OK: 0, FAILED: 1, USAGE: 2, REFUSED: 3, BUSY: 4, UNCHECKED: 5, CONFIG: 78 });
-// The error code an Agent sees (src/cli/market.js) for each exit code of this CLI. The Agent CLI itself always exits 1
-// on error; these numbers are only the module CLI's own exit codes, not the module process's (EXIT_CONFIG/EXIT_GUARDED).
+// Ctrl-C / SIGTERM while a command runs (error code interrupted).
+export const EXIT_INTERRUPTED = 130;
+// The error code an Agent sees (src/cli/market.js) for each exit code of this CLI. The Agent CLI itself exits 1 on
+// error (130 when interrupted); these numbers are only the module CLI's own exit codes, not the module process's (EXIT_CONFIG/EXIT_GUARDED).
 export const ERROR_CODES = Object.freeze({
   [EXIT.FAILED]: 'failed', [EXIT.USAGE]: 'usage', [EXIT.REFUSED]: 'refused', [EXIT.BUSY]: 'busy',
-  [EXIT.UNCHECKED]: 'market_check_unavailable', [EXIT.CONFIG]: 'config', 130: 'interrupted',
+  [EXIT.UNCHECKED]: 'market_check_unavailable', [EXIT.CONFIG]: 'config', [EXIT_INTERRUPTED]: 'interrupted',
 });
 const STALE_REQUEST_MS = 60 * 60 * 1000;
 export const MAX_ARG_LENGTH = 200;

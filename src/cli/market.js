@@ -16,14 +16,15 @@
  *
  * Output contract (design v1.3 §2.1/§3.1), the same as the other openmax CLIs:
  * success: JSON on stdout, exit 0. Error: one JSON object
- * {ok:false, error:<code>, message, ...} on stderr, exit 1. Progress lines go
- * to stderr. The module always runs with --json.
+ * {ok:false, error:<code>, message, ...} on ONE line on stderr, exit 1; an
+ * interrupt (Ctrl-C / SIGTERM) gives error "interrupted" and exit 130.
+ * Progress lines go to stderr. The module always runs with --json.
  */
 
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { main as marketMain } from '../market/cli.js';
-import { ERROR_CODES, EXIT } from '../market/commands.js';
+import { ERROR_CODES, EXIT, EXIT_INTERRUPTED } from '../market/commands.js';
 
 // Positional fields per command: [field, kind]. kind 'one' = a single string,
 // 'list' = an array of strings (or one string), 'words' = optional free text.
@@ -64,8 +65,9 @@ export const USAGE = `usage: node src/cli/market.js <command> '<json>'
 submit fields: dryRun, personal, changelog, categoryId, iconPreset (template), examples, name, description, i18n (skill)
 agent market commands: "org":"<org_id>" (default: the primary org)
 sync, rollback, enable, disable and uninstall: "wait":<seconds> (default 900) for the running module to answer
-output: JSON on stdout and exit 0 on success; on error one JSON object {"ok":false,"error":"<code>","message":...} on stderr and exit 1
-  codes: usage, config, refused, busy, failed, market_check_unavailable, mode_off, guard_tripped, or a more specific code from the market`;
+output: JSON on stdout and exit 0 on success; on error one JSON object {"ok":false,"error":"<code>","message":...} on one line on stderr and exit 1
+  (exit 130 with error "interrupted" on Ctrl-C / SIGTERM)
+  codes: usage, config, refused, busy, failed, market_check_unavailable, mode_off, guard_tripped, interrupted, or a more specific code from the market`;
 
 export class UsageError extends Error {}
 
@@ -119,13 +121,17 @@ export function errorObject(code, text) {
   return { ok: false, error: ERROR_CODES[code] ?? 'failed', message: text.trim() || `exit code ${code}` };
 }
 
-// print: stdout (success JSON); printErr: stderr (the error object and progress lines). Returns 0 or 1.
+// print: stdout (success JSON); printErr: stderr (the error object, one line, and progress lines). Returns 0, 1, or 130
+// when the command was interrupted.
 export async function main(argv = process.argv.slice(2), {
   env = process.env, print = (l) => process.stdout.write(`${l}\n`), printErr = (l) => process.stderr.write(`${l}\n`), run = marketMain,
 } = {}) {
   const [cmd, raw = '{}'] = argv;
   if (cmd === 'help' || cmd === '--help') { print(USAGE); return EXIT.OK; }
-  const failWith = (obj) => { printErr(JSON.stringify(obj, null, 2)); return EXIT.FAILED; };
+  const failWith = (obj) => {
+    printErr(JSON.stringify(obj));
+    return obj.error === 'interrupted' ? EXIT_INTERRUPTED : EXIT.FAILED;
+  };
   let moduleArgv;
   try {
     if (argv.length > 2) throw new UsageError('pass the parameters as one JSON argument');
@@ -153,5 +159,8 @@ export async function main(argv = process.argv.slice(2), {
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = await main();
+  const code = await main();
+  // An interrupted command may leave a step or a wait behind; exit now instead of waiting for it.
+  if (code === EXIT_INTERRUPTED) process.exit(code);
+  process.exitCode = code;
 }

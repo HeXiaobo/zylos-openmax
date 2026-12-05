@@ -221,29 +221,36 @@ test('a signal during a local command lets it finish, releases the lock and exit
   assert.ok(!fs.existsSync(lock), 'the lock was released, so the command ran to its end');
 });
 
-test('locally a first signal lets the step finish; a second SIGINT exits at once, a second SIGTERM does not', () => {
-  const run = (sigs, ctx) => {
-    const out = { exits: [], lines: [], aborted: 0, withdrawn: [] };
-    const sp = { withdraw: (id) => { out.withdrawn.push(id); return true; } };
-    const on = commandSignals(ctx, { abort: { abort: () => { out.aborted += 1; } }, sp, print: (l) => out.lines.push(l), exit: (c) => out.exits.push(c) });
+test('locally a first signal lets the step finish; a second SIGINT stops at once, a second SIGTERM does not', () => {
+  const run = (sigs, ctx, withdraw = true) => {
+    const out = { stops: [], lines: [], aborted: 0, withdrawn: [] };
+    const sp = { withdraw: (id) => { out.withdrawn.push(id); return withdraw; } };
+    const on = commandSignals(ctx, { abort: { abort: () => { out.aborted += 1; } }, sp, print: (l) => out.lines.push(l), stop: (m) => out.stops.push(m) });
     for (const sg of sigs) on(sg);
     return out;
   };
   const local = () => ({ reqId: null, local: true, interrupted: false });
   let ctx = local();
   let r = run(['SIGINT'], ctx);
-  assert.deepEqual([r.exits, ctx.interrupted, r.aborted], [[], true, 1]);
+  assert.deepEqual([r.stops, ctx.interrupted, r.aborted], [[], true, 1]);
   assert.match(r.lines[0], /finishing the current step first \(Ctrl-C again to exit now\)/);
   r = run(['SIGINT', 'SIGINT'], local());
-  assert.deepEqual(r.exits, [130]);
-  assert.match(r.lines.at(-1), /exiting now/);
+  assert.equal(r.stops.length, 1);
+  assert.match(r.stops[0], /^interrupted again; stopped before the current step finished/);
   r = run(['SIGINT', 'SIGTERM', 'SIGTERM'], local());
-  assert.deepEqual([r.exits, r.lines.length], [[], 1]);
+  assert.deepEqual([r.stops, r.lines.length], [[], 1]);
   r = run(['SIGTERM', 'SIGINT'], local());
-  assert.deepEqual(r.exits, [130]);
+  assert.equal(r.stops.length, 1);
   assert.equal(r.lines[0], 'interrupted; finishing the current step first');
-  r = run(['SIGINT'], { reqId: 'x', local: false, interrupted: false });
-  assert.deepEqual([r.exits, r.withdrawn, r.lines], [[130], ['x'], ['request withdrawn']]);
+  const waiting = (reqId) => ({ reqId, local: false, interrupted: false });
+  r = run(['SIGINT'], waiting('x'));
+  assert.deepEqual([r.withdrawn, r.lines, r.stops.length], [['x'], [], 1]);
+  assert.match(r.stops[0], /^interrupted; the request was withdrawn/);
+  r = run(['SIGINT'], waiting(null));
+  assert.deepEqual([r.withdrawn, r.lines, r.stops], [[], [], ['interrupted; nothing was done']]);
+  r = run(['SIGTERM'], waiting('y'), false);
+  assert.deepEqual([r.withdrawn, r.lines, r.stops.length], [['y'], [], 1]);
+  assert.match(r.stops[0], /^interrupted; the service already started the request/);
 });
 
 function capture() {
