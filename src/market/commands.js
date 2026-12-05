@@ -5,13 +5,17 @@ import { readJson, writeJsonAtomic } from './state.js';
 
 export const COMMANDS = new Set(['sync', 'rollback', 'enable', 'disable', 'uninstall']);
 export const EXIT = Object.freeze({ OK: 0, FAILED: 1, USAGE: 2, REFUSED: 3, BUSY: 4, UNCHECKED: 5, CONFIG: 78 });
-// Ctrl-C / SIGTERM while a command runs (error code interrupted).
+// A command stopped by a signal (error code interrupted): 130 (128+2) for SIGINT / Ctrl-C, 143 (128+15) for SIGTERM.
 export const EXIT_INTERRUPTED = 130;
+export const EXIT_TERMINATED = 143;
+export const interruptCode = (sig) => (sig === 'SIGTERM' ? EXIT_TERMINATED : EXIT_INTERRUPTED);
+export const isInterruptCode = (code) => code === EXIT_INTERRUPTED || code === EXIT_TERMINATED;
 // The error code an Agent sees (src/cli/market.js) for each exit code of this CLI. The Agent CLI itself exits 1 on
-// error (130 when interrupted); these numbers are only the module CLI's own exit codes, not the module process's (EXIT_CONFIG/EXIT_GUARDED).
+// error (130 / 143 when interrupted); these numbers are only the module CLI's own exit codes, not the module process's (EXIT_CONFIG/EXIT_GUARDED).
 export const ERROR_CODES = Object.freeze({
   [EXIT.FAILED]: 'failed', [EXIT.USAGE]: 'usage', [EXIT.REFUSED]: 'refused', [EXIT.BUSY]: 'busy',
   [EXIT.UNCHECKED]: 'market_check_unavailable', [EXIT.CONFIG]: 'config', [EXIT_INTERRUPTED]: 'interrupted',
+  [EXIT_TERMINATED]: 'interrupted',
 });
 const STALE_REQUEST_MS = 60 * 60 * 1000;
 export const MAX_ARG_LENGTH = 200;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXIT, EXIT_INTERRUPTED } from '../market/commands.js';
+import { EXIT, EXIT_INTERRUPTED, EXIT_TERMINATED } from '../market/commands.js';
 import { writeConfig } from '../market/config.js';
 import { VALID_ENV, baseEnv, tmpHome } from '../market/test-support/helpers.js';
 import { USAGE, UsageError, agentInterruptHandler, errorObject, interruptedError, main, toArgv } from './market.js';
@@ -133,24 +133,35 @@ test('main passes an interrupted command through as one stderr JSON error and ex
     const doc = JSON.parse(err.lines[0]);
     assert.deepEqual([doc.ok, doc.error], [false, 'interrupted']);
   }
+  // SIGTERM: the module's 143 passes through with the same interrupted JSON.
+  const err = capture();
+  const run = async () => EXIT_TERMINATED;
+  assert.equal(await main(['sync', '{}'], { env: {}, print: () => {}, printErr: err.print, run }), EXIT_TERMINATED);
+  assert.deepEqual([err.lines.length, JSON.parse(err.lines[0]).error], [1, 'interrupted']);
   assert.match(USAGE, /codes: .*\binterrupted\b/);
   assert.match(USAGE, /exit 130/);
+  assert.match(USAGE, /exit 143 on SIGTERM/);
 });
 
 test('Ctrl-C on an Agent Market read gives one interrupted line on stderr and exit 130', () => {
   const lines = [];
   const codes = [];
-  agentInterruptHandler('search', { printErr: (l) => lines.push(l), exit: (c) => codes.push(c) })();
+  const handler = agentInterruptHandler('search', { printErr: (l) => lines.push(l), exit: (c) => codes.push(c) });
+  handler('SIGINT');
   assert.equal(lines.length, 1);
   assert.doesNotMatch(lines[0], /\n/);
   assert.deepEqual(JSON.parse(lines[0]), { ok: false, error: 'interrupted', message: 'interrupted' });
   assert.deepEqual(codes, [EXIT_INTERRUPTED]);
+  // SIGTERM: the same JSON, exit 143.
+  handler('SIGTERM');
+  assert.equal(lines[1], lines[0]);
+  assert.deepEqual(codes, [EXIT_INTERRUPTED, EXIT_TERMINATED]);
 });
 
 test('Ctrl-C on an Agent Market write says the outcome is unknown and names the read command', () => {
   const lines = [];
   const codes = [];
-  agentInterruptHandler('submit-skill', { printErr: (l) => lines.push(l), exit: (c) => codes.push(c) })();
+  agentInterruptHandler('submit-skill', { printErr: (l) => lines.push(l), exit: (c) => codes.push(c) })('SIGINT');
   assert.equal(lines.length, 1);
   const doc = JSON.parse(lines[0]);
   assert.deepEqual([doc.ok, doc.error], [false, 'interrupted']);

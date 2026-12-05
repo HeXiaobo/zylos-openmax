@@ -17,7 +17,7 @@
  * Output contract (design v1.3 §2.1/§3.1), the same as the other openmax CLIs:
  * success: JSON on stdout, exit 0. Error: one JSON object
  * {ok:false, error:<code>, message, ...} on ONE line on stderr, exit 1; an
- * interrupt (Ctrl-C / SIGTERM) gives error "interrupted" and exit 130 (for an
+ * interrupt gives error "interrupted" and exit 130 (Ctrl-C) or 143 (SIGTERM) (for an
  * Agent Market write the message says the outcome is unknown).
  * Progress lines go to stderr. The module always runs with --json.
  */
@@ -25,7 +25,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { main as marketMain } from '../market/cli.js';
-import { ERROR_CODES, EXIT, EXIT_INTERRUPTED } from '../market/commands.js';
+import { ERROR_CODES, EXIT, interruptCode, isInterruptCode } from '../market/commands.js';
 import { AGENT_COMMANDS } from '../market/agent/commands.js';
 
 // Positional fields per command: [field, kind]. kind 'one' = a single string,
@@ -68,7 +68,7 @@ submit fields: dryRun, personal, changelog, categoryId, iconPreset (template), e
 agent market commands: "org":"<org_id>" (default: the primary org)
 sync, rollback, enable, disable and uninstall: "wait":<seconds> (default 900) for the running module to answer
 output: JSON on stdout and exit 0 on success; on error one JSON object {"ok":false,"error":"<code>","message":...} on one line on stderr and exit 1
-  (exit 130 with error "interrupted" on Ctrl-C / SIGTERM)
+  (error "interrupted" with exit 130 on Ctrl-C, exit 143 on SIGTERM)
   codes: usage, config, refused, busy, failed, market_check_unavailable, mode_off, guard_tripped, interrupted, or a more specific code from the market`;
 
 export class UsageError extends Error {}
@@ -141,19 +141,20 @@ export function interruptedError(cmd) {
   };
 }
 export function agentInterruptHandler(cmd, { printErr, exit = (code) => process.exit(code) }) {
-  return () => { printErr(JSON.stringify(interruptedError(cmd))); exit(EXIT_INTERRUPTED); };
+  return (sig) => { printErr(JSON.stringify(interruptedError(cmd))); exit(interruptCode(sig)); };
 }
 
-// print: stdout (success JSON); printErr: stderr (the error object, one line, and progress lines). Returns 0, 1, or 130
-// when the command was interrupted.
+// print: stdout (success JSON); printErr: stderr (the error object, one line, and progress lines). Returns 0, 1, or 130 / 143
+// when the command was interrupted (SIGINT / SIGTERM).
 export async function main(argv = process.argv.slice(2), {
   env = process.env, print = (l) => process.stdout.write(`${l}\n`), printErr = (l) => process.stderr.write(`${l}\n`), run = marketMain,
 } = {}) {
   const [cmd, raw = '{}'] = argv;
   if (cmd === 'help' || cmd === '--help') { print(USAGE); return EXIT.OK; }
-  const failWith = (obj) => {
+  const failWith = (obj, code = EXIT.FAILED) => {
     printErr(JSON.stringify(obj));
-    return obj.error === 'interrupted' ? EXIT_INTERRUPTED : EXIT.FAILED;
+    if (obj.error !== 'interrupted') return EXIT.FAILED;
+    return isInterruptCode(code) ? code : interruptCode('SIGINT');
   };
   let moduleArgv;
   try {
@@ -182,12 +183,12 @@ export async function main(argv = process.argv.slice(2), {
     if (text) print(text);
     return EXIT.OK;
   }
-  return failWith(errorObject(code, text));
+  return failWith(errorObject(code, text), code);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const code = await main();
   // An interrupted command may leave a step or a wait behind; exit now instead of waiting for it.
-  if (code === EXIT_INTERRUPTED) process.exit(code);
+  if (isInterruptCode(code)) process.exit(code);
   process.exitCode = code;
 }

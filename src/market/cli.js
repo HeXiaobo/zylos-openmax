@@ -7,7 +7,7 @@ import { CLIENT_VERSION } from './version.js';
 import { createLogger } from './logger.js';
 import { StateLockedError, readJson, stateScope, verifiedLockHolder } from './state.js';
 import { createRuntime, pollRound } from './app.js';
-import { ERROR_CODES, EXIT, EXIT_INTERRUPTED, execute, spool } from './commands.js';
+import { ERROR_CODES, EXIT, execute, interruptCode, isInterruptCode, spool } from './commands.js';
 import { membershipMessage } from './orgs.js';
 import { STALE_AFTER_MS } from './revocations.js';
 import { AGENT_COMMANDS, SUBMIT_COMMANDS, runMarketCommand, runSubmitCommand } from './agent/commands.js';
@@ -140,10 +140,13 @@ export function renderStatus(s) {
 
 // What a signal does while a command runs: locally it aborts what can be aborted and lets the current step finish, and
 // a second SIGINT stops at once (every step is journaled, so the next start completes or undoes it); while waiting for
-// the service it withdraws the request when the service has not taken it yet, and stops. stop(message) ends the command
-// as interrupted (exit 130); the caller prints the one interrupted result.
-export function commandSignals(ctx, { abort, sp, print, stop }) {
+// the service it withdraws the request when the service has not taken it yet, and stops. stop(message, code) ends the
+// command as interrupted: exit 130 for SIGINT, 143 for SIGTERM (the first signal decides); the caller prints the one
+// interrupted result.
+export function commandSignals(ctx, { abort, sp, print, stop: stopWith }) {
   return (sig) => {
+    ctx.signal ??= sig;
+    const stop = (message) => stopWith(message, interruptCode(ctx.signal));
     abort.abort();
     if (ctx.local) {
       if (ctx.interrupted && sig === 'SIGINT') {
@@ -161,13 +164,14 @@ export function commandSignals(ctx, { abort, sp, print, stop }) {
 }
 
 // Runs the command with the state lock, or hands it to the lock holder (the service) and waits for its answer. An
-// interrupt returns code 130 at once; the command loop left behind is not awaited (the process exits on 130).
+// interrupt returns code 130 (SIGINT) or 143 (SIGTERM) at once; the command loop left behind is not awaited (the process
+// exits on 130 / 143).
 async function runCommand({ cmd, arg, config, dataDir, logger, waitMs, print }) {
   const abort = new AbortController();
   const sp = spool(dataDir);
-  const ctx = { reqId: null, local: false, interrupted: false };
+  const ctx = { reqId: null, local: false, interrupted: false, signal: null };
   let stop;
-  const stopped = new Promise((resolve) => { stop = (message) => resolve({ code: EXIT_INTERRUPTED, message }); });
+  const stopped = new Promise((resolve) => { stop = (message, code) => resolve({ code, message }); });
   const onSignal = commandSignals(ctx, { abort, sp, print, stop });
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
@@ -175,8 +179,8 @@ async function runCommand({ cmd, arg, config, dataDir, logger, waitMs, print }) 
     const loop = commandLoop();
     loop.catch(() => {});
     const r = await Promise.race([loop, stopped]);
-    if (ctx.interrupted && r.code !== EXIT_INTERRUPTED) {
-      return { code: EXIT_INTERRUPTED, message: `interrupted; the current step finished first (${r.message})` };
+    if (ctx.interrupted && !isInterruptCode(r.code)) {
+      return { code: interruptCode(ctx.signal), message: `interrupted; the current step finished first (${r.message})` };
     }
     return r;
   } finally {
@@ -461,6 +465,6 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const code = await main();
   // An interrupted command may leave a step or a wait behind; exit now instead of waiting for it.
-  if (code === EXIT_INTERRUPTED) process.exit(code);
+  if (isInterruptCode(code)) process.exit(code);
   process.exitCode = code;
 }

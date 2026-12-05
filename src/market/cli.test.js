@@ -221,11 +221,31 @@ test('a signal during a local command lets it finish, releases the lock and exit
   assert.ok(!fs.existsSync(lock), 'the lock was released, so the command ran to its end');
 });
 
+test('SIGTERM alone during a local command lets it finish and exits 143', async (t) => {
+  const s = await setup(t);
+  s.fake.script('POST', `/api/v1/orgs/${ORG}/revocations:query`, { status: 200, delayMs: 1500, json: { items: [], next_cursor: null, has_more: false } });
+  const child = spawn(process.execPath, [path.join(ROOT, 'cli.js'), 'sync', '--json'], { env: s.env });
+  let stdout = '';
+  child.stdout.on('data', (c) => { stdout += c; });
+  const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+  const lock = path.join(s.dataDir, 'state', 'lock');
+  for (const end = Date.now() + 5000; !fs.existsSync(lock);) {
+    assert.ok(Date.now() < end, 'cli took the lock');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  child.kill('SIGTERM');
+  assert.equal(await exited, 143);
+  const doc = JSON.parse(stdout.trim().split('\n').at(-1));
+  assert.deepEqual([doc.ok, doc.error], [false, 'interrupted']);
+  assert.match(doc.message, /^interrupted; the current step finished first/);
+  assert.ok(!fs.existsSync(lock), 'the lock was released, so the command ran to its end');
+});
+
 test('locally a first signal lets the step finish; a second SIGINT stops at once, a second SIGTERM does not', () => {
   const run = (sigs, ctx, withdraw = true) => {
-    const out = { stops: [], lines: [], aborted: 0, withdrawn: [] };
+    const out = { stops: [], codes: [], lines: [], aborted: 0, withdrawn: [] };
     const sp = { withdraw: (id) => { out.withdrawn.push(id); return withdraw; } };
-    const on = commandSignals(ctx, { abort: { abort: () => { out.aborted += 1; } }, sp, print: (l) => out.lines.push(l), stop: (m) => out.stops.push(m) });
+    const on = commandSignals(ctx, { abort: { abort: () => { out.aborted += 1; } }, sp, print: (l) => out.lines.push(l), stop: (m, code) => { out.stops.push(m); out.codes.push(code); } });
     for (const sg of sigs) on(sg);
     return out;
   };
@@ -236,21 +256,24 @@ test('locally a first signal lets the step finish; a second SIGINT stops at once
   assert.match(r.lines[0], /finishing the current step first \(Ctrl-C again to exit now\)/);
   r = run(['SIGINT', 'SIGINT'], local());
   assert.equal(r.stops.length, 1);
+  assert.deepEqual(r.codes, [130]);
   assert.match(r.stops[0], /^interrupted again; stopped before the current step finished/);
   r = run(['SIGINT', 'SIGTERM', 'SIGTERM'], local());
   assert.deepEqual([r.stops, r.lines.length], [[], 1]);
   r = run(['SIGTERM', 'SIGINT'], local());
   assert.equal(r.stops.length, 1);
+  assert.deepEqual(r.codes, [143], 'the first signal (SIGTERM) decides the exit code');
   assert.equal(r.lines[0], 'interrupted; finishing the current step first');
   const waiting = (reqId) => ({ reqId, local: false, interrupted: false });
   r = run(['SIGINT'], waiting('x'));
   assert.deepEqual([r.withdrawn, r.lines, r.stops.length], [['x'], [], 1]);
   assert.match(r.stops[0], /^interrupted; the request was withdrawn/);
   r = run(['SIGINT'], waiting(null));
-  assert.deepEqual([r.withdrawn, r.lines, r.stops], [[], [], ['interrupted; nothing was done']]);
+  assert.deepEqual([r.withdrawn, r.lines, r.stops, r.codes], [[], [], ['interrupted; nothing was done'], [130]]);
   r = run(['SIGTERM'], waiting('y'), false);
   assert.deepEqual([r.withdrawn, r.lines, r.stops.length], [['y'], [], 1]);
   assert.match(r.stops[0], /^interrupted; the service already started the request/);
+  assert.deepEqual(r.codes, [143]);
 });
 
 function capture() {
