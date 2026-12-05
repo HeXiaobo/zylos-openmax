@@ -11,7 +11,7 @@ import { ERROR_CODES, EXIT, execute, spool } from './commands.js';
 import { membershipMessage } from './orgs.js';
 import { STALE_AFTER_MS } from './revocations.js';
 import { AGENT_COMMANDS, SUBMIT_COMMANDS, runMarketCommand, runSubmitCommand } from './agent/commands.js';
-import { checkStandaloneGuard, describeGuard, readGuard } from './guard.js';
+import { checkStandaloneGuard, describeGuard, readGuard, readGuardSkipped } from './guard.js';
 
 const USAGE = `usage (market module; Agents run \`node src/cli/market.js <command> '<json>'\`, see \`node src/cli/market.js help\`): <command>
   status [--json]           orgs, client version gate, last pulls, installed content, queue, alerts
@@ -84,6 +84,7 @@ export function readStatus(dataDir, config, now = Date.now()) {
     config_source: config.source ?? null,
     service: lockHolder(dataDir),
     guard: readGuard(dataDir),
+    guard_skipped: readGuardSkipped(dataDir),
     orgs,
     too_old: doc('gate', {}).too_old ?? null,
     runs: st.runs ?? {},
@@ -109,6 +110,7 @@ export function renderStatus(s) {
   out.push(`mode: ${s.mode}${s.config_source ? ` (config: ${s.config_source === 'override' ? 'data-dir config.json override' : 'openmax component config'})` : ''}`);
   if (s.mode === 'off') out.push('module: OFF (market.mode off)');
   else if (s.guard) out.push(`module: OFF (guard: ${describeGuard(s.guard)}) since ${s.guard.since}, checked ${s.guard.checked_at}; remove the standalone om-marketplace-client to start the embedded one`);
+  if (s.guard_skipped) out.push(`guard check: DEGRADED at ${s.guard_skipped.checked_at}: ${s.guard_skipped.skipped.map((k) => `${k.check} skipped (${k.error})`).join('; ')}`);
   out.push(`service: ${s.service === null ? 'not running' : s.service > 0 ? `running (pid ${s.service})` : 'state lock held by a process that cannot be identified'}`);
   out.push('orgs:');
   for (const o of s.orgs) {
@@ -327,8 +329,8 @@ export function readOwnerMessageFile(file, { trustedDir = TRUSTED_TMP, uid = typ
 // sync, rollback, enable, disable and uninstall change local state, like the module's poll rounds. They are refused
 // while the module is meant to be off: market.mode off, or the standalone om-marketplace-client present (a live guard
 // check, the same one the module runs before it starts; it is not recorded, so `status` keeps the module's own
-// result). A guard check that cannot run does not block, as at module start. Returns { error, message } or null.
-export async function writeRefusal({ config, env, guard = checkStandaloneGuard, warn = () => {} }) {
+// result). A guard check that throws refuses the command too (fail-closed). Returns { error, message } or null.
+export async function writeRefusal({ config, env, guard = checkStandaloneGuard }) {
   if (config.mode === 'off') {
     return { error: 'mode_off', message: 'market.mode is "off" in the openmax config; the market module is off and this command is refused' };
   }
@@ -336,8 +338,7 @@ export async function writeRefusal({ config, env, guard = checkStandaloneGuard, 
   try {
     result = await guard({ zylosDir: zylosDirOf(env) });
   } catch (err) {
-    warn(`standalone-client guard failed to run: ${err.message}; continuing`);
-    return null;
+    return { error: 'guard_tripped', message: `guard check could not run: ${err?.message || err}; this command is refused until the check passes` };
   }
   if (!result.blocked) return null;
   return {
@@ -435,7 +436,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
       return fail(EXIT.FAILED, 'failed', `${cmd} failed: ${err.message}`);
     }
   }
-  const refusal = await writeRefusal({ config, env, guard, warn: note });
+  const refusal = await writeRefusal({ config, env, guard });
   if (refusal) return fail(EXIT.REFUSED, refusal.error, `${cmd} refused: ${refusal.message}`);
   try {
     const r = await runCommand({ cmd, arg, config, dataDir, logger, waitMs: opts.wait * 1000, print: opts.json ? note : print });

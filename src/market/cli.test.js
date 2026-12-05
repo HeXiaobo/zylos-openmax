@@ -320,16 +320,38 @@ test('B-04: a tripped standalone-client guard refuses local write commands (guar
   assert.equal(JSON.parse(out.text()).guard, null, 'the live check is not recorded');
 });
 
-test('writeRefusal: mode off first; a guard that cannot run does not block', async () => {
+test('writeRefusal: mode off first; a guard that cannot run refuses (fail-closed)', async () => {
   const env = { HOME: '/nonexistent' };
   const never = async () => assert.fail('guard must not run when mode is off');
   assert.equal((await writeRefusal({ config: { mode: 'off' }, env, guard: never })).error, 'mode_off');
   assert.equal(await writeRefusal({ config: { mode: 'auto' }, env, guard: async () => ({ blocked: false, reasons: [], skipped: [] }) }), null);
-  const warned = [];
-  const r = await writeRefusal({ config: { mode: 'auto' }, env, guard: async () => { throw new Error('boom'); }, warn: (l) => warned.push(l) });
-  assert.equal(r, null);
-  assert.match(warned[0], /guard failed to run: boom; continuing/);
+  const r = await writeRefusal({ config: { mode: 'auto' }, env, guard: async () => { throw new Error('boom'); } });
+  assert.equal(r.error, 'guard_tripped');
+  assert.match(r.message, /guard check could not run: boom/);
   let seen;
   await writeRefusal({ config: { mode: 'auto' }, env: { HOME: '/h' }, guard: async (o) => { seen = o; return { blocked: false, reasons: [] }; } });
   assert.equal(seen.zylosDir, '/h/zylos');
+});
+
+test('a write command whose guard check throws exits 3 with guard_tripped and touches nothing', async (t) => {
+  const s = await setup(t);
+  const out = capture();
+  const throwing = async () => { throw new Error('boom'); };
+  assert.equal(await main(['disable', 'demo', '--json'], { env: s.env, print: out.print, note: () => {}, guard: throwing }), 3);
+  const doc = JSON.parse(out.text());
+  assert.deepEqual([doc.ok, doc.error], [false, 'guard_tripped']);
+  assert.match(doc.message, /^disable refused: guard check could not run: boom/);
+  assert.ok(fs.existsSync(path.join(s.skillsDir, 'market--demo')));
+  assert.deepEqual(s.fake.market().filter((q) => q.path.includes('/skills/')), []);
+});
+
+test('status shows a DEGRADED guard check when the last check skipped one (text and --json)', async (t) => {
+  const s = await setup(t);
+  fs.writeFileSync(path.join(s.dataDir, 'guard.json'), JSON.stringify({ reasons: [], checked_at: '2026-12-05T01:00:00Z', skipped: [{ check: 'standalone_pm2_process', error: 'no pm2' }] }));
+  const text = (await cli(['status'], s.env)).stdout;
+  assert.match(text, /guard check: DEGRADED at 2026-12-05T01:00:00Z: standalone_pm2_process skipped \(no pm2\)/);
+  assert.doesNotMatch(text, /module: OFF/);
+  const json = JSON.parse((await cli(['status', '--json'], s.env)).stdout);
+  assert.equal(json.guard, null);
+  assert.deepEqual(json.guard_skipped, { skipped: [{ check: 'standalone_pm2_process', error: 'no pm2' }], checked_at: '2026-12-05T01:00:00Z' });
 });

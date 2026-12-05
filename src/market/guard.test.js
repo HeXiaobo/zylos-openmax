@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mode, tmpHome } from './test-support/helpers.js';
-import { GUARD_FILE, STANDALONE_DATA_REL, checkStandaloneGuard, describeGuard, readGuard, recordGuard } from './guard.js';
+import { GUARD_FILE, STANDALONE_DATA_REL, checkStandaloneGuard, describeGuard, guardFailure, readGuard, readGuardSkipped, recordGuard } from './guard.js';
 import { COMPONENT_NAME } from './config.js';
 
 function zylosDir({ components } = {}) {
@@ -84,4 +84,29 @@ test('recordGuard writes guard.json 0600 while blocked, keeps since for the same
   assert.equal(fs.existsSync(path.join(dataDir, GUARD_FILE)), false);
   assert.equal(readGuard(dataDir), null);
   assert.equal(recordGuard(dataDir, { blocked: false, reasons: [], skipped: [] }, { now }), null, 'clearing twice is fine');
+});
+
+test('recordGuard keeps a clear-but-skipped check on record for status; a complete clear check removes it', () => {
+  const dataDir = path.join(tmpHome(), 'd');
+  const now = () => new Date('2026-12-05T01:00:00Z');
+  const skipped = [{ check: 'standalone_pm2_process', error: 'no pm2' }];
+  const rec = recordGuard(dataDir, { blocked: false, reasons: [], skipped }, { now });
+  assert.deepEqual(rec, { reasons: [], checked_at: '2026-12-05T01:00:00.000Z', skipped });
+  assert.equal(mode(path.join(dataDir, GUARD_FILE)), 0o600);
+  assert.equal(readGuard(dataDir), null, 'a skipped check alone is not a block');
+  assert.deepEqual(readGuardSkipped(dataDir), { skipped, checked_at: '2026-12-05T01:00:00.000Z' });
+
+  const blocked = recordGuard(dataDir, { blocked: true, reasons: [{ code: 'standalone_installed' }], skipped }, { now });
+  assert.deepEqual(readGuard(dataDir), blocked);
+  assert.deepEqual(readGuardSkipped(dataDir).skipped, skipped);
+
+  assert.equal(recordGuard(dataDir, { blocked: false, reasons: [], skipped: [] }, { now }), null);
+  assert.equal(fs.existsSync(path.join(dataDir, GUARD_FILE)), false);
+  assert.equal(readGuardSkipped(dataDir), null);
+});
+
+test('guardFailure is a blocking result with the guard_check_failed code', () => {
+  assert.deepEqual(guardFailure(new Error('boom')), { blocked: true, reasons: [{ code: 'guard_check_failed', detail: 'boom' }], skipped: [] });
+  assert.equal(guardFailure('plain').reasons[0].detail, 'plain');
+  assert.equal(describeGuard(guardFailure(new Error('x'))), 'guard_check_failed (x)');
 });

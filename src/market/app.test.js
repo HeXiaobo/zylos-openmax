@@ -311,11 +311,24 @@ test('passesGuard: blocked keeps the module off and records guard.json; clear re
   assert.equal(fs.existsSync(path.join(dataDir, GUARD_FILE)), false);
 });
 
-test('passesGuard: a guard that throws does not block start-up', async () => {
+test('passesGuard: a guard that throws keeps the module off (guard_check_failed, fail-closed)', async () => {
+  const dataDir = path.join(tmpHome(), 'd');
   const logger = memLogger();
   const guard = async () => { throw new Error('boom'); };
-  assert.equal(await passesGuard({ dataDir: path.join(tmpHome(), 'd'), logger, guard, env: {} }), true);
-  assert.ok(logger.lines.some(([l, m]) => l === 'warn' && /guard failed to run: boom; starting anyway/.test(m)));
+  assert.equal(await passesGuard({ dataDir, logger, guard, env: {} }), false);
+  const rec = JSON.parse(fs.readFileSync(path.join(dataDir, GUARD_FILE), 'utf8'));
+  assert.deepEqual(rec.reasons, [{ code: 'guard_check_failed', detail: 'boom' }]);
+  assert.ok(logger.lines.some(([l, m]) => l === 'warn' && /guard check could not run \(boom\)/.test(m)));
+  assert.ok(!logger.lines.some(([, m]) => /standalone om-marketplace-client is present/.test(m)));
+});
+
+test('main returns EXIT_GUARDED without taking the lock when the guard check throws', async () => {
+  const dataDir = path.join(tmpHome(), 'd');
+  writeConfig({ ...VALID_ENV, COCO_BFF_URL: 'https://127.0.0.1:9/' }, dataDir);
+  const guard = async () => { throw new Error('boom'); };
+  assert.equal(await main({ dataDir, guard }), EXIT_GUARDED);
+  assert.equal(fs.existsSync(path.join(dataDir, 'state', 'lock')), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, GUARD_FILE), 'utf8')).reasons[0].code, 'guard_check_failed');
 });
 
 test('main returns EXIT_GUARDED before taking the lock when the guard blocks', async () => {

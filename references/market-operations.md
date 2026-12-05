@@ -70,7 +70,7 @@ Output: on success, JSON on stdout and exit 0 (`sync`, `rollback`, `enable`, `di
 - `failed`: the command ran and failed.
 - `interrupted`: stopped with Ctrl-C while waiting.
 - `market_check_unavailable`: `submit-template` dry run: local checks passed but the market could not check (「市场端校验不可用（未启用 Agent 提交或市场版本过旧），仅完成本地校验」); not a pass, tell your owner.
-- `mode_off`, `guard_tripped`: `sync`, `rollback`, `enable`, `disable` and `uninstall` are refused while the module is off (`market.mode: "off"`, or the standalone `om-marketplace-client` is present), so they never run beside another writer. `status`, `search`, `submissions`, `install-requests`, `install-permission` and the Agent Market commands are not affected.
+- `mode_off`, `guard_tripped`: `sync`, `rollback`, `enable`, `disable` and `uninstall` are refused while the module is off (`market.mode: "off"`, or the standalone `om-marketplace-client` is present), so they never run beside another writer. A guard check that cannot run also refuses them (`guard_tripped`, message `guard check could not run: …`); retry once the check runs again. `status`, `search`, `submissions`, `install-requests`, `install-permission` and the Agent Market commands are not affected.
 - or a more specific code from the market.
 
 `"json": true` is still accepted but no longer needed: output is always JSON.
@@ -156,10 +156,12 @@ When your owner asks you in chat to create a skill or an expert template for the
    - `standalone_installed`: the standalone component is still installed. Removing it needs your owner's confirmation; then `zylos remove om-marketplace-client`.
    - `standalone_pm2_process`: its pm2 process still exists: `pm2 delete zylos-om-marketplace-client`.
    - `standalone_lock_held`: a process still holds `~/zylos/components/om-marketplace-client/state/lock`. Find it from the pid in that file (`ps -p <pid>`) and stop it.
+   - `guard_check_failed`: the guard check itself failed (the detail gives the error), so the module stays off to be safe. It is not a sign of the standalone client. Fix the error if it names one (for example an unreadable file); otherwise the 10-minute re-check starts the module once the check runs again.
    
    After the cause is gone the module checks again within 10 minutes and starts by itself; to start it at once, restart comm-bridge (`pm2 restart zylos-openmax`). `status` then shows `service: running (pid …)`.
 
    While the standalone client was present, openmax's install and upgrade hooks skipped the market setup (template shard declarations and the module's Dashboard API key). Once it is removed, run `node ~/zylos/.claude/skills/openmax/hooks/lib/market-setup.js` (the next `zylos upgrade openmax` does it too).
+   `guard check: DEGRADED at …: <check> skipped (<error>)` is a separate line: the last check passed but could not run one part (usually `standalone_pm2_process` when pm2 cannot be asked). The module still runs; the line goes away once a complete check passes. `status --json` has it as `guard_skipped`.
 4. `service: not running` with no `module: OFF` line: comm-bridge has not started the module (no org configured, a configuration error, or it gave up after repeated crashes). Look for `[market]` lines in the `zylos-openmax` pm2 log; a configuration error names the field, never its value.
 5. `client version: TOO OLD`: new orders wait until the owner runs `zylos upgrade openmax`.
 

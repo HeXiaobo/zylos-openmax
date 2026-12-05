@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { ConfigError, EXIT_CONFIG, EXIT_GUARDED, loadRuntimeConfig, resolveDataDir, zylosDirOf } from './config.js';
-import { checkStandaloneGuard, describeGuard, recordGuard } from './guard.js';
+import { checkStandaloneGuard, describeGuard, guardFailure, recordGuard } from './guard.js';
 import { CLIENT_VERSION } from './version.js';
 import { createLogger } from './logger.js';
 import { createScheduler, POLL_INTERVAL_MS } from './scheduler.js';
@@ -264,15 +264,15 @@ export function attachSupervisorIpc({ getScheduler, shutdown, logger, proc = pro
   };
 }
 
-// Runs the standalone-client guard and records its result; true when the module may start. A failing guard check
-// (e.g. an unwritable guard.json) is logged and does not block.
+// Runs the standalone-client guard and records its result; true when the module may start. A guard check that throws
+// counts as a tripped guard (guard_check_failed): the module stays off and exits 75, and the supervisor's re-check
+// starts it once the check runs again. Failing to record guard.json is only logged.
 export async function passesGuard({ dataDir, logger, guard = checkStandaloneGuard, env = process.env }) {
   let result;
   try {
     result = await guard({ zylosDir: zylosDirOf(env) });
   } catch (err) {
-    logger.warn(`standalone-client guard failed to run: ${err.message}; starting anyway`);
-    return true;
+    result = guardFailure(err);
   }
   for (const s of result.skipped ?? []) logger.warn(`standalone-client guard: ${s.check} check skipped (${s.error})`);
   try {
@@ -281,7 +281,11 @@ export async function passesGuard({ dataDir, logger, guard = checkStandaloneGuar
     logger.warn(`cannot record the guard result: ${err.message}`);
   }
   if (!result.blocked) return true;
-  logger.warn(`the standalone om-marketplace-client is present (${describeGuard(result)}); the market module stays off. Remove it with \`zylos remove om-marketplace-client\`.`);
+  if (result.reasons[0]?.code === 'guard_check_failed') {
+    logger.warn(`standalone-client guard check could not run (${result.reasons[0].detail}); the market module stays off until a re-check passes`);
+  } else {
+    logger.warn(`the standalone om-marketplace-client is present (${describeGuard(result)}); the market module stays off. Remove it with \`zylos remove om-marketplace-client\`.`);
+  }
   return false;
 }
 

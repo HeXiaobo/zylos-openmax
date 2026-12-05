@@ -12,6 +12,7 @@ import { verifiedLockHolder, writeJsonAtomic } from './state.js';
 //   standalone_installed     <zylos>/.zylos/components.json lists om-marketplace-client
 //   standalone_pm2_process   pm2 knows the app zylos-om-marketplace-client (any status)
 //   standalone_lock_held     a live process holds the standalone client's state lock
+//   guard_check_failed       the check itself threw; treated as blocked (fail-closed), see guardFailure
 export const GUARD_FILE = 'guard.json';
 export const STANDALONE_DATA_REL = path.join('components', COMPONENT_NAME);
 
@@ -48,27 +49,53 @@ export async function checkStandaloneGuard({
   return { blocked: reasons.length > 0, reasons, skipped };
 }
 
-// Keeps <dataDir>/guard.json in step with the last check: written (0600) while blocked, removed when clear. The
-// first-seen time survives re-checks with the same reason codes.
+// The result used when checkStandaloneGuard itself throws: the module and the CLI write commands treat it as a
+// tripped guard (fail-closed). The module's 10-minute re-check (exit 75) recovers on its own once the check runs again.
+export function guardFailure(err) {
+  return { blocked: true, reasons: [{ code: 'guard_check_failed', detail: String(err?.message || err) }], skipped: [] };
+}
+
+// Keeps <dataDir>/guard.json in step with the last check (0600). Written while blocked, and also while clear but with
+// a skipped check (reasons empty, skipped listed), so `status` can show the degraded check; removed when clear and
+// complete. The first-seen time of a block survives re-checks with the same reason codes.
 export function recordGuard(dataDir, result, { now = () => new Date() } = {}) {
   const file = path.join(dataDir, GUARD_FILE);
-  if (!result.blocked) {
+  const skipped = result.skipped ?? [];
+  if (!result.blocked && skipped.length === 0) {
     try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
     return null;
   }
-  const codes = result.reasons.map((r) => r.code).join(',');
-  const prev = readGuard(dataDir);
   const at = now().toISOString();
-  const since = prev && prev.reasons?.map((r) => r.code).join(',') === codes ? prev.since : at;
-  const record = { reasons: result.reasons, since, checked_at: at };
+  let record;
+  if (result.blocked) {
+    const codes = result.reasons.map((r) => r.code).join(',');
+    const prev = readGuard(dataDir);
+    const since = prev && prev.reasons.map((r) => r.code).join(',') === codes ? prev.since : at;
+    record = { reasons: result.reasons, since, checked_at: at };
+  } else {
+    record = { reasons: [], checked_at: at };
+  }
+  if (skipped.length) record.skipped = skipped;
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   writeJsonAtomic(file, record);
   return record;
 }
 
-export function readGuard(dataDir) {
+function readGuardRecord(dataDir) {
   const data = readJson(path.join(dataDir, GUARD_FILE));
   return data && Array.isArray(data.reasons) ? data : null;
+}
+
+// The recorded block, or null when the last check did not block.
+export function readGuard(dataDir) {
+  const data = readGuardRecord(dataDir);
+  return data && data.reasons.length > 0 ? data : null;
+}
+
+// Checks the last guard run skipped ([{ check, error }]), with when it ran; null when none were skipped.
+export function readGuardSkipped(dataDir) {
+  const data = readGuardRecord(dataDir);
+  return data && Array.isArray(data.skipped) && data.skipped.length ? { skipped: data.skipped, checked_at: data.checked_at ?? null } : null;
 }
 
 export function describeGuard(record) {
