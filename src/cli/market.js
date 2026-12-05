@@ -17,7 +17,8 @@
  * Output contract (design v1.3 §2.1/§3.1), the same as the other openmax CLIs:
  * success: JSON on stdout, exit 0. Error: one JSON object
  * {ok:false, error:<code>, message, ...} on ONE line on stderr, exit 1; an
- * interrupt (Ctrl-C / SIGTERM) gives error "interrupted" and exit 130.
+ * interrupt (Ctrl-C / SIGTERM) gives error "interrupted" and exit 130 (for an
+ * Agent Market write the message says the outcome is unknown).
  * Progress lines go to stderr. The module always runs with --json.
  */
 
@@ -25,6 +26,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { main as marketMain } from '../market/cli.js';
 import { ERROR_CODES, EXIT, EXIT_INTERRUPTED } from '../market/commands.js';
+import { AGENT_COMMANDS } from '../market/agent/commands.js';
 
 // Positional fields per command: [field, kind]. kind 'one' = a single string,
 // 'list' = an array of strings (or one string), 'words' = optional free text.
@@ -121,6 +123,27 @@ export function errorObject(code, text) {
   return { ok: false, error: ERROR_CODES[code] ?? 'failed', message: text.trim() || `exit code ${code}` };
 }
 
+// The Agent Market commands only call the market API and handle no signal themselves (sync, rollback, enable, disable
+// and uninstall do, in the module). For them one top-level handler turns Ctrl-C / SIGTERM into the interrupted error.
+// A write may already have reached the market, so its message says the outcome is unknown and names the read command
+// that shows it.
+const WRITE_RESULT = {
+  'submit-skill': 'submissions', 'submit-template': 'submissions',
+  'request-install': 'install-requests', 'confirm-install': 'install-requests', 'decline-install': 'install-requests',
+};
+export function interruptedError(cmd) {
+  const read = WRITE_RESULT[cmd];
+  return {
+    ok: false, error: 'interrupted',
+    message: read
+      ? `interrupted; the outcome is unknown: the request may already have reached the market. Check with \`node src/cli/market.js ${read} '{}'\``
+      : 'interrupted',
+  };
+}
+export function agentInterruptHandler(cmd, { printErr, exit = (code) => process.exit(code) }) {
+  return () => { printErr(JSON.stringify(interruptedError(cmd))); exit(EXIT_INTERRUPTED); };
+}
+
 // print: stdout (success JSON); printErr: stderr (the error object, one line, and progress lines). Returns 0, 1, or 130
 // when the command was interrupted.
 export async function main(argv = process.argv.slice(2), {
@@ -145,10 +168,14 @@ export async function main(argv = process.argv.slice(2), {
   if (!moduleArgv.includes('--json')) moduleArgv.push('--json');
   const out = [];
   let code;
+  const onSignal = AGENT_COMMANDS.has(cmd) ? agentInterruptHandler(cmd, { printErr }) : null;
+  if (onSignal) { process.on('SIGINT', onSignal); process.on('SIGTERM', onSignal); }
   try {
     code = await run(moduleArgv, { env, print: (l) => out.push(l), note: printErr });
   } catch (err) {
     return failWith({ ok: false, error: 'failed', message: `${cmd} failed: ${err?.message || err}` });
+  } finally {
+    if (onSignal) { process.off('SIGINT', onSignal); process.off('SIGTERM', onSignal); }
   }
   const text = out.join('\n');
   if (code === EXIT.OK) {

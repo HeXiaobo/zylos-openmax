@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { EXIT, EXIT_INTERRUPTED } from '../market/commands.js';
 import { writeConfig } from '../market/config.js';
 import { VALID_ENV, baseEnv, tmpHome } from '../market/test-support/helpers.js';
-import { USAGE, UsageError, errorObject, main, toArgv } from './market.js';
+import { USAGE, UsageError, agentInterruptHandler, errorObject, interruptedError, main, toArgv } from './market.js';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'market.js');
 
@@ -135,6 +135,39 @@ test('main passes an interrupted command through as one stderr JSON error and ex
   }
   assert.match(USAGE, /codes: .*\binterrupted\b/);
   assert.match(USAGE, /exit 130/);
+});
+
+test('Ctrl-C on an Agent Market read gives one interrupted line on stderr and exit 130', () => {
+  const lines = [];
+  const codes = [];
+  agentInterruptHandler('search', { printErr: (l) => lines.push(l), exit: (c) => codes.push(c) })();
+  assert.equal(lines.length, 1);
+  assert.doesNotMatch(lines[0], /\n/);
+  assert.deepEqual(JSON.parse(lines[0]), { ok: false, error: 'interrupted', message: 'interrupted' });
+  assert.deepEqual(codes, [EXIT_INTERRUPTED]);
+});
+
+test('Ctrl-C on an Agent Market write says the outcome is unknown and names the read command', () => {
+  const lines = [];
+  const codes = [];
+  agentInterruptHandler('submit-skill', { printErr: (l) => lines.push(l), exit: (c) => codes.push(c) })();
+  assert.equal(lines.length, 1);
+  const doc = JSON.parse(lines[0]);
+  assert.deepEqual([doc.ok, doc.error], [false, 'interrupted']);
+  assert.match(doc.message, /outcome is unknown/);
+  assert.match(doc.message, /\bsubmissions\b/);
+  assert.deepEqual(codes, [EXIT_INTERRUPTED]);
+  assert.match(interruptedError('request-install').message, /\binstall-requests\b/);
+});
+
+test('main installs the interrupt handler only around an Agent Market command and removes it after', async () => {
+  const before = [process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')];
+  const seen = [];
+  const run = async () => { seen.push([process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')]); return EXIT.OK; };
+  await main(['search', '{}'], { env: {}, print: () => {}, printErr: () => {}, run });
+  await main(['sync', '{}'], { env: {}, print: () => {}, printErr: () => {}, run });
+  assert.deepEqual(seen, [[before[0] + 1, before[1] + 1], before]);
+  assert.deepEqual([process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')], before);
 });
 
 test('main reports bad input as a usage error on stderr, exit 1, without calling the module', async () => {
