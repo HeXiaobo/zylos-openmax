@@ -149,6 +149,34 @@ describe('verifyUpgrade poll boundaries (injected deps, no real sleeps/pm2)', ()
     const ok = await verifyUpgrade('2.0.0', 2, scripted([down, down]));
     assert.equal(ok, false);
   });
+
+  // Design v1.3 §10.3 case 5: the embedded market module is a child forked by
+  // comm-bridge inside the zylos-openmax pm2 process, so pm2 never lists it.
+  // Verification must look only at the zylos-openmax entry and must not wait
+  // on the module, whether the module is up, still starting or crashed.
+  it('consults only the zylos-openmax pm2 entry and does not wait on the market module', async () => {
+    for (const moduleState of ['running', 'starting', 'crashed']) {
+      const calls = [];
+      // pm2's view is the same in every module state: one zylos-openmax entry.
+      const pm2Table = { 'zylos-openmax': { pm2_env: { status: 'online', restart_time: 0 } } };
+      const deps = {
+        sleep: async () => {},
+        readInstalledVersion: () => '2.0.0',
+        getPm2Proc: (...args) => {
+          calls.push(args);
+          const [name = 'zylos-openmax'] = args;
+          return pm2Table[name] ?? null;
+        },
+      };
+      const ok = await verifyUpgrade('2.0.0', 3, deps);
+      assert.equal(ok, true, `module ${moduleState}: verification passes on zylos-openmax alone`);
+      assert.equal(calls.length, 2, `module ${moduleState}: two healthy polls, no extra waiting`);
+      for (const args of calls) {
+        assert.deepEqual(args, [], 'getPm2Proc is called with its default name (zylos-openmax) only');
+      }
+    }
+    assert.doesNotMatch(verifyUpgrade.toString(), /market/i, 'verifyUpgrade has no market dependency');
+  });
 });
 
 describe('resolveInterruptedAction (version-aware interrupted recovery)', () => {
