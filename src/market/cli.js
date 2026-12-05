@@ -2,16 +2,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ConfigError, loadRuntimeConfig, resolveDataDir } from './config.js';
+import { ConfigError, loadRuntimeConfig, resolveDataDir, zylosDirOf } from './config.js';
 import { CLIENT_VERSION } from './version.js';
 import { createLogger } from './logger.js';
 import { StateLockedError, readJson, stateScope, verifiedLockHolder } from './state.js';
 import { createRuntime, pollRound } from './app.js';
-import { EXIT, execute, spool } from './commands.js';
+import { ERROR_CODES, EXIT, execute, spool } from './commands.js';
 import { membershipMessage } from './orgs.js';
 import { STALE_AFTER_MS } from './revocations.js';
 import { AGENT_COMMANDS, SUBMIT_COMMANDS, runMarketCommand, runSubmitCommand } from './agent/commands.js';
-import { describeGuard, readGuard } from './guard.js';
+import { checkStandaloneGuard, describeGuard, readGuard } from './guard.js';
 
 const USAGE = `usage (market module; Agents run \`node src/cli/market.js <command> '<json>'\`, see \`node src/cli/market.js help\`): <command>
   status [--json]           orgs, client version gate, last pulls, installed content, queue, alerts
@@ -324,7 +324,31 @@ export function readOwnerMessageFile(file, { trustedDir = TRUSTED_TMP, uid = typ
   }
 }
 
+// sync, rollback, enable, disable and uninstall change local state, like the module's poll rounds. They are refused
+// while the module is meant to be off: market.mode off, or the standalone om-marketplace-client present (a live guard
+// check, the same one the module runs before it starts; it is not recorded, so `status` keeps the module's own
+// result). A guard check that cannot run does not block, as at module start. Returns { error, message } or null.
+export async function writeRefusal({ config, env, guard = checkStandaloneGuard, warn = () => {} }) {
+  if (config.mode === 'off') {
+    return { error: 'mode_off', message: 'market.mode is "off" in the openmax config; the market module is off and this command is refused' };
+  }
+  let result;
+  try {
+    result = await guard({ zylosDir: zylosDirOf(env) });
+  } catch (err) {
+    warn(`standalone-client guard failed to run: ${err.message}; continuing`);
+    return null;
+  }
+  if (!result.blocked) return null;
+  return {
+    error: 'guard_tripped',
+    message: `the standalone om-marketplace-client is present (${describeGuard(result)}); the market module stays off and this command is refused. Remove it with \`zylos remove om-marketplace-client\`.`,
+  };
+}
+
+// note: progress lines (stderr). In --json mode stdout carries exactly one JSON document.
 export async function main(argv = process.argv.slice(2), { env = process.env, print = (l) => process.stdout.write(`${l}\n`), readStdin = readAllStdin, stdinIsTTY = () => process.stdin.isTTY === true,
+  note = (l) => process.stderr.write(`${l}\n`), guard = checkStandaloneGuard,
 } = {}) {
   const [cmd, ...rest] = argv;
   const opts = { json: false, wait: DEFAULT_WAIT_S, dryRun: false };
@@ -366,9 +390,14 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
   if (opts.iconPreset != null && cmd !== 'submit-template') badOpt = true;
   if ([opts.name, opts.description, opts.i18n].some((v) => v != null) && cmd !== 'submit-skill') badOpt = true;
   if (badOpt || arity !== pos.length || !(opts.wait >= 0)) {
-    print(USAGE);
-    return cmd === 'help' || cmd === '--help' ? EXIT.OK : EXIT.USAGE;
+    const help = cmd === 'help' || cmd === '--help';
+    print(opts.json && !help ? JSON.stringify({ ok: false, error: 'usage', message: `invalid command or arguments: ${cmd ?? '(none)'}`, usage: USAGE }, null, 2) : USAGE);
+    return help ? EXIT.OK : EXIT.USAGE;
   }
+  const fail = (code, error, message) => {
+    print(opts.json ? JSON.stringify({ ok: false, error, message }, null, 2) : message);
+    return code;
+  };
   const arg = pos[0];
   const dataDir = resolveDataDir(env);
   if (textFromStdin || opts.ownerMessageFile != null) {
@@ -389,8 +418,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
     config = loadRuntimeConfig({ dataDir, env });
   } catch (err) {
     if (!(err instanceof ConfigError)) throw err;
-    print(`configuration error: ${err.message}`);
-    return EXIT.CONFIG;
+    return fail(EXIT.CONFIG, 'config', `configuration error: ${err.message}`);
   }
   if (cmd === 'status') {
     const s = readStatus(dataDir, config);
@@ -404,17 +432,20 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
         ? await runSubmitCommand(cmd, pos[0], opts, { config, dataDir, print, logger })
         : await runMarketCommand(cmd, cmd === 'search' ? (pos.length ? [pos.join(' ')] : []) : pos, opts, { config, dataDir, print, logger });
     } catch (err) {
-      print(`${cmd} failed: ${err.message}`);
-      return EXIT.FAILED;
+      return fail(EXIT.FAILED, 'failed', `${cmd} failed: ${err.message}`);
     }
   }
+  const refusal = await writeRefusal({ config, env, guard, warn: note });
+  if (refusal) return fail(EXIT.REFUSED, refusal.error, `${cmd} refused: ${refusal.message}`);
   try {
-    const r = await runCommand({ cmd, arg, config, dataDir, logger, waitMs: opts.wait * 1000, print });
-    print(r.message);
-    return r.code;
+    const r = await runCommand({ cmd, arg, config, dataDir, logger, waitMs: opts.wait * 1000, print: opts.json ? note : print });
+    if (r.code === EXIT.OK) {
+      print(opts.json ? JSON.stringify({ ok: true, message: r.message }, null, 2) : r.message);
+      return r.code;
+    }
+    return fail(r.code, ERROR_CODES[r.code] ?? 'failed', r.message);
   } catch (err) {
-    print(`${cmd} failed: ${err.message}`);
-    return EXIT.FAILED;
+    return fail(EXIT.FAILED, 'failed', `${cmd} failed: ${err.message}`);
   }
 }
 

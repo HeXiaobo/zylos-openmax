@@ -8,7 +8,7 @@ import { startFakeMarket } from './test-support/fake/market.js';
 import { AGENT, ORG, ORG2, U } from './test-support/fake/pull.js';
 import { loadConfig, writeConfig } from './config.js';
 import { openState, stateScope, writeJsonAtomic } from './state.js';
-import { commandSignals } from './cli.js';
+import { commandSignals, main, writeRefusal } from './cli.js';
 
 const SKILL = U(1);
 const VID = (n) => U(100 + n);
@@ -244,4 +244,92 @@ test('locally a first signal lets the step finish; a second SIGINT exits at once
   assert.equal(r.lines[0], 'interrupted; finishing the current step first');
   r = run(['SIGINT'], { reqId: 'x', local: false, interrupted: false });
   assert.deepEqual([r.exits, r.withdrawn, r.lines], [[130], ['x'], ['request withdrawn']]);
+});
+
+function capture() {
+  const lines = [];
+  return { lines, print: (l) => lines.push(l), text: () => lines.join('\n') };
+}
+
+const BLOCKED = async () => ({ blocked: true, reasons: [{ code: 'standalone_installed' }], skipped: [] });
+
+test('--json: local commands print one JSON document; errors carry a code', async (t) => {
+  const s = await setup(t);
+  let r = await cli(['sync', '--json'], s.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.deepEqual(JSON.parse(r.stdout), { ok: true, message: 'poll round finished' });
+  r = await cli(['disable', 'demo', '--json'], s.env);
+  assert.deepEqual([r.code, JSON.parse(r.stdout)], [0, { ok: true, message: 'demo disabled; reported to the market' }]);
+  r = await cli(['disable', 'nosuch', '--json'], s.env);
+  assert.equal(r.code, 3);
+  assert.equal(JSON.parse(r.stdout).error, 'refused');
+  r = await cli(['enable', '--json'], s.env);
+  assert.equal(r.code, 2);
+  assert.equal(JSON.parse(r.stdout).error, 'usage');
+  r = await cli(['status', '--json'], baseEnv(path.join(tmpHome(), 'd')));
+  assert.equal(r.code, 78);
+  assert.deepEqual([JSON.parse(r.stdout).ok, JSON.parse(r.stdout).error], [false, 'config']);
+});
+
+test('B-04: with market.mode off, local write commands are refused (mode_off); read-only ones still work', async () => {
+  const home = tmpHome();
+  const zylosDir = path.join(home, 'zylos');
+  const omDir = path.join(zylosDir, 'components', 'openmax');
+  fs.mkdirSync(omDir, { recursive: true });
+  fs.writeFileSync(path.join(omDir, 'config.json'), JSON.stringify({
+    server: { bff_url: 'https://bff.example.test' },
+    agent: { api_key: FAKE_KEY, identity_id: VALID_ENV.COCO_IDENTITY_ID },
+    orgs: { [ORG]: { org_id: ORG, self: { member_id: AGENT } } },
+    market: { mode: 'off' },
+  }), { mode: 0o600 });
+  const env = { PATH: process.env.PATH, HOME: home };
+  const st = await cli(['status', '--json'], env);
+  assert.equal(st.code, 0, st.stdout);
+  assert.equal(JSON.parse(st.stdout).mode, 'off');
+  assert.equal((await cli(['status'], env)).code, 0);
+  for (const args of [['sync'], ['disable', 'demo'], ['enable', 'demo'], ['rollback', 'demo'], ['uninstall', 'demo']]) {
+    const r = await cli([...args, '--json'], env);
+    assert.equal(r.code, 3, args.join(' '));
+    const doc = JSON.parse(r.stdout);
+    assert.deepEqual([doc.ok, doc.error], [false, 'mode_off'], args.join(' '));
+    assert.match(doc.message, new RegExp(`^${args[0]} refused: market\\.mode is "off"`));
+  }
+  const text = await cli(['sync'], env);
+  assert.equal(text.code, 3);
+  assert.match(text.stdout, /^sync refused: market\.mode is "off"/);
+  // Nothing was taken or written: no state lock, no request spool.
+  const dataDir = path.join(omDir, 'market');
+  assert.ok(!fs.existsSync(path.join(dataDir, 'state', 'lock')));
+  assert.ok(!fs.existsSync(path.join(dataDir, 'cli')));
+});
+
+test('B-04: a tripped standalone-client guard refuses local write commands (guard_tripped), not status', async (t) => {
+  const s = await setup(t);
+  const dir = path.join(s.skillsDir, 'market--demo');
+  for (const argv of [['sync', '--json'], ['disable', 'demo', '--json'], ['uninstall', 'demo', '--json']]) {
+    const out = capture();
+    assert.equal(await main(argv, { env: s.env, print: out.print, note: () => {}, guard: BLOCKED }), 3, argv.join(' '));
+    const doc = JSON.parse(out.text());
+    assert.deepEqual([doc.ok, doc.error], [false, 'guard_tripped']);
+    assert.match(doc.message, /standalone om-marketplace-client is present \(standalone_installed\)/);
+  }
+  assert.ok(fs.existsSync(dir), 'the skill was not touched');
+  assert.deepEqual(s.fake.market().filter((q) => q.path.includes('/skills/')), []);
+  const out = capture();
+  assert.equal(await main(['status', '--json'], { env: s.env, print: out.print, guard: BLOCKED }), 0);
+  assert.equal(JSON.parse(out.text()).guard, null, 'the live check is not recorded');
+});
+
+test('writeRefusal: mode off first; a guard that cannot run does not block', async () => {
+  const env = { HOME: '/nonexistent' };
+  const never = async () => assert.fail('guard must not run when mode is off');
+  assert.equal((await writeRefusal({ config: { mode: 'off' }, env, guard: never })).error, 'mode_off');
+  assert.equal(await writeRefusal({ config: { mode: 'auto' }, env, guard: async () => ({ blocked: false, reasons: [], skipped: [] }) }), null);
+  const warned = [];
+  const r = await writeRefusal({ config: { mode: 'auto' }, env, guard: async () => { throw new Error('boom'); }, warn: (l) => warned.push(l) });
+  assert.equal(r, null);
+  assert.match(warned[0], /guard failed to run: boom; continuing/);
+  let seen;
+  await writeRefusal({ config: { mode: 'auto' }, env: { HOME: '/h' }, guard: async (o) => { seen = o; return { blocked: false, reasons: [] }; } });
+  assert.equal(seen.zylosDir, '/h/zylos');
 });

@@ -329,7 +329,7 @@ export async function main({ dataDir, guard } = {}) {
   process.once('SIGINT', onInt);
   detachIpc = attachSupervisorIpc({ getScheduler: () => scheduler, shutdown, logger });
 
-  logger.info(`om-marketplace-client ${CLIENT_VERSION} starting (bff_url=${config.bff_url}, org_id=${config.org_id})`);
+  logger.info(`openmax market module ${CLIENT_VERSION} starting (bff_url=${config.bff_url}, org_id=${config.org_id})`);
   // A CLI command may hold the lock for a while; wait for it rather than exit.
   for (let waited = false; !stopping && !runtime;) {
     try {

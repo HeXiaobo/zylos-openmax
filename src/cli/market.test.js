@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { EXIT } from '../market/commands.js';
 import { writeConfig } from '../market/config.js';
 import { VALID_ENV, baseEnv, tmpHome } from '../market/test-support/helpers.js';
-import { USAGE, UsageError, main, toArgv } from './market.js';
+import { USAGE, UsageError, errorObject, main, toArgv } from './market.js';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'market.js');
 
@@ -19,9 +19,10 @@ function spawnCli(args, env) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI, ...args], { env });
     let stdout = '';
+    let stderr = '';
     child.stdout.on('data', (c) => { stdout += c; });
-    child.stderr.on('data', () => {});
-    child.on('exit', (code) => resolve({ code, stdout }));
+    child.stderr.on('data', (c) => { stderr += c; });
+    child.on('exit', (code) => resolve({ code, stdout, stderr }));
   });
 }
 
@@ -75,47 +76,83 @@ test('toArgv refuses unknown commands, unknown fields and wrong types', () => {
   }
 });
 
-test('main passes the translated argv to the module', async () => {
+test('main passes the translated argv to the module with --json and prints its output on success', async () => {
   const calls = [];
   const out = capture();
+  const err = capture();
   const env = { X: '1' };
-  const run = async (argv, opts) => { calls.push({ argv, opts }); return 7; };
-  const code = await main(['request-install', '{"skills":["a"],"reason":"r"}'], { env, print: out.print, run });
-  assert.equal(code, 7);
+  const run = async (argv, opts) => { calls.push({ argv, opts }); opts.print('{"ok":true}'); opts.note('progress'); return EXIT.OK; };
+  const code = await main(['request-install', '{"skills":["a"],"reason":"r"}'], { env, print: out.print, printErr: err.print, run });
+  assert.equal(code, EXIT.OK);
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].argv, ['request-install', 'a', '--reason', 'r']);
+  assert.deepEqual(calls[0].argv, ['request-install', 'a', '--reason', 'r', '--json']);
   assert.equal(calls[0].opts.env, env);
-  assert.equal(calls[0].opts.print, out.print);
-  // The JSON argument defaults to {}.
-  await main(['status'], { env, print: out.print, run });
-  assert.deepEqual(calls[1].argv, ['status']);
+  assert.equal(out.text(), '{"ok":true}');
+  assert.equal(err.text(), 'progress');
+  // The JSON argument defaults to {}; "json":true is still accepted and not passed twice.
+  await main(['status'], { env, print: out.print, printErr: err.print, run });
+  assert.deepEqual(calls[1].argv, ['status', '--json']);
+  await main(['status', '{"json":true}'], { env, print: out.print, printErr: err.print, run });
+  assert.deepEqual(calls[2].argv, ['status', '--json']);
 });
 
-test('main prints usage and exits 2 on bad input without calling the module', async () => {
+test('main turns a module failure into one stderr JSON error and exit 1', async () => {
+  const cases = [
+    [EXIT.REFUSED, '{"ok":false,"error":"mode_off","message":"sync refused: off"}', { ok: false, error: 'mode_off', message: 'sync refused: off' }],
+    [EXIT.BUSY, 'plain text', { ok: false, error: 'busy', message: 'plain text' }],
+    [EXIT.CONFIG, '', { ok: false, error: 'config', message: 'exit code 78' }],
+    [9, 'odd', { ok: false, error: 'failed', message: 'odd' }],
+  ];
+  for (const [rc, printed, want] of cases) {
+    const out = capture();
+    const err = capture();
+    const run = async (argv, opts) => { if (printed) opts.print(printed); return rc; };
+    assert.equal(await main(['sync', '{}'], { env: {}, print: out.print, printErr: err.print, run }), EXIT.FAILED);
+    assert.deepEqual(out.lines, []);
+    assert.deepEqual(JSON.parse(err.text()), want);
+  }
+  const err = capture();
+  const code = await main(['sync', '{}'], { env: {}, print: () => assert.fail('no stdout'), printErr: err.print, run: async () => { throw new Error('boom'); } });
+  assert.equal(code, EXIT.FAILED);
+  assert.deepEqual(JSON.parse(err.text()), { ok: false, error: 'failed', message: 'sync failed: boom' });
+  // An error object from the market keeps its extra fields; a missing message falls back to the code.
+  assert.deepEqual(errorObject(1, '{"ok":false,"error":"slug_taken","existing":"x"}'), { ok: false, error: 'slug_taken', existing: 'x', message: 'slug_taken' });
+});
+
+test('main reports bad input as a usage error on stderr, exit 1, without calling the module', async () => {
   const run = async () => assert.fail('module must not run');
   for (const argv of [[], ['nosuch', '{}'], ['status', 'not json'], ['status', '{}', 'extra'], ['disable', '{}'], ['start', '{}']]) {
     const out = capture();
-    assert.equal(await main(argv, { env: {}, print: out.print, run }), EXIT.USAGE, argv.join(' '));
-    assert.match(out.text(), /usage: node src\/cli\/market\.js/);
+    const err = capture();
+    assert.equal(await main(argv, { env: {}, print: out.print, printErr: err.print, run }), EXIT.FAILED, argv.join(' '));
+    assert.deepEqual(out.lines, []);
+    const doc = JSON.parse(err.text());
+    assert.deepEqual([doc.ok, doc.error], [false, 'usage'], argv.join(' '));
+    assert.match(doc.usage, /usage: node src\/cli\/market\.js/);
   }
   const out = capture();
   assert.equal(await main(['--help'], { env: {}, print: out.print, run }), EXIT.OK);
   assert.equal(out.text(), USAGE);
 });
 
-test('end to end: status runs the module and configuration errors exit 78', async () => {
+test('end to end: status prints JSON; configuration and usage errors exit 1 with a stderr JSON error', async () => {
   const none = await spawnCli(['status', '{}'], baseEnv(path.join(tmpHome(), 'd')));
-  assert.equal(none.code, EXIT.CONFIG);
-  assert.match(none.stdout, /configuration error/);
+  assert.equal(none.code, EXIT.FAILED);
+  assert.equal(none.stdout, '');
+  const cfg = JSON.parse(none.stderr);
+  assert.deepEqual([cfg.ok, cfg.error], [false, 'config']);
+  assert.match(cfg.message, /configuration error/);
 
   const dataDir = path.join(tmpHome(), 'd');
   writeConfig(VALID_ENV, dataDir);
   const ok = await spawnCli(['status', '{}'], baseEnv(dataDir));
-  assert.equal(ok.code, EXIT.OK, ok.stdout);
-  assert.match(ok.stdout, /^mode: auto/m);
-  assert.match(ok.stdout, /^service: /m);
+  assert.equal(ok.code, EXIT.OK, ok.stderr);
+  const st = JSON.parse(ok.stdout);
+  assert.equal(st.mode, 'auto');
+  assert.ok('service' in st);
 
   const usage = await spawnCli(['status', '{"bogus":1}'], baseEnv(dataDir));
-  assert.equal(usage.code, EXIT.USAGE);
-  assert.match(usage.stdout, /unknown field for status: bogus/);
+  assert.equal(usage.code, EXIT.FAILED);
+  assert.equal(usage.stdout, '');
+  assert.match(JSON.parse(usage.stderr).message, /unknown field for status: bogus/);
 });
