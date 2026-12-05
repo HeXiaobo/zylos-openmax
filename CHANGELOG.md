@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Agent Market module embedded in openmax (v1.3 design; prerelease 2.41.0-beta.1 for INT).** The market client (formerly the separate `om-marketplace-client` 0.13.0) now lives in `src/market` and runs as a forked child of comm-bridge under the existing pm2 service `zylos-openmax`. There is no separate install or pm2 app. The module is on by default; `market.mode: "off"` in the openmax config turns it off. It reads its org, member and API key from the openmax `config.json` and keeps data in `~/zylos/components/openmax/market/`. A module crash does not affect messaging: it restarts after 5 s and gives up after 10 crashes in a row within 60 s of starting (config errors with exit code 78 are not restarted). A single writer is enforced by the state lock (pid + start time + boot id). A stale lock left by the embedded module is taken over, and the child exits when its parent disconnects. If the standalone `om-marketplace-client` is installed, running or holds the lock, the module stays off and re-checks every 10 min (no double writes). The Agent CLI is `node src/cli/market.js <command> '<json>'` (JSON on stdout, errors on stderr with exit 1), documented in the new `references/market-operations.md`; `SKILL.md` gains one index entry. The post-install / post-upgrade hooks set up the template shards and the Dashboard key (core 1.x). pre-uninstall tears them down. The module has no version of its own: it reports the openmax version. The old standalone-client install path (`src/lib/market-client-ensure.js`) is removed.
+
+### Fixed
+
+- **comm-bridge shutdown finishes within pm2 `kill_timeout`.** Cleanup on SIGTERM/SIGINT (reaction removal and similar HTTP calls) is capped at 4.5 s, so the process exits inside pm2's 5 s `kill_timeout` instead of being killed mid-cleanup. The market child is stopped with SIGTERM → 3 s → SIGKILL.
+
 ### Changed
 
 - **Skill authoring rules for contributors (docs only).** `docs/skill-design/skill-authoring-rules.md`, linked from `CLAUDE.md`: a new or changed behavior is described in the reference that owns its topic, never in `SKILL.md`; the core only gains a hard rule, a routing trigger or a classification / intake / automation-route change, one short line each; the 26,000-character body budget (now nearly full) is not raised without the owner's approval; what a new reference needs depends on its kind (a behavior reference split out of `SKILL.md`: four-part header, index row, 🔴 read trigger, `SPLIT` entry; a service operation guide: its bold header and index name; a sub-document: the parent's link and its index name), and index rows and read triggers count against the budget; a PR that changes the `SKILL.md` body states its size before/after. No runtime change.
