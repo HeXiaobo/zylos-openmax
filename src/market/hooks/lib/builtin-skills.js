@@ -22,7 +22,13 @@
 //   skipped-market-installed  the marketplace copy is present
 //   skipped-local-skill       a local skill of the same name is present
 //   skipped-not-directory     <skillsDir>/<name> exists and is not a directory
+//   skipped-module-off        setup ran with market.mode "off": nothing installed or updated
+//   skipped-standalone-client setup ran while the standalone om-marketplace-client was present: likewise
 //   failed                    an error (in error)
+//   uninstalled-user-modified-kept  openmax was uninstalled; the user-modified files were left (in user_modified)
+//
+// On uninstall (removeBuiltinSkills) a recorded file is removed only when it still has its recorded sha256; the rest is
+// kept and listed, directories left empty are removed, and a skill's entry is dropped once nothing of it is left.
 //
 // Never throws: a failure is logged and recorded per skill.
 
@@ -217,6 +223,85 @@ export function installBuiltinSkills({
   return doc;
 }
 
+// Setup did not run the copy (module off, or the standalone client present): every built-in skill is recorded with that
+// state; file hashes and version of an earlier install are kept, so a later run still detects user changes.
+export function recordBuiltinSkip({ dataDir, state, names = BUILTIN_SKILLS, now = Date.now, log = console.log, error = console.error }) {
+  const prior = readBuiltinState(dataDir);
+  const doc = { updated_at: new Date(now()).toISOString(), skills: {} };
+  for (const name of names) {
+    const p = prior.skills[name] ?? {};
+    doc.skills[name] = { state, ...(p.version ? { version: p.version } : {}), ...(p.files ? { files: p.files } : {}) };
+    log(`${PREFIX} ${describeBuiltin(doc.skills[name], name)}`);
+  }
+  try {
+    writeBuiltinState(dataDir, doc);
+  } catch (err) {
+    error(`${PREFIX} builtin skills state not saved: ${err.message}`);
+  }
+  return doc;
+}
+
+// Removes the parent directories of rel inside root that are left empty, deepest first, then root itself when empty.
+function pruneEmpty(root, rel) {
+  const segs = rel.split('/').slice(0, -1);
+  for (let i = segs.length; i >= 0; i--) {
+    const dir = path.join(root, ...segs.slice(0, i));
+    try {
+      if (!lstatOrNull(dir)?.isDirectory() || fs.readdirSync(dir).length) return;
+      fs.rmdirSync(dir);
+    } catch {
+      return;
+    }
+  }
+}
+
+// Uninstall: removes every recorded file that still has its recorded sha256 and keeps (and lists) the others. Returns
+// { skills: [{ name, dir, removed, kept: [rel...] }] }. Never throws.
+export function removeBuiltinSkills({ skillsDir, dataDir, now = Date.now, log = console.log, error = console.error }) {
+  const prior = readBuiltinState(dataDir);
+  const doc = { updated_at: new Date(now()).toISOString(), skills: {} };
+  const out = [];
+  for (const [name, s] of Object.entries(prior.skills)) {
+    const dst = path.join(skillsDir, name);
+    const kept = [];
+    const left = {};
+    let removed = 0;
+    try {
+      const dstSt = lstatOrNull(dst);
+      for (const [rel, sha] of Object.entries(s.files ?? {})) {
+        const cur = dstSt?.isDirectory() ? currentSha(dst, rel) : null;
+        if (cur === null) continue;
+        if (cur === sha) {
+          fs.rmSync(path.join(dst, ...rel.split('/')));
+          removed++;
+          pruneEmpty(dst, rel);
+        } else {
+          kept.push(rel);
+          left[rel] = sha;
+        }
+      }
+    } catch (err) {
+      error(`${PREFIX} builtin skill ${name} not removed: ${err.message}`);
+      doc.skills[name] = s;
+      out.push({ name, dir: dst, removed, kept: Object.keys(s.files ?? {}).sort(), error: err.message });
+      continue;
+    }
+    kept.sort();
+    out.push({ name, dir: dst, removed, kept });
+    if (kept.length) {
+      doc.skills[name] = { state: 'uninstalled-user-modified-kept', dir: dst, version: s.version ?? null, user_modified: kept, files: left };
+      log(`${PREFIX} builtin skill ${name}: ${removed} file(s) removed; user-modified, kept in ${dst}: ${kept.join(', ')}`);
+    } else log(`${PREFIX} builtin skill ${name} removed (${removed} file(s))`);
+  }
+  try {
+    if (Object.keys(doc.skills).length) writeBuiltinState(dataDir, doc);
+    else fs.rmSync(statePath(dataDir), { force: true });
+  } catch (err) {
+    error(`${PREFIX} builtin skills state not saved: ${err.message}`);
+  }
+  return { skills: out };
+}
+
 // One line per skill, shared by the setup log and `status`.
 export function describeBuiltin(s, name = s.name) {
   const head = `builtin skill ${name}${s.version ? ` ${s.version}` : ''}`;
@@ -224,6 +309,9 @@ export function describeBuiltin(s, name = s.name) {
     case 'skipped-market-installed': return `${head} skipped: the marketplace-installed copy is kept (${s.dir})`;
     case 'skipped-local-skill': return `${head} skipped: a local skill of the same name is present (${s.dir})`;
     case 'skipped-not-directory': return `${head} skipped: ${s.dir} exists and is not a directory`;
+    case 'skipped-module-off': return `${head} skipped: the market module is off (market.mode "off"); not installed or updated`;
+    case 'skipped-standalone-client': return `${head} skipped: the standalone om-marketplace-client is present; not installed or updated`;
+    case 'uninstalled-user-modified-kept': return `${head} uninstalled; user-modified, kept: ${(s.user_modified ?? []).join(', ')}`;
     case 'failed': return `${head} FAILED: ${s.error}`;
     case 'user-modified-kept': return `${head} ${s.written ? 'updated' : 'installed'}; user-modified, not overwritten: ${(s.user_modified ?? []).join(', ')}`;
     default: return `${head} ${s.state}${s.written || s.removed ? ` (${s.written ?? 0} file(s) written, ${s.removed ?? 0} removed)` : ''}`;

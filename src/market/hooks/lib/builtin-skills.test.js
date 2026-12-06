@@ -7,7 +7,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  BUILTIN_SKILLS, PAYLOAD_DIR, builtinStatus, installBuiltinSkills, listFiles, readBuiltinState, renderBuiltinStatus,
+  BUILTIN_SKILLS, PAYLOAD_DIR, builtinStatus, installBuiltinSkills, listFiles, readBuiltinState, recordBuiltinSkip,
+  removeBuiltinSkills, renderBuiltinStatus,
 } from './builtin-skills.js';
 import { skillNameReserved } from '../../land.js';
 
@@ -232,4 +233,83 @@ test('status reads nothing when setup never ran', () => {
   const h = home();
   assert.deepEqual(builtinStatus(h.dataDir), []);
   assert.deepEqual(renderBuiltinStatus([]), ['builtin skills (0):']);
+});
+
+test('module off / standalone client: recorded as skipped with the reason, earlier hashes kept, shown in status', () => {
+  const h = home();
+  const v1 = payload(h.root, 'v1', V1);
+  const files = run(h, v1).demo.files;
+  for (const state of ['skipped-module-off', 'skipped-standalone-client']) {
+    const logs = [];
+    recordBuiltinSkip({ dataDir: h.dataDir, state, names: ['demo'], log: (l) => logs.push(l), error: (l) => assert.fail(l) });
+    const s = readBuiltinState(h.dataDir).skills.demo;
+    assert.deepEqual([s.state, s.version, s.files], [state, '1.0.0', files]);
+    assert.deepEqual(builtinStatus(h.dataDir).map((b) => [b.name, b.state]), [['demo', state]]);
+    const want = state === 'skipped-module-off' ? /demo 1\.0\.0 skipped: the market module is off \(market\.mode "off"\); not installed or updated/
+      : /demo 1\.0\.0 skipped: the standalone om-marketplace-client is present; not installed or updated/;
+    assert.match(logs[0], want);
+    assert.match(renderBuiltinStatus(builtinStatus(h.dataDir))[1], want);
+  }
+  // The next normal run still treats the files as unmodified.
+  assert.equal(run(h, payload(h.root, 'v2', V2)).demo.state, 'updated');
+  const fresh = home();
+  recordBuiltinSkip({ dataDir: fresh.dataDir, state: 'skipped-module-off', log: () => {} });
+  assert.deepEqual(builtinStatus(fresh.dataDir).map((b) => [b.name, b.state, b.version]), [
+    ['expert-builder', 'skipped-module-off', null], ['skill-builder', 'skipped-module-off', null]]);
+});
+
+test('uninstall removes unmodified files and empty dirs, then the state file', () => {
+  const h = home();
+  run(h, payload(h.root, 'v1', V1));
+  fs.mkdirSync(path.join(h.skillsDir, 'other'));
+  const logs = [];
+  const r = removeBuiltinSkills({ ...h, log: (l) => logs.push(l), error: (l) => assert.fail(l) });
+  assert.deepEqual(r, { skills: [{ name: 'demo', dir: path.join(h.skillsDir, 'demo'), removed: 4, kept: [] }] });
+  assert.equal(fs.existsSync(path.join(h.skillsDir, 'demo')), false);
+  assert.ok(fs.existsSync(path.join(h.skillsDir, 'other')), 'nothing else is touched');
+  assert.equal(fs.existsSync(path.join(h.dataDir, 'builtin-skills.json')), false);
+  assert.match(logs[0], /builtin skill demo removed \(4 file\(s\)\)/);
+  assert.deepEqual(removeBuiltinSkills({ ...h, log: () => assert.fail('nothing to do') }), { skills: [] });
+});
+
+test('uninstall keeps and lists user-modified files and files of the user\'s own; the entry stays for them', () => {
+  const h = home();
+  run(h, payload(h.root, 'v1', V1));
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'references', 'a.md'), 'mine');
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'notes.md'), 'my own file');
+  fs.rmSync(path.join(h.skillsDir, 'demo', 'references', 'old.md'));
+  const logs = [];
+  const r = removeBuiltinSkills({ ...h, log: (l) => logs.push(l), error: (l) => assert.fail(l) });
+  assert.deepEqual(r.skills[0].kept, ['references/a.md']);
+  assert.equal(r.skills[0].removed, 2);
+  assert.deepEqual(fs.readdirSync(path.join(h.skillsDir, 'demo'), { recursive: true }).sort(), ['notes.md', 'references', 'references/a.md']);
+  assert.match(logs[0], /builtin skill demo: 2 file\(s\) removed; user-modified, kept in \S+demo: references\/a\.md/);
+  const s = readBuiltinState(h.dataDir).skills.demo;
+  assert.equal(s.state, 'uninstalled-user-modified-kept');
+  assert.deepEqual(Object.keys(s.files), ['references/a.md']);
+  assert.match(renderBuiltinStatus(builtinStatus(h.dataDir))[1], /demo 1\.0\.0 uninstalled; user-modified, kept: references\/a\.md/);
+  // Reinstalling keeps the modified file; once the user reverts it, the next uninstall removes everything.
+  assert.equal(run(h, payload(h.root, 'v1b', V1)).demo.state, 'user-modified-kept');
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'references', 'a.md'), 'a1');
+  fs.rmSync(path.join(h.skillsDir, 'demo', 'notes.md'));
+  removeBuiltinSkills({ ...h, log: () => {}, error: (l) => assert.fail(l) });
+  assert.equal(fs.existsSync(path.join(h.skillsDir, 'demo')), false);
+  assert.equal(fs.existsSync(path.join(h.dataDir, 'builtin-skills.json')), false);
+});
+
+test('uninstall never removes a marketplace copy or follows a symlink', () => {
+  const h = home();
+  run(h, payload(h.root, 'v1', V1));
+  const mdir = path.join(h.skillsDir, 'market--demo');
+  fs.mkdirSync(mdir);
+  fs.writeFileSync(path.join(mdir, 'SKILL.md'), V1['SKILL.md']);
+  const outside = path.join(h.root, 'outside');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'a.md'), 'a1');
+  fs.rmSync(path.join(h.skillsDir, 'demo', 'references'), { recursive: true });
+  fs.symlinkSync(outside, path.join(h.skillsDir, 'demo', 'references'));
+  const r = removeBuiltinSkills({ ...h, log: () => {}, error: (l) => assert.fail(l) });
+  assert.deepEqual(r.skills[0].kept, ['references/a.md', 'references/gone.md', 'references/old.md']);
+  assert.equal(fs.readFileSync(path.join(outside, 'a.md'), 'utf8'), 'a1');
+  assert.ok(fs.existsSync(path.join(mdir, 'SKILL.md')));
 });
