@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""生成技能骨架（仅标准库）。
+"""Create a skill skeleton (standard library only).
 
-用法: python3 init_skill.py <slug> [--path skill-drafts] [--refs] [--scripts]
-生成 <path>/<slug>/SKILL.md（带 [待填] 占位）和 <path>/<slug>.meta.json（上架信息）。
---refs / --scripts 时同时建 references/、scripts/ 目录。已存在则拒绝覆盖。
+Usage: python3 init_skill.py <slug> [--path skill-drafts] [--refs] [--scripts]
+Writes <path>/<slug>/SKILL.md (with [待填] placeholders) and <path>/<slug>.meta.json (listing info).
+With --refs / --scripts also creates the references/ and scripts/ directories. Refuses to overwrite existing files.
 """
 import json, os, re, sys
 

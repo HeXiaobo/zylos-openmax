@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""把上架信息里的语言块渲染成「原文 / 译文」逐字段对照（Markdown，仅标准库）。
+"""Render the language block of the listing info as a field-by-field "original / translation" comparison (Markdown,
+standard library only).
 
-用法: python3 preview_i18n.py <上架信息.json> [--ui zh|en]
---ui 决定说明文字用中文还是英文（按作者正在用的语言选，默认 zh）。没有语言块时只提示一句。
+Usage: python3 preview_i18n.py <listing-info.json> [--ui zh|en]
+--ui picks Chinese or English for the labels (the language the author is using; default zh). Without a language block
+it prints one line saying so.
 """
 import json, sys
 

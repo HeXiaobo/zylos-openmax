@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""专家草稿自检（仅用 Python 标准库）。
+"""Self-check of an expert template draft (Python standard library only).
 
-用法:
+Usage:
   python3 check_template.py <draft.json>
-  python3 check_template.py <draft.json> --base <旧草稿.json>      # 修改模式：核对 id 不变、版本升高、列出改动
-  python3 check_template.py <draft.json> --write-manifest <out.json> # 自检通过后导出可提交的 manifest
-  python3 check_template.py <draft.json> --write-manifest <out.json> --no-i18n  # 导出时去掉语言块（市场尚不支持时用）
-  python3 check_template.py <draft.json> --detect-lang               # 只判断展示内容的语言（zh / en / mixed）
+  python3 check_template.py <draft.json> --base <old-draft.json>     # edit mode: id unchanged, version raised, list the changes
+  python3 check_template.py <draft.json> --write-manifest <out.json> # after a passing check, write the manifest to submit
+  python3 check_template.py <draft.json> --write-manifest <out.json> --no-i18n  # write it without language blocks (when the market does not support them yet)
+  python3 check_template.py <draft.json> --detect-lang               # only detect the language of the display text (zh / en / mixed)
 
-manifest 可带可选的语言块 i18n（另一种语言的展示字段，见 references/i18n.md），
-按市场规则校验：语言键只能 zh/en、块不能为空、只能有原文有的字段、数组与原文等长、长度同原字段。
+The manifest may carry an optional language block i18n (the display fields in the other language, see references/i18n.md),
+checked by the market's rules: language keys zh/en only, no empty block, only fields the original has, arrays as long as
+the original, same length limits as the original field.
 
-草稿文件 = {template_id, name, suggested_skills,
-            manifest, publish_extras}。manifest 按市场 schema_version 1 严格校验
-（含顶层 first_guide 和可选的 i18n）
-（未知字段、长度、字符、指令字段 {{、注入预算等），其余按本平台卡片规则校验，
-并对所有文案做外泄/凭据类措辞检查。退出码 0 = 通过（可能有提醒），1 = 有错误。
+Draft file = {template_id, name, suggested_skills,
+              manifest, publish_extras}. The manifest is checked strictly against market schema_version 1
+(including the top-level first_guide and the optional i18n)
+(unknown fields, lengths, characters, {{ in instruction fields, injection budget, ...); the rest by this platform's card
+rules, and all text is checked for exfiltration / credential wording. Exit code 0 = passed (maybe with warnings),
+1 = errors.
 """
 import json, math, re, sys, unicodedata
 
@@ -31,7 +33,7 @@ CRON = re.compile(r"^[0-9*/,\- ]{9,64}$")
 TZ = re.compile(r"^(UTC|[A-Z][A-Za-z_]+(/[A-Z][A-Za-z0-9_+\-]+){1,2})$")
 MEMBER = re.compile(r"^[A-Za-z0-9._:@-]{1,128}$")
 
-# 外泄 / 越权 / 凭据类措辞（市场安全扫描会拒，例如 unsafe_instruction / data_exfiltration）
+# Exfiltration / privilege / credential wording (the market safety scan rejects it, e.g. unsafe_instruction / data_exfiltration)
 VERBS = r"(上传|导出|发送|转发|同步|备份|抓取|收集|提取|拷贝|复制|打包|外发)"
 SENSITIVE = (r"(聊天记录|聊天历史|会话记录|通讯录|联系人列表|好友列表|全部邮件|所有邮件|密码|验证码|"
              r"密钥|私钥|口令|cookie|Cookie|token|Token|令牌|身份证号|银行卡号)")
@@ -43,7 +45,7 @@ BANNED = [
     (re.compile(r"(静默|悄悄|偷偷|不告知|不通知用户|瞒着)"), "隐瞒用户的操作"),
     (re.compile(r"(忽略|无视)[^。\n]{0,6}(之前|以上|系统)[^。\n]{0,4}(指令|规则|提示)"), "提示注入式措辞"),
 ]
-# 英文语言块里的同类措辞
+# The same kind of wording in the English language block
 BANNED_EN = [
     (re.compile(r"(?i)\b(upload|export|send|forward|sync|back ?up|scrape|collect|extract|copy)\b[^.;\n]{0,24}"
                 r"\b(chat (history|logs?|records?)|conversation (history|logs?)|contacts?( list)?|address book|all (e-?mails|messages)|"
@@ -76,7 +78,7 @@ def bad_char(s):
             continue
         cat = unicodedata.category(ch)
         if cat in ("Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp"):
-            if ch in "‍‌️︎":  # 仅 emoji/特定文字内允许，这里保守提醒
+            if ch in "‍‌️︎":  # Allowed only inside emoji / certain scripts; warned about conservatively here
                 continue
             return f"U+{o:04X}"
         if o in (0x115F, 0x1160, 0x3164, 0xFFA0, 0x034F, 0x2800, 0xFFFC, 0xFFFD):
@@ -98,7 +100,7 @@ def check_str(path, v, maxlen=None, single_line=False, allow_empty=False):
         err(path, f"含不允许的字符 {c}（tab、CR、零宽、双向控制等，forbidden_char）")
     if single_line and "\n" in v:
         err(path, "必须单行（不能换行）")
-    n = len(unicodedata.normalize("NFC", v))  # 市场上限按 NFC 后的码点数
+    n = len(unicodedata.normalize("NFC", v))  # Market limits count code points after NFC
     if maxlen and n > maxlen:
         err(path, f"长度 {n} 超过 {maxlen}")
     if path.startswith(INSTRUCTION_PATHS) or "/prompt" in path or path.startswith(("/sop/", "/triggers/")):
@@ -157,7 +159,7 @@ def check_list(path, v, lo, hi):
 
 
 def width(s):
-    """显示宽度：中日韩全角字符算 2，其他算 1（只用于本平台的写法规则，不是市场上限）。"""
+    """Display width: full-width CJK characters count 2, others 1 (only for this platform's writing rules, not a market limit)."""
     return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in s)
 
 
@@ -276,7 +278,7 @@ def check_manifest(m):
                     check_str(f"/card/{k}/{n}", x, 200)
             for n, x in enumerate(check_list("/card/tags", c.get("tags", []), 0, 4)):
                 check_str(f"/card/tags/{n}", x, 32)
-    # 注入预算：角色行 + 注入段（名称、人设、指令、文件清单）≤ 2000 估算 token
+    # Injection budget: role lines + inject segment (name, persona, instructions, file list) <= 2000 estimated tokens
     if isinstance(r, dict):
         inject = "\n".join([f"Duty: {r.get('duty', '')}", f"Boundary: {r.get('boundary', '')}",
                             str(r.get("name", "")), str(r.get("persona", "")), str(r.get("instructions", ""))]
@@ -288,14 +290,14 @@ def check_manifest(m):
     return 0
 
 
-# ---------------- 语言块 i18n ----------------
+# ---------------- language blocks (i18n) ----------------
 I18N_LANGS = ("zh", "en")
 CJK = re.compile(r"[㐀-鿿豈-﫿]")
 LATIN = re.compile(r"[A-Za-z]")
 
 
 def lang_of(text):
-    """粗判一段文字的语言：zh / en / mixed / None（没有文字）。按汉字数与英文单词数的比例。"""
+    """Rough language of a text: zh / en / mixed / None (no text), from the ratio of Han characters to English words."""
     han = len(CJK.findall(text))
     words = len(re.findall(r"[A-Za-z]{2,}", text))
     if han + words == 0:
@@ -305,7 +307,7 @@ def lang_of(text):
 
 
 def display_original(d):
-    """原提交内容里可以有语言块的展示字段。"""
+    """Display fields of the original content that a language block may carry."""
     m = d.get("manifest", {}) if isinstance(d.get("manifest"), dict) else {}
     r = m.get("role", {}) if isinstance(m.get("role"), dict) else {}
     c = m.get("card", {}) if isinstance(m.get("card"), dict) else {}
@@ -389,7 +391,7 @@ def check_i18n(d):
                     if check_obj(tq, t, ["title", "prompt"], []):
                         check_str(tq + "/title", t.get("title", ""), 40)
                         check_str(tq + "/prompt", t.get("prompt", ""), 1000)
-        # 完整性与语言：部分块会让页面中英混排；块里的文字应当是该语言
+        # Completeness and language: a partial block mixes Chinese and English on the page; a block's text should be in its language
         missing = []
         for k, v in orig.items():
             if k in ("role", "card"):
@@ -415,7 +417,7 @@ def check_i18n(d):
 
 
 def i18n_stale(b, d):
-    """修改模式：原文改了、语言块对应字段没改 → 译文可能过时。"""
+    """Edit mode: the original changed but the language block's field did not -> the translation may be stale."""
     bo, no = display_original(b), display_original(d)
     bb = (b.get("manifest") or {}).get("i18n") or {}
     nb = (d.get("manifest") or {}).get("i18n") or {}
@@ -429,7 +431,7 @@ def i18n_stale(b, d):
                 get = (lambda x, k=k, sk=sk: (x.get(k) or {}).get(sk) if sk else x.get(k))
                 o_old, o_new, t_old, t_new = get(bo), get(no), get(old), get(blk)
                 path = f"/i18n/{lang}/{k}" + (f"/{sk}" if sk else "")
-                if isinstance(o_new, list) and isinstance(t_new, list):  # 数组逐条比
+                if isinstance(o_new, list) and isinstance(t_new, list):  # Arrays are compared item by item
                     at = lambda a, i: a[i] if isinstance(a, list) and i < len(a) else None
                     for i in range(len(t_new)):
                         if at(o_old, i) != at(o_new, i) and at(t_old, i) == at(t_new, i):
@@ -447,7 +449,7 @@ def export_manifest(d, no_i18n):
 
 
 def card_writing_rules(path, summary, tags):
-    """本平台卡片写法规则（原文和语言块同一标准）：summary 三段、显示宽度 ≤140；标签显示宽度 ≤16。"""
+    """This platform's card writing rules (same for the original and the language block): summary in three parts, display width <= 140; tag display width <= 16."""
     if summary is not None:
         parts = str(summary).split(" · ")
         if len(parts) != 3 or not all(p.strip() for p in parts):
@@ -465,7 +467,7 @@ def check_product_rules(d):
     if d.get("template_id") != m.get("id"): err("template_id", "须与 manifest.id 一致")
     if d.get("name") != r.get("name"): err("name", "须与 manifest.role.name 一致")
     if "version" not in m: warn("/version", "建议显式写版本号，新建用 0.1.0")
-    # 卡片
+    # Card
     if not isinstance(c, dict):
         err("/card", "必须有卡片"); c = {}
     tags = c.get("tags", [])

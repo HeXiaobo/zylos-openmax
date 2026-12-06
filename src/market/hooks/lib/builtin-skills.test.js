@@ -313,3 +313,70 @@ test('uninstall never removes a marketplace copy or follows a symlink', () => {
   assert.equal(fs.readFileSync(path.join(outside, 'a.md'), 'utf8'), 'a1');
   assert.ok(fs.existsSync(path.join(mdir, 'SKILL.md')));
 });
+
+// expert-builder/scripts/search_skills.py against a fake market CLI (OPENMAX_MARKET_CLI) that logs its argv.
+function fakeMarketCli(root, { fail = false } = {}) {
+  const log = path.join(root, 'argv.log');
+  const cli = path.join(root, 'fake-market.mjs');
+  const items = {
+    周报: [{ skill_id: 'a', skill_version_id: 'av', slug: 'weekly-report', name: '周报汇总', description: '汇总一周工作', version: '1.0.0', installed: false },
+      { skill_id: 'b', skill_version_id: 'bv', slug: 'mail-triage', name: '邮件分拣', description: '分拣邮件', version: '2.0.0', installed: true }],
+    邮件: [{ skill_id: 'b', skill_version_id: 'bv', slug: 'mail-triage', name: '邮件分拣', description: '分拣邮件', version: '2.0.0', installed: true }],
+    'mail-triage': [{ skill_id: 'b', skill_version_id: 'bv', slug: 'mail-triage', name: '邮件分拣', description: '分拣邮件', version: '2.0.0', installed: true },
+      { skill_id: 'c', skill_version_id: 'cv', slug: 'mail-triage-pro', name: 'x', description: 'y', version: '1.0.0' }],
+  };
+  fs.writeFileSync(cli, `import fs from 'node:fs';
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+${fail ? `process.stderr.write(JSON.stringify({ ok: false, error: 'config', message: 'configuration error: nope' }) + '\\n'); process.exit(1);` : ''}
+const p = JSON.parse(process.argv[3]);
+process.stdout.write(JSON.stringify({ ok: true, items: (${JSON.stringify(items)})[p.words] ?? [] }, null, 2) + '\\n');
+`);
+  return { cli, argv: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []) };
+}
+
+const SEARCH = path.join(PAYLOAD_DIR, 'expert-builder', 'scripts', 'search_skills.py');
+const python = spawnSync('python3', ['--version']).status === 0;
+const searchPy = (args, env) => spawnSync('python3', ['-I', SEARCH, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+
+test('expert-builder ships no skill catalog snapshot; search_skills.py uses the live market search', () => {
+  assert.equal(fs.existsSync(path.join(PAYLOAD_DIR, 'expert-builder', 'references', 'skill-catalog.json')), false);
+  for (const rel of listFiles(path.join(PAYLOAD_DIR, 'expert-builder'))) {
+    assert.doesNotMatch(fs.readFileSync(path.join(PAYLOAD_DIR, 'expert-builder', rel), 'utf8'), /skill-catalog|快照/, rel);
+  }
+  assert.match(fs.readFileSync(SEARCH, 'utf8'), /"search"/);
+  // The in-repo fallback the script uses when it runs from the shipped payload.
+  assert.ok(fs.existsSync(path.join(path.dirname(SEARCH), '..', '..', '..', '..', 'cli', 'market.js')));
+});
+
+test('search_skills.py: one market search per keyword, merged and ranked by keywords matched', { skip: !python && 'python3 missing' }, () => {
+  const h = home();
+  const f = fakeMarketCli(h.root);
+  const r = searchPy(['周报', '邮件', '--top', '5'], { OPENMAX_MARKET_CLI: f.cli });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(f.argv(), [['search', '{"words": "周报", "limit": 20}'], ['search', '{"words": "邮件", "limit": 20}']]);
+  assert.deepEqual(r.stdout.trim().split('\n'), ['mail-triage｜邮件分拣｜分拣邮件｜已安装', 'weekly-report｜周报汇总｜汇总一周工作']);
+  const none = searchPy(['无此技能'], { OPENMAX_MARKET_CLI: f.cli });
+  assert.equal(none.status, 0);
+  assert.match(none.stdout, /没找到/);
+});
+
+test('search_skills.py --slug: exact slug only, with version and ids; a missing slug is named', { skip: !python && 'python3 missing' }, () => {
+  const h = home();
+  const f = fakeMarketCli(h.root);
+  const r = searchPy(['--slug', 'mail-triage', 'nope'], { OPENMAX_MARKET_CLI: f.cli });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^mail-triage｜邮件分拣（本 Agent 已安装）\n {2}分拣邮件\n {2}version 2\.0\.0 {2}skill_id b {2}skill_version_id bv\n市场里没有：nope\n$/);
+  assert.doesNotMatch(r.stdout, /mail-triage-pro/);
+});
+
+test('search_skills.py: a market CLI error is reported with its code and exits 1', { skip: !python && 'python3 missing' }, () => {
+  const h = home();
+  const f = fakeMarketCli(h.root, { fail: true });
+  const r = searchPy(['周报'], { OPENMAX_MARKET_CLI: f.cli });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /市场搜索失败：config: configuration error: nope/);
+  const missing = searchPy(['周报'], { OPENMAX_MARKET_CLI: '', HOME: h.root, ZYLOS_DIR: h.root });
+  // Falls back to the openmax CLI next to the payload; with no config it fails the same way.
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /市场搜索失败：config: configuration error/);
+});

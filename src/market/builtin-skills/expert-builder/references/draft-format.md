@@ -6,7 +6,7 @@
 |---|---|
 | `template_id` | 与 `manifest.id` 相同 |
 | `name` | 与 `manifest.role.name` 相同 |
-| `suggested_skills` | 建议技能 `[{slug, name, reason}]`，来自技能目录，建议 6–10 个 |
+| `suggested_skills` | 建议技能 `[{slug, name, reason}]`，来自市场搜索（`scripts/search_skills.py`），建议 6–10 个 |
 | `manifest` | 提交给市场的模板内容，见下 |
 | `publish_extras` | 只有 `avatar` |
 
@@ -29,7 +29,7 @@
 | `role.instructions` | 是 | ≤20000，写成 `1. 2. 3.` 编号步骤，每步一行 |
 | `role.duty` | 是 | 单行，≤2000 |
 | `role.boundary` | 否 | 单行，≤2000（本平台要求写） |
-| `skills` | 是 | 0–20 个 `{skill_id, skill_version_id, package_sha256}`；拿不到这些 ID 时留 `[]`，建议技能写在 `suggested_skills` |
+| `skills` | 是 | 0–20 个 `{skill_id, skill_version_id, package_sha256}`；`skill_id`、`skill_version_id` 可用 `search_skills.py --slug` 查到；拿不全这些 ID 时留 `[]`，建议技能写在 `suggested_skills` |
 | `connectors` | 否 | 0–10 个 `{app, purpose, required}`；只做提示，不会授权 |
 | `triggers` | 否 | 0–10 个 `{key, title(≤40), prompt(≤1000), schedule{cron, timezone}}`；cron 5 段，时区如 `Asia/Shanghai`；装到 Agent 上默认关闭 |
 | `sop` | 否 | 0–30 个 `{key, title, steps[1–30]}` |

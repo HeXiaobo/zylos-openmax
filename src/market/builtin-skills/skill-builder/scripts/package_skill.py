@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""校验并打包技能（仅标准库）。
+"""Validate and package a skill (standard library only).
 
-用法: python3 package_skill.py <技能目录> [输出目录] [--meta <上架信息.json>]
-先跑 validate_skill.py 的全部检查，通过后把目录里的内容（SKILL.md 在压缩包最外层）
-打成 <输出目录>/<name>-<version>.zip，并打印大小和 SHA-256。
-自动跳过 __pycache__、.pyc、.DS_Store。
+Usage: python3 package_skill.py <skill-dir> [out-dir] [--meta <listing-info.json>]
+Runs every check of validate_skill.py first; when they pass, zips the directory's contents (SKILL.md at the top level
+of the archive) into <out-dir>/<name>-<version>.zip and prints the size and SHA-256.
+__pycache__, .pyc and .DS_Store are skipped.
 """
 import hashlib, os, sys, zipfile
 

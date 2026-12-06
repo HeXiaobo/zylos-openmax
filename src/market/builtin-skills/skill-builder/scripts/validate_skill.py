@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""技能包本地校验（仅标准库），按市场技能包规则检查。
+"""Local check of a skill package (standard library only) by the market's skill package rules.
 
-用法:
-  python3 validate_skill.py <技能目录> [--meta <上架信息.json>] [--base <旧技能目录或旧版本号>]
-                            [--base-meta <旧上架信息.json>] [--write-examples <out.json>] [--write-i18n <out.json>]
-  python3 validate_skill.py --detect-lang <上架信息.json>   # 只判断展示内容的语言（zh / en / mixed）
+Usage:
+  python3 validate_skill.py <skill-dir> [--meta <listing-info.json>] [--base <old-skill-dir-or-old-version>]
+                            [--base-meta <old-listing-info.json>] [--write-examples <out.json>] [--write-i18n <out.json>]
+  python3 validate_skill.py --detect-lang <listing-info.json>   # only detect the language of the display text (zh / en / mixed)
 
-检查: SKILL.md 位置与 frontmatter（允许的键、YAML 子集、name/description/version）、
-保留名、内联命令、文件数/大小/路径、npm 安装钩子与锁文件、.claude 目录、软链接；
---meta 时检查上架信息（显示名、简介、示例 ≤3 条）；
-上架信息可带可选的语言块 i18n（另一种语言的显示名、简介、示例，见 references/i18n.md），
-按市场规则检查：语言键只能 zh/en、块不能为空、只能有 name/description/examples、
-examples 与原示例等长、长度同原字段（NFC 码点数）；--write-examples / --write-i18n 把
-示例和语言块单独导出，供 submit-skill --examples / --i18n 使用；
---base-meta 时列出「原文改了、译文没改」的字段。
---base 时检查版本号严格升高。退出码 0 = 通过，1 = 有错误。
+Checks: SKILL.md location and frontmatter (allowed keys, YAML subset, name/description/version), reserved names,
+inline commands, file count / size / paths, npm install hooks and lock files, .claude directory, symlinks;
+with --meta the listing info (display name, description, at most 3 examples);
+the listing info may carry an optional language block i18n (display name, description and examples in the other
+language, see references/i18n.md), checked by the market's rules: language keys zh/en only, no empty block, only
+name/description/examples, examples as many as the original ones, same length limits as the original field (NFC code
+points); --write-examples / --write-i18n write the examples and the language block to their own files for
+submit-skill --examples / --i18n;
+with --base-meta, lists the fields whose original changed but whose translation did not.
+With --base the version must be strictly higher. Exit code 0 = passed, 1 = errors.
 """
 import json, os, re, sys, unicodedata
 
@@ -25,7 +26,7 @@ RESERVED = set(("activity-monitor agent-market audio-gateway botshub browser che
                 "component-management create-skill dashboard doccraft health-check http hxa-link lark market "
                 "market-client ms-teams new-session openmax openmax-kb restart-claude scheduler shell telegram "
                 "thinking-patterns upgrade-claude web-console wechat wecom whatsapp zylos zylos-memory").split())
-# 与平台内置技能重名会冲突，额外避开
+# Names of the platform's built-in skills would collide; avoided as well
 AVOID = {"skill-creator", "expert-creator", "expert-manager"}
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$")
@@ -201,12 +202,12 @@ def check_meta(path, fm):
     return m
 
 
-# ---------------- 语言块 i18n ----------------
+# ---------------- language blocks (i18n) ----------------
 CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
 
 def lang_of(text):
-    """粗判语言：zh / en / mixed / None。按汉字数与英文单词数的比例。"""
+    """Rough language: zh / en / mixed / None, from the ratio of Han characters to English words."""
     han = len(CJK.findall(text))
     words = len(re.findall(r"[A-Za-z]{2,}", text))
     if han + words == 0:

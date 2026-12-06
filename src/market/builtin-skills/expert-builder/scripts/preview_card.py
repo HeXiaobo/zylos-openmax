@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""把专家草稿渲染成给用户看的预览（Markdown，仅标准库）。
+"""Render an expert template draft as a preview for the user (Markdown, standard library only).
 
-用法: python3 preview_card.py <draft.json> [--full] [--ui zh|en]
-默认只展示卡片和关键设定；--full 额外展示完整指令和 SOP。
-草稿带语言块（manifest.i18n）时，末尾附「原文 / 译文」逐字段对照，--ui 决定对照部分的说明用中文还是英文
-（按作者正在用的语言选，默认 zh）。
+Usage: python3 preview_card.py <draft.json> [--full] [--ui zh|en]
+By default only the card and the key settings are shown; --full adds the full instructions and SOP.
+When the draft has a language block (manifest.i18n), a field-by-field "original / translation" comparison is appended;
+--ui picks Chinese or English for the comparison's labels (the language the author is using; default zh).
 """
 import json, sys
 
