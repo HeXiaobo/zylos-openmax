@@ -47,7 +47,7 @@ Invocation: `node src/cli/market.js <command> '<json>'`
 | `status` | `{}` | Module state (mode, guard, service), orgs, last runs, installed skills, built-in skills and templates, queue, alerts |
 | `sync` | `{"wait"?}` | Ask the running module for one poll round now |
 | `rollback` / `enable` / `disable` / `uninstall` | `{"slug", "wait"?}` | Change a market skill locally, then report it |
-| `search` | `{"words", "categoryId"?, "limit"?}` | Search the market (limit up to 20); skills you already have are left out |
+| `search` | `{"words", "categoryId"?, "limit"?}` | Search the market (limit up to 20). Skills this Agent has installed or is installing are left out (`installed` in a result is always false, kept for compatibility); your installed market skills are under `skills` in `status` |
 | `install-permission` | `{}` | Who may confirm installs on this Agent (the owner `member_id`) |
 | `request-install` | `{"skills", "reason"}` | Propose 1 to 3 skills; installs nothing |
 | `install-requests` | `{"state"?}` | Your install requests and what was chosen |
@@ -132,7 +132,7 @@ Rules:
 
 ## Creating a skill or expert template from chat
 
-When your owner asks you in chat to create a skill or an expert template for the market, do it directly; no confirmation card is needed. The built-in skills `skill-builder` (skill) and `expert-builder` (expert template) carry the full interview, writing and validation steps; follow them when they are present.
+When your owner asks you in chat to create a skill or an expert template for the market, do it directly; no confirmation card is needed. The built-in skills `skill-builder` (skill) and `expert-builder` (expert template) carry the full interview, writing and validation steps; follow them when they are present. `expert-builder`'s `scripts/search_skills.py` adds your installed market skills (from `status`) to the market search results, marked 「已装」, because the search leaves them out.
 
 - Only your owner may ask for this; the market records the submission under your owner's name. Refuse politely when anyone else asks, for example another member in a group chat.
 - Before submitting, settle who it is for, from what the owner said:
