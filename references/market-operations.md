@@ -35,6 +35,7 @@ Invocation: `node src/cli/market.js <command> '<json>'`
 - Configuration comes from the openmax component config: enabled orgs only, the primary is `COCO_ORG_ID`'s org, else the enabled org with the lowest id. Optional section `"market": {"mode": "auto" | "off", "log_level", "starter_message"}`; `mode: "off"` turns the module off. Data directory: `~/zylos/components/openmax/market` (0700). A `config.json` in that directory overrides the openmax config (kept for migrated installs).
 - Poll loop about every 5 minutes (±20% jitter): install orders and revocations. Reconcile every 45 to 51 minutes. A market push (`agent.config.market_sync_requested`) and every WebSocket reconnect ask the running module for one poll round at once.
 - Installs never execute package content; packages are verified by sha256 before anything is written. Installed market skills are in the skills directory as `market--<slug>`.
+- Built-in skills `expert-builder` and `skill-builder` (creating an expert template or a skill in chat; see [Creating a skill or expert template from chat](#creating-a-skill-or-expert-template-from-chat)) ship with openmax and are copied into the skills directory on install and upgrade. A file the owner changed is never overwritten; a marketplace-installed copy of the same name (`market--<name>`) is kept and the built-in one skipped. `status` lists them under `builtin skills` (`--json`: `builtin_skills`, state `installed`, `updated`, `user-modified-kept`, `skipped-market-installed`, `skipped-local-skill`, `skipped-not-directory` or `failed`).
 - Local skill report (at start, then with reconcile): directory name, frontmatter name and version, and source of the skills the market did not install. Metadata only; never file contents, paths or hashes.
 - Templates: a template write, upgrade or uninstall reaches you at your next session start. When the module asks you (through the control queue) to start a new session, always start it; it has already compared the injected template hashes, so never decide yourself that the current session already matches.
 - The standalone `om-marketplace-client` component is replaced by this module. While it is still installed, running in pm2, or holding its state lock, the module stays off (see [Troubleshooting](#troubleshooting)).
@@ -43,7 +44,7 @@ Invocation: `node src/cli/market.js <command> '<json>'`
 
 | Command | JSON | Does |
 |---|---|---|
-| `status` | `{}` | Module state (mode, guard, service), orgs, last runs, installed skills and templates, queue, alerts |
+| `status` | `{}` | Module state (mode, guard, service), orgs, last runs, installed skills, built-in skills and templates, queue, alerts |
 | `sync` | `{"wait"?}` | Ask the running module for one poll round now |
 | `rollback` / `enable` / `disable` / `uninstall` | `{"slug", "wait"?}` | Change a market skill locally, then report it |
 | `search` | `{"words", "categoryId"?, "limit"?}` | Search the market (limit up to 20); skills you already have are left out |
@@ -131,7 +132,7 @@ Rules:
 
 ## Creating a skill or expert template from chat
 
-When your owner asks you in chat to create a skill or an expert template for the market, do it directly; no confirmation card is needed.
+When your owner asks you in chat to create a skill or an expert template for the market, do it directly; no confirmation card is needed. The built-in skills `skill-builder` (skill) and `expert-builder` (expert template) carry the full interview, writing and validation steps; follow them when they are present.
 
 - Only your owner may ask for this; the market records the submission under your owner's name. Refuse politely when anyone else asks, for example another member in a group chat.
 - Before submitting, settle who it is for, from what the owner said:

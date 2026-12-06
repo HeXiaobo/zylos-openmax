@@ -1,0 +1,235 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  BUILTIN_SKILLS, PAYLOAD_DIR, builtinStatus, installBuiltinSkills, listFiles, readBuiltinState, renderBuiltinStatus,
+} from './builtin-skills.js';
+import { skillNameReserved } from '../../land.js';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
+const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+
+function home() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'builtin-skills-'));
+  return { root, skillsDir: path.join(root, 'skills'), dataDir: path.join(root, 'data') };
+}
+
+// A payload dir with one skill 'demo' holding the given files.
+function payload(root, tag, files) {
+  const dir = path.join(root, `payload-${tag}`);
+  for (const [rel, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, 'demo', rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'demo', rel), body);
+  }
+  return dir;
+}
+
+const V1 = { 'SKILL.md': '---\nname: demo\nversion: 1.0.0\n---\nv1\n', 'references/a.md': 'a1', 'references/old.md': 'old', 'references/gone.md': 'gone' };
+const V2 = { 'SKILL.md': '---\nname: demo\nversion: 2.0.0\n---\nv2\n', 'references/a.md': 'a2', 'references/new.md': 'new' };
+
+function run(h, payloadDir, names = ['demo']) {
+  const logs = [];
+  const errors = [];
+  const doc = installBuiltinSkills({ ...h, payloadDir, names, log: (l) => logs.push(l), error: (l) => errors.push(l) });
+  return { doc, logs, errors, demo: doc.skills.demo };
+}
+
+const read = (h, rel) => fs.readFileSync(path.join(h.skillsDir, 'demo', rel), 'utf8');
+
+test('the shipped skills: names match their SKILL.md, are not reserved and are not create-skill', () => {
+  assert.deepEqual(BUILTIN_SKILLS, ['expert-builder', 'skill-builder']);
+  for (const name of BUILTIN_SKILLS) {
+    const md = fs.readFileSync(path.join(PAYLOAD_DIR, name, 'SKILL.md'), 'utf8');
+    assert.equal(/^name:\s*(\S+)\s*$/m.exec(md)?.[1], name);
+    assert.match(md, /^version:\s*\S+/m);
+    assert.equal(skillNameReserved(name), false, `${name} must not be reserved`);
+    assert.notEqual(name, 'create-skill');
+    assert.ok(!name.startsWith('market-'));
+  }
+});
+
+test('the shipped skills are in the published package', (t) => {
+  const r = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: REPO, encoding: 'utf8', timeout: 60_000 });
+  if (r.error || r.status !== 0) {
+    t.skip(`npm pack unavailable: ${r.error?.message ?? r.stderr}`);
+    return;
+  }
+  const packed = new Set(JSON.parse(r.stdout)[0].files.map((f) => f.path));
+  for (const name of BUILTIN_SKILLS) {
+    for (const rel of listFiles(path.join(PAYLOAD_DIR, name))) {
+      assert.ok(packed.has(`src/market/builtin-skills/${name}/${rel}`), `${name}/${rel} is packed`);
+    }
+  }
+  assert.ok(packed.has('src/market/hooks/lib/builtin-skills.js'));
+});
+
+test('fresh install copies the shipped skills byte for byte, keeps script modes, records hashes and reports installed', () => {
+  const h = home();
+  const doc = installBuiltinSkills({ ...h, log: () => {}, error: (l) => assert.fail(l) });
+  for (const name of BUILTIN_SKILLS) {
+    const s = doc.skills[name];
+    assert.equal(s.state, 'installed');
+    assert.equal(s.dir, path.join(h.skillsDir, name));
+    assert.deepEqual(s.user_modified, []);
+    const files = listFiles(path.join(PAYLOAD_DIR, name));
+    assert.deepEqual(Object.keys(s.files).sort(), files);
+    for (const rel of files) {
+      const src = path.join(PAYLOAD_DIR, name, rel);
+      const dst = path.join(h.skillsDir, name, rel);
+      assert.equal(sha(dst), sha(src), rel);
+      assert.equal(s.files[rel], sha(src));
+      assert.equal(Boolean(fs.statSync(dst).mode & 0o111), Boolean(fs.statSync(src).mode & 0o111), `${rel} mode`);
+    }
+  }
+  assert.equal(fs.statSync(path.join(h.dataDir, 'builtin-skills.json')).mode & 0o777, 0o600);
+  assert.deepEqual(builtinStatus(h.dataDir).map((s) => [s.name, s.state]), [['expert-builder', 'installed'], ['skill-builder', 'installed']]);
+  // A second run changes nothing.
+  const again = installBuiltinSkills({ ...h, log: () => {}, error: (l) => assert.fail(l) });
+  for (const name of BUILTIN_SKILLS) assert.deepEqual([again.skills[name].state, again.skills[name].written], ['installed', 0]);
+});
+
+test('upgrade: unmodified files are updated, new files added, dropped unmodified files removed', () => {
+  const h = home();
+  const first = run(h, payload(h.root, 'v1', V1));
+  assert.equal(first.demo.state, 'installed');
+  assert.equal(first.demo.version, '1.0.0');
+  assert.match(first.logs[0], /builtin skill demo 1\.0\.0 installed \(4 file\(s\) written, 0 removed\)/);
+
+  const up = run(h, payload(h.root, 'v2', V2));
+  assert.equal(up.demo.state, 'updated');
+  assert.equal(up.demo.version, '2.0.0');
+  assert.deepEqual([up.demo.written, up.demo.removed], [3, 2]);
+  assert.equal(read(h, 'SKILL.md'), V2['SKILL.md']);
+  assert.equal(read(h, 'references/a.md'), 'a2');
+  assert.equal(read(h, 'references/new.md'), 'new');
+  assert.equal(fs.existsSync(path.join(h.skillsDir, 'demo', 'references', 'old.md')), false);
+  assert.deepEqual(Object.keys(up.demo.files).sort(), ['SKILL.md', 'references/a.md', 'references/new.md']);
+  assert.deepEqual(builtinStatus(h.dataDir)[0], {
+    name: 'demo', state: 'updated', version: '2.0.0', dir: path.join(h.skillsDir, 'demo'), user_modified: [], error: null,
+  });
+});
+
+test('upgrade: user-modified files are kept (also when dropped from the payload) and stay detected on later upgrades', () => {
+  const h = home();
+  run(h, payload(h.root, 'v1', V1));
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'references', 'a.md'), 'mine');
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'references', 'gone.md'), 'mine too');
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'notes.md'), 'a file of my own');
+  fs.rmSync(path.join(h.skillsDir, 'demo', 'references', 'old.md'));
+
+  const v2 = payload(h.root, 'v2', V2);
+  const up = run(h, v2);
+  assert.equal(up.demo.state, 'user-modified-kept');
+  assert.deepEqual(up.demo.user_modified, ['references/a.md', 'references/gone.md']);
+  assert.equal(read(h, 'references/a.md'), 'mine');
+  assert.equal(read(h, 'references/gone.md'), 'mine too');
+  assert.equal(read(h, 'notes.md'), 'a file of my own');
+  assert.equal(read(h, 'SKILL.md'), V2['SKILL.md'], 'untouched files are still updated');
+  assert.equal(read(h, 'references/new.md'), 'new');
+  assert.match(up.logs[0], /demo 2\.0\.0 updated; user-modified, not overwritten: references\/a\.md, references\/gone\.md/);
+
+  const again = run(h, v2);
+  assert.equal(again.demo.state, 'user-modified-kept');
+  assert.deepEqual(again.demo.user_modified, ['references/a.md', 'references/gone.md']);
+  assert.equal(read(h, 'references/a.md'), 'mine');
+  assert.match(renderBuiltinStatus(builtinStatus(h.dataDir)).join('\n'), /builtin skills \(1\):\n {2}builtin skill demo 2\.0\.0 installed; user-modified, not overwritten: references\/a\.md, references\/gone\.md/);
+
+  // The user reverts a file to what was last installed: it is updated again.
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'references', 'a.md'), 'a1');
+  fs.rmSync(path.join(h.skillsDir, 'demo', 'references', 'gone.md'));
+  const reverted = run(h, v2);
+  assert.equal(reverted.demo.state, 'updated');
+  assert.equal(read(h, 'references/a.md'), 'a2');
+});
+
+test('a symlinked file or subdirectory in the installed skill counts as user-modified and is never written through', () => {
+  const h = home();
+  run(h, payload(h.root, 'v1', V1));
+  const outside = path.join(h.root, 'outside');
+  fs.mkdirSync(outside);
+  fs.rmSync(path.join(h.skillsDir, 'demo', 'references'), { recursive: true });
+  fs.symlinkSync(outside, path.join(h.skillsDir, 'demo', 'references'));
+  const up = run(h, payload(h.root, 'v2', V2));
+  assert.equal(up.demo.state, 'user-modified-kept');
+  assert.deepEqual(up.demo.user_modified, ['references/a.md', 'references/gone.md', 'references/new.md', 'references/old.md']);
+  assert.deepEqual(fs.readdirSync(outside), []);
+});
+
+test('a marketplace-installed skill of the same name wins: skipped, nothing touched, shown in status', () => {
+  for (const where of ['enabled', 'disabled', 'record']) {
+    const h = home();
+    const v1 = payload(h.root, 'v1', V1);
+    const mdir = where === 'disabled' ? path.join(h.dataDir, 'disabled', 'market--demo') : path.join(h.skillsDir, 'market--demo');
+    if (where === 'record') {
+      const sdir = path.join(h.dataDir, 'state', 'scope-1');
+      fs.mkdirSync(sdir, { recursive: true });
+      fs.writeFileSync(path.join(sdir, 'installs.json'), JSON.stringify({ 'skill-1': { slug: 'demo', version_no: 3, state: 'revoked_disabled' } }));
+    } else {
+      fs.mkdirSync(mdir, { recursive: true });
+      fs.writeFileSync(path.join(mdir, '.market-managed'), JSON.stringify({ skill_id: 'skill-1', version_no: 3, package_sha256: 'x' }));
+      fs.writeFileSync(path.join(mdir, 'SKILL.md'), 'market copy');
+    }
+    const r = run(h, v1);
+    assert.equal(r.demo.state, 'skipped-market-installed', where);
+    assert.equal(fs.existsSync(path.join(h.skillsDir, 'demo')), false, where);
+    if (where !== 'record') assert.equal(fs.readFileSync(path.join(mdir, 'SKILL.md'), 'utf8'), 'market copy');
+    assert.match(r.logs[0], /builtin skill demo skipped: the marketplace-installed copy is kept/);
+    const st = builtinStatus(h.dataDir);
+    assert.deepEqual(st.map((s) => [s.name, s.state]), [['demo', 'skipped-market-installed']]);
+    assert.match(renderBuiltinStatus(st)[1], /demo skipped: the marketplace-installed copy is kept/);
+  }
+});
+
+test('a marketplace copy appearing after the built-in was installed: skipped, the installed hashes are kept for later', () => {
+  const h = home();
+  const v1 = payload(h.root, 'v1', V1);
+  const files = run(h, v1).demo.files;
+  const sdir = path.join(h.dataDir, 'state', 'scope-1');
+  fs.mkdirSync(sdir, { recursive: true });
+  fs.writeFileSync(path.join(sdir, 'installs.json'), JSON.stringify({ 'skill-1': { slug: 'demo' } }));
+  const skipped = run(h, payload(h.root, 'v2', V2));
+  assert.equal(skipped.demo.state, 'skipped-market-installed');
+  assert.deepEqual(readBuiltinState(h.dataDir).skills.demo.files, files);
+  assert.equal(read(h, 'references/a.md'), 'a1');
+  fs.rmSync(sdir, { recursive: true });
+  assert.equal(run(h, payload(h.root, 'v2b', V2)).demo.state, 'updated');
+  assert.equal(read(h, 'references/a.md'), 'a2');
+});
+
+test('a local skill of the same name that this module never installed is skipped; an identical SKILL.md is adopted', () => {
+  const h = home();
+  const v1 = payload(h.root, 'v1', V1);
+  fs.mkdirSync(path.join(h.skillsDir, 'demo'), { recursive: true });
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'SKILL.md'), 'my own demo');
+  const r = run(h, v1);
+  assert.equal(r.demo.state, 'skipped-local-skill');
+  assert.deepEqual(fs.readdirSync(path.join(h.skillsDir, 'demo')), ['SKILL.md']);
+  assert.match(r.logs[0], /local skill of the same name/);
+
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'SKILL.md'), V1['SKILL.md']);
+  const adopted = run(h, v1);
+  assert.equal(adopted.demo.state, 'installed');
+  assert.equal(read(h, 'references/a.md'), 'a1');
+});
+
+test('a non-directory target is skipped and a failure is recorded without throwing', () => {
+  const h = home();
+  fs.mkdirSync(h.skillsDir, { recursive: true });
+  fs.writeFileSync(path.join(h.skillsDir, 'demo'), 'a file');
+  const r = run(h, payload(h.root, 'v1', V1), ['demo', 'missing']);
+  assert.equal(r.demo.state, 'skipped-not-directory');
+  assert.equal(r.doc.skills.missing.state, 'failed');
+  assert.match(r.errors[0], /builtin skill missing FAILED: ENOENT/);
+  assert.deepEqual(builtinStatus(h.dataDir).map((s) => s.state), ['skipped-not-directory', 'failed']);
+});
+
+test('status reads nothing when setup never ran', () => {
+  const h = home();
+  assert.deepEqual(builtinStatus(h.dataDir), []);
+  assert.deepEqual(renderBuiltinStatus([]), ['builtin skills (0):']);
+});

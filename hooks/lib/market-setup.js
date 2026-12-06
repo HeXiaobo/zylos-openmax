@@ -8,9 +8,12 @@
  *       market-template-N shard declarations while it is installed, and the
  *       module stays off under the guard anyway. Once it is removed, run
  *       `node hooks/lib/market-setup.js` (or the next openmax upgrade does it).
- *   otherwise → declare the four template shards (hook sync when the
- *       session-start hooks are missing) and, on zylos-core 1.x, issue the
- *       module's Dashboard API key.
+ *   otherwise → copy the built-in creation skills (expert-builder,
+ *       skill-builder) into the skills directory, keeping user-modified files
+ *       and skipping a skill the marketplace installed (see
+ *       src/market/hooks/lib/builtin-skills.js), declare the four template
+ *       shards (hook sync when the session-start hooks are missing) and, on
+ *       zylos-core 1.x, issue the module's Dashboard API key.
  *
  * teardownMarket() runs from pre-uninstall: stops zylos-openmax (the module
  * holds its state lock inside it), revokes the key, removes the shard
@@ -28,6 +31,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { installShards } from '../../src/market/hooks/lib/shards.js';
 import { provisionDashboardKey } from '../../src/market/hooks/lib/dashboard-key.js';
+import { installBuiltinSkills } from '../../src/market/hooks/lib/builtin-skills.js';
 import { preUninstall } from '../../src/market/hooks/lib/uninstall.js';
 import { resolveDataDir, zylosDirOf } from '../../src/market/config.js';
 import { checkStandaloneGuard, describeGuard } from '../../src/market/guard.js';
@@ -58,7 +62,9 @@ export async function setupMarket({
   env = process.env,
   zylosDir = zylosDirOf(env),
   dataDir = resolveDataDir(env),
+  skillsDir = path.join(zylosDir, '.claude', 'skills'),
   guard = checkStandaloneGuard,
+  builtins = installBuiltinSkills,
   shards = installShards,
   dashboardKey = provisionDashboardKey,
   log = console.log,
@@ -66,7 +72,7 @@ export async function setupMarket({
 } = {}) {
   try {
     if (marketMode(zylosDir) === 'off') {
-      log(`${PREFIX} market.mode is off; template shards and Dashboard key not set up`);
+      log(`${PREFIX} market.mode is off; builtin skills, template shards and Dashboard key not set up`);
       return 'off';
     }
     const g = await standalone(zylosDir, guard);
@@ -74,6 +80,7 @@ export async function setupMarket({
       log(`${PREFIX} standalone om-marketplace-client present (${describeGuard(g)}); setup skipped. After removing it, run: node hooks/lib/market-setup.js`);
       return 'guarded';
     }
+    builtins({ skillsDir, dataDir, log, error });
     shards({ env, zylosDir, log, error });
     await dashboardKey({ env, zylosDir, dataDir, log, error });
     return 'done';

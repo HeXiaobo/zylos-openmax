@@ -9,6 +9,7 @@ import { AGENT, ORG, ORG2, U } from './test-support/fake/pull.js';
 import { loadConfig, writeConfig } from './config.js';
 import { openState, stateScope, writeJsonAtomic } from './state.js';
 import { commandSignals, main, writeRefusal } from './cli.js';
+import { installBuiltinSkills } from './hooks/lib/builtin-skills.js';
 
 const SKILL = U(1);
 const VID = (n) => U(100 + n);
@@ -384,4 +385,15 @@ test('status shows a DEGRADED guard check when the last check skipped one (text 
   const json = JSON.parse((await cli(['status', '--json'], s.env)).stdout);
   assert.equal(json.guard, null);
   assert.deepEqual(json.guard_skipped, { skipped: [{ check: 'standalone_pm2_process', error: 'no pm2' }], checked_at: '2026-12-05T01:00:00Z' });
+});
+
+test('status lists the built-in skills: a marketplace-installed one is shown as skipped (text and --json)', async (t) => {
+  const s = await setup(t);
+  marker(path.join(s.skillsDir, 'market--skill-builder'), 1);
+  installBuiltinSkills({ skillsDir: s.skillsDir, dataDir: s.dataDir, log: () => {}, error: () => {} });
+  const text = (await cli(['status'], s.env)).stdout;
+  assert.match(text, /builtin skills \(2\):\n {2}builtin skill expert-builder \S+ installed\n {2}builtin skill skill-builder skipped: the marketplace-installed copy is kept/);
+  const json = JSON.parse((await cli(['status', '--json'], s.env)).stdout);
+  assert.deepEqual(json.builtin_skills.map((b) => [b.name, b.state]), [['expert-builder', 'installed'], ['skill-builder', 'skipped-market-installed']]);
+  assert.equal(json.builtin_skills[0].files, undefined, 'the file hashes stay out of status');
 });

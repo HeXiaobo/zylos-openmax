@@ -12,6 +12,7 @@ import { membershipMessage } from './orgs.js';
 import { STALE_AFTER_MS } from './revocations.js';
 import { AGENT_COMMANDS, SUBMIT_COMMANDS, runMarketCommand, runSubmitCommand } from './agent/commands.js';
 import { checkStandaloneGuard, describeGuard, readGuard, readGuardSkipped } from './guard.js';
+import { builtinStatus, renderBuiltinStatus } from './hooks/lib/builtin-skills.js';
 
 const USAGE = `usage (market module; Agents run \`node src/cli/market.js <command> '<json>'\`, see \`node src/cli/market.js help\`): <command>
   status [--json]           orgs, client version gate, last pulls, installed content, queue, alerts
@@ -95,6 +96,7 @@ export function readStatus(dataDir, config, now = Date.now()) {
     skills: Object.entries(doc('installs', {})).map(([id, r]) => ({
       skill_id: id, slug: r.slug, version_no: r.version_no, state: r.state, org_id: r.org_id, rollback_version_no: r.rollback?.version_no ?? null,
     })),
+    builtin_skills: builtinStatus(dataDir),
     templates: Object.values(doc('adoptions', {})).filter((a) => a.state !== 'removed').map((a) => ({
       adoption_id: a.adoption_id, template: a.template ?? a.template_id, version: a.version ?? null, state: a.state, org_id: a.org_id,
     })),
@@ -127,6 +129,7 @@ export function renderStatus(s) {
   for (const k of s.skills) {
     out.push(`  ${k.slug} v${k.version_no} ${k.state}${k.rollback_version_no ? `, v${k.rollback_version_no} kept for rollback` : ''} (org ${k.org_id})`);
   }
+  out.push(...renderBuiltinStatus(s.builtin_skills ?? []));
   out.push(`templates (${s.templates.length}):`);
   for (const t of s.templates) out.push(`  ${t.template}${t.version ? ` ${t.version}` : ''} ${t.state} (adoption ${t.adoption_id})`);
   const by = Object.entries(s.queue.by_status).map(([k, n]) => `${n} ${k}`).join(', ');

@@ -27,6 +27,7 @@ function fakes({ blocked = false, guardThrows = false, shardsThrow = false } = {
         if (guardThrows) throw new Error('pm2 missing');
         return blocked ? { blocked: true, reasons: ['standalone_installed'], skipped: [] } : { blocked: false, reasons: [], skipped: [] };
       },
+      builtins: (o) => { calls.push(['builtins', o.skillsDir, o.dataDir]); },
       shards: (o) => { calls.push(['shards', o.zylosDir]); if (shardsThrow) throw new Error('boom'); o.log(`${PREFIX} shards ok`); },
       dashboardKey: async (o) => { calls.push(['key', o.dataDir]); return 'kept'; },
       uninstall: async (o) => { calls.push(['uninstall', o.keepContent]); return true; },
@@ -60,11 +61,26 @@ test('setup is skipped while the standalone client is present', async () => {
   assert.match(f.logs.join('\n'), /standalone om-marketplace-client present.*market-setup\.js/);
 });
 
-test('setup declares the shards and provisions the key', async () => {
+test('setup installs the real built-in skills into <zylosDir>/.claude/skills and records them', async () => {
+  const h = zylosHome(null);
+  const f = fakes();
+  const { builtins, ...deps } = f.deps;
+  assert.equal(typeof builtins, 'function');
+  assert.equal(await setupMarket({ ...h, ...deps }), 'done');
+  for (const name of ['expert-builder', 'skill-builder']) {
+    assert.ok(fs.existsSync(path.join(h.zylosDir, '.claude', 'skills', name, 'SKILL.md')), name);
+  }
+  const doc = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'builtin-skills.json'), 'utf8'));
+  assert.deepEqual(Object.values(doc.skills).map((s) => s.state), ['installed', 'installed']);
+  assert.ok(f.logs.some((l) => /builtin skill expert-builder \S+ installed/.test(l)));
+  assert.deepEqual(f.errors, []);
+});
+
+test('setup copies the builtin skills, declares the shards and provisions the key', async () => {
   const h = zylosHome(null);
   const f = fakes();
   assert.equal(await setupMarket({ ...h, ...f.deps }), 'done');
-  assert.deepEqual(f.calls, ['guard', ['shards', h.zylosDir], ['key', h.dataDir]]);
+  assert.deepEqual(f.calls, ['guard', ['builtins', path.join(h.zylosDir, '.claude', 'skills'), h.dataDir], ['shards', h.zylosDir], ['key', h.dataDir]]);
   assert.ok(f.logs.every((l) => l.startsWith(PREFIX)));
 });
 
