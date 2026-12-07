@@ -326,7 +326,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-313 | 512 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | 57e48a74496d | - If you use a connector that is **not** in the preference, say so in  |
 | R-314 | 513 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | a498ef7bc275 | - No element means no preference (all selected, or the message did not |
 | R-315 | 515 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | 529ab663b294 | **Workflow context ('<wf-context>').** A message sent from the right-h |
-| R-316 | 517 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | 327801db72de | **Sender identity ('<sender-context kind="human\|agent">').** In a DM,  |
+| R-316 | 517 | Important: connecting an IM channel to this Agent  | references/message-context.md | reworded | 327801db72de>87683f369324 | **Sender identity ('<sender-context kind="human\|agent">').** In a DM,  |
 | R-317 | 519 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | e85c1de56d1a | When an owner authorizes a new connection to you, you also receive a p |
 | R-318 | 521 | Task Classification and Execution Flow | SKILL.md | kept | c1a94e6dd357 | Task Classification and Execution Flow |
 | R-319 | 523 | Work Object References | SKILL.md | kept (also in reference) | 4119fdbd187d | Work Object References |
