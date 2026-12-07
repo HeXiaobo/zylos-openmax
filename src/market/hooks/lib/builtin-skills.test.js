@@ -587,6 +587,8 @@ test('both built-in skills check the sender is the owner in DM, group and topic,
     assert.ok(steps.includes('Please message me privately in OpenMax to create or submit experts and skills.'), name);
     assert.match(steps, /渠道名不是 `openmax`/, name);
     assert.doesNotMatch(steps, /运行时记录的负责人账号/, name);
+    // The channel check comes before the owner check, so an external IM request gets the channel reply first.
+    assert.ok(steps.indexOf('不是从 OpenMax 来的消息') < steps.indexOf('   - 不是负责人：'), name);
     assert.ok(steps.includes(`只有本 Agent 的负责人能让你创建、修改或提交${what}，而且只在 OpenMax 里（私聊、群聊、话题都行）`), name);
     assert.ok(steps.includes('「只有这个 Agent 的负责人能创建和提交专家、技能。」'), name);
     assert.ok(steps.includes('"Only this Agent\'s owner can create or submit experts and skills."'), name);
