@@ -30,7 +30,7 @@ import { AGENT_COMMANDS } from '../market/agent/commands.js';
 
 // Positional fields per command: [field, kind]. kind 'one' = a single string,
 // 'list' = an array of strings (or one string), 'words' = optional free text.
-const POSITIONAL = {
+export const POSITIONAL = {
   status: [], sync: [], submissions: [], 'install-requests': [], 'install-permission': [],
   rollback: [['slug', 'one']], enable: [['slug', 'one']], disable: [['slug', 'one']], uninstall: [['slug', 'one']],
   'submit-skill': [['dir', 'one']],
