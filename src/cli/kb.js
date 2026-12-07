@@ -9,7 +9,8 @@
  *   /api/v1/kbs/{kb_id}/tree/...   tree nodes, folders, files, download
  *   /api/v1/pages/...              pages, content, revisions, trash
  *   /api/v1/kbs[, /{kb_id}, ...]   KB collection + archive/unarchive
- *   /api/v1/search/pages           full-text search
+ *   /api/v1/search/pages           full-text search (pages)
+ *   /api/v1/search/files           file search by name
  *
  * Org scoping is carried by the JWT principal (resolved server-side) and
  * does not appear in the path or as a header. X-Org-Id is no longer used.
@@ -148,6 +149,33 @@ function withBodyOutput(result) {
   }
   const { body: _omit, ...rest } = result;
   return { ...rest, body_file: file, body_bytes: Buffer.byteLength(body, 'utf8') };
+}
+
+// kb.search_files: the file-name query is required (an empty one is refused
+// here, before sending). `q` is accepted like kb.search's; a number (e.g. a
+// creative code) is searched as its digits.
+function fileQuery() {
+  const raw = params.query || params.q;
+  const query = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+  if (query === '') throw badParams('query is required: (part of) the file name to look for');
+  return query;
+}
+
+// The whole envelope: next to `data` and `pagination` ({limit, offset,
+// has_more}; there is no total) the answer carries `truncated`, true when the
+// search stopped early (more files the caller can see may exist: narrow the
+// query or set kbId).
+async function searchFiles() {
+  const res = await get(apiPath('/search/files'), {
+    query:  fileQuery(),
+    kb_id:  params.kbId ?? params.kb_id,
+    limit:  params.limit,
+    offset: params.offset,
+  }, { keepEnvelope: true });
+  if (!res || typeof res !== 'object' || !Array.isArray(res.data)) {
+    throw new Error('unexpected answer from the server to kb.search_files: no list of files');
+  }
+  return { data: res.data, pagination: res.pagination, truncated: res.truncated === true };
 }
 
 const pageContent = () => get(apiPath(`/pages/${params.pageId}/content`), undefined, HIDE_BODY_IN_LOG);
@@ -481,7 +509,7 @@ const COMMANDS = {
   'kb.page_comments': pageComments,
 
   // ============================================================================
-  //  Search (KB pages)
+  //  Search (KB pages and files)
   // ============================================================================
 
   // GET /api/v1/search/pages   ?query=&kb_id=&limit=&offset=&sort=
@@ -492,6 +520,13 @@ const COMMANDS = {
     offset: params.offset,
     sort:   params.sort,
   }),
+
+  // GET /api/v1/search/files   ?query=&kb_id=&limit=&offset=
+  //     File nodes whose name contains the query (case-insensitive), only
+  //     those the caller sees in the KB tree; kb_id narrows to one KB.
+  //     → {data: [{node_id, kb_id, name, path, file?, ...}],
+  //        pagination: {limit, offset, has_more}, truncated}
+  'kb.search_files': searchFiles,
 
   // ============================================================================
   //  File attachment to KB — uploadMedia(KB mode) returns the tree node
@@ -562,8 +597,12 @@ Pages (flat)
                            # all=true reads every page of 200, up to 2000 comments; → current_revision_id, total, next_cursor,
                            # comments [{id, revision_id, outdated, author{id,type,name,left}, body, quote, anchor, created_at}]
 
-Search (Meilisearch)
-  kb.search                {query, kbId?, limit?, offset?, sort?}
+Search
+  kb.search                {query, kbId?, limit?, offset?, sort?}    # GET /search/pages   page full text (Meilisearch)
+  kb.search_files          {query, kbId?, limit?, offset?}           # GET /search/files   files by name (case-insensitive); limit 1-100 (default 20), offset 0-1000
+                           # → {data: [{node_id, kb_id, name, path, file?, ...}], pagination: {limit, offset, has_more}, truncated}
+                           #   no total: has_more → next page at offset + limit; truncated → narrow the query or set kbId
+                           #   use node_id + kb_id with kb.file_download / kb.file_preview / kb.node_get
 
 File attachment (uploads to KB tree)
   kb.upload                {filePath, parentId?, contentType?, filename?}

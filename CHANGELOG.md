@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Find KB files by name: `kb.search_files` (OPENM-1414).** `{query|q, kbId?, limit?, offset?}` → `GET /api/v1/search/files?query=&kb_id=&limit=&offset=` (cws-core; needs a cws-core with that route). Matches a case-insensitive part of the file name, in one knowledge base or every one the Agent can see, and returns only files it would see in the KB tree; output is `{data, pagination: {limit, offset, has_more}, truncated}` (no total: `has_more` says another page follows, `truncated` says the search stopped early, so narrow the query or set `kbId`; `limit` 1–100, `offset` 0–1000), each hit with `node_id` / `kb_id` / `name` / `path` / `file` for `kb.file_download` / `kb.file_preview` / `kb.node_get`. An empty query is refused before sending (400). `kb.search` and `comm.search` are unchanged. `references/kb-operations.md` documents it and now lists only the `kb.search` parameters the CLI sends (`query`, `kbId`, `limit`, `offset`, `sort`; no `folderId` / `format` / `sync`); `references/as-operations.md` points to it. Tests: `src/cli/kb.search-files.test.js`, `src/lib/kb-search-files-reference.test.js`, `src/cli/cli-org-scoping.test.js`.
+
 ### Changed
 
 - **Skill authoring rules for contributors (docs only).** `docs/skill-design/skill-authoring-rules.md`, linked from `CLAUDE.md`: a new or changed behavior is described in the reference that owns its topic, never in `SKILL.md`; the core only gains a hard rule, a routing trigger or a classification / intake / automation-route change, one short line each; the 26,000-character body budget (now nearly full) is not raised without the owner's approval; what a new reference needs depends on its kind (a behavior reference split out of `SKILL.md`: four-part header, index row, 🔴 read trigger, `SPLIT` entry; a service operation guide: its bold header and index name; a sub-document: the parent's link and its index name), and index rows and read triggers count against the budget; a PR that changes the `SKILL.md` body states its size before/after. No runtime change.
