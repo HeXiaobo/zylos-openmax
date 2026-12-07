@@ -12,8 +12,8 @@ with --meta the listing info (display name, description, at most 3 examples);
 the listing info may carry an optional language block i18n (display name, description and examples in the other
 language, see references/i18n.md), checked by the market's rules: language keys zh/en only, no empty block, only
 name/description/examples, examples as many as the original ones, same length limits as the original field (NFC code
-points); --write-examples / --write-i18n write the examples and the language block to their own files for
-submit-skill --examples / --i18n;
+points); --write-examples / --write-i18n write the examples and the language block to their own files, passed to
+submit-skill as its "examples" / "i18n" fields;
 with --base-meta, lists the fields whose original changed but whose translation did not.
 With --base the version must be strictly higher. Exit code 0 = passed, 1 = errors.
 """

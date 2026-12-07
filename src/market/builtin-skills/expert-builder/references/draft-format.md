@@ -10,7 +10,7 @@
 | `manifest` | 提交给市场的模板内容，见下 |
 | `publish_extras` | 只有 `avatar` |
 
-提交时只提交 `manifest`（自检脚本用 `--write-manifest` 导出；语言块 `manifest.i18n` 随 manifest 一起提交）。分类不写进草稿，提交时现查，见 submit.md「分类」。`publish_extras` 只用于预览和网页表单。
+提交时只提交 `manifest`（自检脚本用 `--write-manifest` 导出；语言块 `manifest.i18n` 随 manifest 一起提交）。分类不写进草稿（本技能不选分类，见 submit.md「分类」）。`publish_extras.avatar` 在预检和提交时作为 `iconPreset` 传给市场，并用于预览。
 
 ## manifest 字段（市场 schema_version 1，严格校验）
 

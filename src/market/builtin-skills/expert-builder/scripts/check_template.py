@@ -5,6 +5,7 @@ Usage:
   python3 check_template.py <draft.json>
   python3 check_template.py <draft.json> --base <old-draft.json>     # edit mode: id unchanged, version raised, list the changes
   python3 check_template.py <draft.json> --write-manifest <out.json> # after a passing check, write the manifest to submit
+                                                                     # and print the iconPreset (publish_extras.avatar)
   python3 check_template.py <draft.json> --write-manifest <out.json> --no-i18n  # write it without language blocks (when the market does not support them yet)
   python3 check_template.py <draft.json> --detect-lang               # only detect the language of the display text (zh / en / mixed)
 
@@ -600,6 +601,9 @@ def main():
             json.dump(em, f, ensure_ascii=False, indent=2)
             f.write("\n")
         print(f"已导出 manifest：{outp}" + ("（含语言块 " + "、".join(em["i18n"]) + "）" if em.get("i18n") else ""))
+        avatar = (d.get("publish_extras") or {}).get("avatar")
+        if avatar:
+            print(f"预检和提交时带上头像：\"iconPreset\":\"{avatar}\"")
     print(f"✅ 自检通过（{len(warns)} 条提醒）")
 
 

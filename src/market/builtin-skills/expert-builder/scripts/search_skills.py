@@ -6,7 +6,7 @@ Usage:
   python3 search_skills.py --slug report-gen mail-triage     # details by slug
 
 Each keyword is one market search through the openmax market CLI
-(`node <openmax>/src/cli/market.js search '{"words": ...}'`). The market leaves
+(`node <openmax>/src/cli/market.js search '{"words": "<keyword>", "limit": 20}'`). The market leaves
 out skills this Agent has installed or is installing, so the installed market
 skills are read once from `status` (`skills`: slug, version_no, state) and
 matched against the keywords locally (slug, plus name and description from
