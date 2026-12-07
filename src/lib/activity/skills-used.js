@@ -34,11 +34,12 @@
  *     that maps to no skill_id (a name no skill directory here claims — a
  *     Claude Code built-in such as `simplify`, a plugin's `x:y`, a user-level
  *     skill — is not a host skill and is ignored);
- *   - a subagent call (its log is not read) while a skill the user picked
- *     was not seen used in the main session (PRD v0.3.35 §6.5: when every
- *     picked skill was seen, the turn stays complete; skills only a subagent
- *     used are not listed, a known limitation);
- *   - work deferred past the runtime's turn_end (Bash run_in_background,
+ *   - a synchronous subagent call (its log is not read) while a skill the
+ *     user picked was not seen used in the main session (PRD v0.3.35 §6.5:
+ *     when every picked skill was seen, the turn stays complete; skills only
+ *     a subagent used are not listed, a known limitation);
+ *   - work deferred past the runtime's turn_end (Bash or a Task / Agent
+ *     subagent with run_in_background, a tool result marked isAsync,
  *     Monitor, ScheduleWakeup, CronCreate, Workflow, SendMessage): the turn
  *     that ends is not the end of the work, and a later wake-up's skills are
  *     not read;
@@ -327,7 +328,7 @@ export function planFirstReply({ sourceMessageId, convId, dir = SKILLS_USED_DIR 
 
 /**
  * Wrap a card POST (…/interaction-requests) so a delivered card is recorded as
- * the turn's first reply, like a text reply (OPEN-2): a card sent before any
+ * the turn's first reply, like a text reply: a card sent before any
  * text is the reply the turn's skills belong to, and the later text is not.
  * Settles on the POST's own success, with the card's message id, so a card
  * the server accepted is recorded even if the caller later refuses the

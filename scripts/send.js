@@ -331,7 +331,7 @@ async function main() {
       // src/lib/auth-retry.js. The request is built once, so a retry carries
       // the same client_msg_id and cannot post a second card.
       const cardConvId = ep.conversationId;
-      // Skills used this turn (OPENM-1396, OPEN-2): a card (choice, form or
+      // Skills used this turn (OPENM-1396): a card (choice, form or
       // display) can be the turn's first reply, recorded like a text one.
       const firstReply = planFirstReply({ sourceMessageId: ep.sourceMessageId, convId: cardConvId });
       result = await sendCardMessage(cardConvId, card, {

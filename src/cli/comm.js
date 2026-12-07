@@ -303,7 +303,7 @@ async function askChoice(params, verb) {
     request,
     clientMsgIdSupplied: cardParams.clientMsgId !== undefined,
   });
-  // Skills used this turn (OPENM-1396, OPEN-2): a card can be the turn's first reply.
+  // Skills used this turn (OPENM-1396): a card can be the turn's first reply.
   const firstReply = planFirstReply({ sourceMessageId, convId: params.conversationId });
   const res = await postWithRunMetadata(
     postRecordingFirstReply((p, b) => postWithAuthRetry(p, b, verb), firstReply),
@@ -758,7 +758,7 @@ const COMMANDS = {
       request,
       clientMsgIdSupplied: params.clientMsgId !== undefined,
     });
-    // Skills used this turn (OPENM-1396, OPEN-2): a card can be the turn's first reply.
+    // Skills used this turn (OPENM-1396): a card can be the turn's first reply.
     const firstReply = planFirstReply({ sourceMessageId, convId: params.conversationId });
     return postWithRunMetadata(
       postRecordingFirstReply((p, b) => postWithAuthRetry(p, b, 'comm.send_card'), firstReply),
@@ -807,7 +807,7 @@ const COMMANDS = {
     assertConfirmCardShape({ interactionType: 'form', kind, askedOf: asked, meta, card }, 'comm.ask');
     // Agent activity: the form carries agent_run like a choice card (see
     // askChoice); a caller-kept clientMsgId stays the form's and the claim's key.
-    // Skills used this turn (OPENM-1396, OPEN-2): a form can be the turn's first reply.
+    // Skills used this turn (OPENM-1396): a form can be the turn's first reply.
     const firstReply = planFirstReply({ sourceMessageId, convId: params.conversationId });
     const res = await askForm(params.conversationId, { kind, askedOf: asked, meta, card }, {
       post: postRecordingFirstReply((path, body) => postWithAuthRetry(path, body, 'comm.ask'), firstReply),
