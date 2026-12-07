@@ -200,6 +200,51 @@ test('O1 sendDirect: an under-cap streamed body parses to JSON (streaming path)'
   assert.deepEqual(out.body, { hello: 'world' });
 });
 
+// A body-bearing action that declares Content-Type: application/json but gets
+// no body param sends {} (Shopee AMS edit_all / remove_all: a bodyless POST is
+// rejected with error_param "Invalid param type", {} is accepted).
+const JSON_POST_NO_FIELDS = {
+  toolkit: 'ams', action: 'remove-all', method: 'POST',
+  url_template: 'https://partner.example.test/api/v2/ams/remove_all?shop_id={shop_id}',
+  headers_template: { 'Content-Type': 'application/json' },
+  input_schema: '{"type":"object","properties":{},"additionalProperties":false}',
+};
+
+test('JB assembleRequest: POST/PUT/PATCH with a declared JSON Content-Type and no body param → body {} (sent as "{}")', () => {
+  for (const method of ['POST', 'PUT', 'PATCH']) {
+    const req = assembleRequest({ ...JSON_POST_NO_FIELDS, method }, { shop_id: '1' }, 'T');
+    assert.deepEqual(req.body, {}, method);
+    assert.equal(req.headers['Content-Type'], 'application/json');
+  }
+  const vnd = assembleRequest({ ...JSON_POST_NO_FIELDS, headers_template: { 'content-type': 'application/vnd.api+json; charset=utf-8' } }, {}, 'T');
+  assert.deepEqual(vnd.body, {}, '+json media type and parameters');
+});
+
+test('JB assembleRequest: no declared JSON Content-Type, DELETE, encoding none/form, or real params → unchanged', () => {
+  const { headers_template: _h, ...noHeader } = JSON_POST_NO_FIELDS;
+  assert.equal(assembleRequest(noHeader, { shop_id: '1' }, 'T').body, undefined, 'no declared header: still no body');
+  assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, headers_template: { 'Content-Type': 'text/plain' } }, {}, 'T').body, undefined);
+  assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, method: 'DELETE' }, {}, 'T').body, undefined);
+  assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, encoding: 'none' }, {}, 'T').body, undefined);
+  assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, encoding: 'form' }, {}, 'T').body, undefined);
+  assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, method: 'GET' }, {}, 'T').body, undefined);
+  assert.deepEqual(assembleRequest(JSON_POST_NO_FIELDS, { shop_id: '1', commission_rate: 5 }, 'T').body, { commission_rate: 5 });
+});
+
+test('JB invokeDirect: the empty JSON object goes on the wire', async () => {
+  const { impl, calls } = fakeFetch({ status: 200, body: { error: '' } });
+  await invokeDirect(
+    {
+      orgId: 'o', connection: { id: 'c', applicationId: 'a' }, actionSlug: 'ams/remove-all',
+      params: { shop_id: '1' }, catalog: [JSON_POST_NO_FIELDS],
+      credential: { credential_mode: 'direct', access_token: 'T' },
+    },
+    { fetchImpl: impl, audit: quietAudit },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(String(calls[0].opts.body), '{}');
+});
+
 // An action whose catalog input_schema arrives as JSON TEXT and declares an
 // enum (shape of shopee_ads edit_manual_product_ads: stop / delete live in a
 // separate [IRREVERSIBLE] action on the same path).
