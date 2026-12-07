@@ -72,7 +72,7 @@ Status: ✅ All v5 paths go through the cws-core BFF (`/api/v1/...`), and the un
 ### What happens if you choose wrong
 
 - **Want to send to a conversation but omit conversationId** → the CLI takes the KB path, the file attaches to the KB root directory, **does not appear in the chat box**, and the recipient sees nothing at all.
-- **Want to archive to the KB but include conversationId** → the CLI takes the IM path, the artifact attaches to some conversation but is **not in the KB tree**, and neither KB retrieval nor `kb.search` can find it.
+- **Want to archive to the KB but include conversationId** → the CLI takes the IM path, the artifact attaches to some conversation but is **not in the KB tree**, so no KB command finds it. (A file that is in the KB tree is found by name with `kb.search_files`; `kb.search` finds pages only.)
 - **The artifact_id field is located differently in the two paths**; stuffing an IM `media_id` back into a KB operation as if it were a KB `node_id` (e.g. trying to use `kb.file_create artifactId=...`) will fail.
 
 ⚠️ This rule is strongly tied to the cws-comm / cws-kb backend architecture: on the IM path the artifact is bound to `conversation_id`, and on the KB path the artifact is bound to `org_id` + `kb_id`. Which path to take **can only be decided by the caller during the prepare stage**; switching later requires re-uploading.

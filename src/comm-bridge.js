@@ -2779,6 +2779,8 @@ if (orgs.length === 0) {
     for (const orgConfig of orgs) {
       startOrgWs(orgConfig, wsBaseUrl);
     }
+    // The first reconciliation runs immediately and needs the active orgs.
+    tasks.start('computer-remote-unpair-reconcile');
     notifyUpgradeComplete(activeOrgConfigs, postForOrg, apiPath).catch(e =>
       warn(`upgrade notification error: ${e.message}`));
     const upgradeSchedule = resolveAutoUpgradeSchedule(config?.autoUpgrade);
@@ -2881,6 +2883,8 @@ tasks.register('ws-stall-watchdog', superviseWsStalls, WS_STALL_CHECK_INTERVAL_M
 // runOnStart so a result stranded by a crash/restart is delivered promptly
 // rather than waiting out the first interval.
 tasks.register('connect-result-resend', () => connectResultQueue.resend(),
+  CONNECT_RESULT_RESEND_INTERVAL_MS, { runOnStart: true });
+tasks.register('computer-remote-unpair-reconcile', () => computerRemote.reconcileUnpairs([...activeOrgConfigs.values()]),
   CONNECT_RESULT_RESEND_INTERVAL_MS, { runOnStart: true });
 // OpenMax Browser: revoke Workspace keys whose connection is no longer active.
 // Interval: config.browserRemote.reconcileIntervalMinutes (default 60).

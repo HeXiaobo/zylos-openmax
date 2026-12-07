@@ -5,6 +5,7 @@
 **When to load this document**:
 
 - Lead context assembly, searching the KB for reference material (`kb.search` + `kb.page_content`)
+- Finding a file (image, video, document…) in the KB by its name (`kb.search_files`)
 - Distilling experience / writing decision documents / taking notes into the KB (`kb.page_create` / `kb.page_content_write`)
 - Publishing a report, dashboard or other rich page as HTML, updating it, or reading a page back (`format: "html"`, `bodyFile`, `kb.page_get` with `includeBody` / `saveTo`; see [Page formats and HTML pages](#page-formats-and-html-pages))
 - Reading the comments people left on a page and revising the page from them (`kb.page_comments`; see [Reading comments and revising a page from them](#reading-comments-and-revising-a-page-from-them))
@@ -211,9 +212,10 @@ After your write the page has a new revision, so every existing comment shows as
 
 | Status | Command | Description | Input | Real Endpoint |
 | --- | --- | --- | --- | --- |
-| ✅ | `kb.search` | Cross-page full-text search; ReBAC filtering (returns only pages where the caller has viewer+ permission) | `{query, kbId?, folderId?, authorId?, format?, pageSize?, pageToken?, sync?}` | `GET /api/v1/search/pages` |
+| ✅ | `kb.search` | Cross-page full-text search; ReBAC filtering (returns only pages where the caller has viewer+ permission) | `{query, kbId?, limit?, offset?, sort?}` | `GET /api/v1/search/pages` |
+| ✅ | `kb.search_files` | Find **files** (images, videos, documents…) by name: case-insensitive part of the file name, in one KB (`kbId`) or every KB you can see. Returns only files you would see in the KB tree; renames, moves and trash apply at once. Pages are not returned (use `kb.search`). `limit` 1–100 (default 20), `offset` 0–1000. There is no total: `pagination.has_more: true` means another page follows (next `offset` = `offset + limit`); `truncated: true` means the search stopped early and more files you can see may exist, so narrow the query or set `kbId`. Output `{data, pagination: {limit, offset, has_more}, truncated}`; each hit has `node_id`, `kb_id`, `name`, `path` and `file` (`mime_type`, `size_bytes`, …): pass `kb_id` as `kbId` and `node_id` as `nodeId` to `kb.file_download` / `kb.file_preview` / `kb.node_get` | `{query, kbId?, limit?, offset?}` | `GET /api/v1/search/files` |
 
-Underlying: **Meilisearch (fuzzy + typo tolerance + Chinese word segmentation) + NATS event-driven indexing**. Return structure:
+`kb.search` underlying: **Meilisearch (fuzzy + typo tolerance + Chinese word segmentation) + NATS event-driven indexing**. Return structure:
 
 ```json
 {
@@ -231,7 +233,7 @@ Underlying: **Meilisearch (fuzzy + typo tolerance + Chinese word segmentation) +
 }
 ```
 
-**`sync=true` is for the Agent**: when the Agent searches right after writing a page, the async index may not be built yet. `sync=true` waits for the Meilisearch task to complete before returning (up to a 5s timeout), guaranteeing you read what was just written. Human users default to async for fast UX.
+The CLI sends only `query` (or `q`), `kb_id`, `limit`, `offset` and `sort`: there is no folder, author, format or `sync` filter. The index is built asynchronously, so a page written a moment ago may not be found yet.
 
 Rate limit: 1000 requests/minute/workspace.
 
@@ -267,8 +269,8 @@ node src/cli/kb.js kb.page_create '{
 }'
 # -> {id:"pg-...", current_revision_id:1, ...}
 
-# 2. Immediately search to verify (sync=true waits for the index to be built)
-node src/cli/kb.js kb.search '{"query":"weekly meeting minutes","sync":true,"limit":5}'
+# 2. Search to verify (the index is asynchronous: if it is not found yet, retry after a few seconds)
+node src/cli/kb.js kb.search '{"query":"weekly meeting minutes","limit":5}'
 # -> {results:[{page:{id:"pg-..."}, highlights:[...], score:0.95}], ...}
 ```
 
@@ -305,11 +307,10 @@ node src/cli/kb.js kb.page_content_write '{
 ### Lead context assembly — finding a project's design decision document
 
 ```bash
-# 1. Search within a given folder
+# 1. Search within the project's KB
 node src/cli/kb.js kb.search '{
   "query":"architecture decisions",
-  "folderId":"tn-projects-growth",
-  "format":"markdown",
+  "kbId":"<kb-uuid>",
   "limit":20
 }'
 

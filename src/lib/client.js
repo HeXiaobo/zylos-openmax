@@ -442,8 +442,8 @@ export const getForOrg   = (orgId, path, query, { timeoutMs, extraHeaders, quiet
 // `extraHeaders` rides along like getForOrg's (e.g. Acquire's
 // X-Connect-Client-Capabilities); `logRedactKeys` hides whole fields from the
 // [rpc] log lines (see redactForLog).
-export const postForOrg  = (orgId, path, body, { timeoutMs, quietOnSuccess, retryOn401, extraHeaders, logRedactKeys, sensitiveBody } = {}) =>
-  request('POST', path, { body, orgId, timeoutMs, quietOnSuccess, retryOn401, extraHeaders, logRedactKeys, sensitiveBody });
+export const postForOrg  = (orgId, path, body, { timeoutMs, quietOnSuccess, quietStatuses, retryOn401, extraHeaders, logRedactKeys, sensitiveBody } = {}) =>
+  request('POST', path, { body, orgId, timeoutMs, quietOnSuccess, quietStatuses, retryOn401, extraHeaders, logRedactKeys, sensitiveBody });
 
 // Org-scoped GET that also attaches caller-supplied request headers — used when
 // a route needs a one-shot bearer that is NOT the org JWT (e.g. cws-connect's
