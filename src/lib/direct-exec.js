@@ -283,6 +283,45 @@ function fillTemplateValue(str, params, urlPlaceholders, consumed) {
 
 // input_schema arrives from the catalog as a JSON string; accept object too.
 // Empty / invalid / non-object → null (never throws).
+/**
+ * Refuse a param whose value is not one of the `enum` values its input_schema
+ * property declares (top-level properties, and the items of a top-level array
+ * property whose `items` declares an `enum`). Unlike validateParams this parses
+ * the schema TEXT the catalog delivers, so it applies to every direct action,
+ * with or without request_spec: a catalog that splits one platform API into a
+ * safe action and a dangerous one (e.g. shopee_ads edit_manual_product_ads
+ * without stop / delete vs stop_or_delete_manual_product_ads) relies on the
+ * enum being enforced. Absent / null values and properties without an enum are
+ * not checked; required / type stay validateParams' business.
+ */
+export function validateEnums(params, schema) {
+  const errors = [];
+  const s = parseSchema(schema);
+  const props = (s && s.properties && typeof s.properties === 'object' && !Array.isArray(s.properties)) ? s.properties : null;
+  if (!props || !params || typeof params !== 'object') return { ok: true, errors };
+  const inEnum = (value, list) => list.some((e) => (e !== null && typeof e === 'object')
+    ? JSON.stringify(e) === JSON.stringify(value)
+    : e === value);
+  const show = (list) => list.map((e) => JSON.stringify(e)).join(', ');
+  for (const [k, v] of Object.entries(params)) {
+    const p = props[k];
+    if (!p || typeof p !== 'object' || v === undefined || v === null) continue;
+    if (Array.isArray(p.enum) && p.enum.length && !inEnum(v, p.enum)) {
+      errors.push(`param "${k}" must be one of ${show(p.enum)}, got ${JSON.stringify(v)}`);
+      continue;
+    }
+    const itemsEnum = p.items && typeof p.items === 'object' && Array.isArray(p.items.enum) && p.items.enum.length ? p.items.enum : null;
+    if (itemsEnum && Array.isArray(v)) {
+      v.forEach((it, i) => {
+        if (it !== undefined && it !== null && !inEnum(it, itemsEnum)) {
+          errors.push(`param "${k}[${i}]" must be one of ${show(itemsEnum)}, got ${JSON.stringify(it)}`);
+        }
+      });
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
 function parseSchema(schema) {
   if (typeof schema === 'string') {
     if (!schema.trim()) return null;
@@ -1497,6 +1536,12 @@ export async function invokeDirect(
   if (!v.ok) {
     throw Object.assign(new Error(`params failed input_schema validation: ${v.errors.join('; ')}`), { status: 400 });
   }
+  // enum values are enforced for every action (schema text parsed), before
+  // any prefetch, file read or send.
+  const ev = validateEnums(params, actionDef.input_schema);
+  if (!ev.ok) {
+    throw Object.assign(new Error(`params failed input_schema validation: ${ev.errors.join('; ')}`), { status: 400 });
+  }
 
   let cred = credential;
   const connId = connection.id;
@@ -1898,6 +1943,8 @@ async function sendBatch({ spec, params, catalog, actionDef, origin, base, assem
     if (subParams._download != null) throw specError(400, `${b.items_param}[${i}]: _download cannot be batched`);
     const sv = validateParams(subParams, def.input_schema);
     if (!sv.ok) throw specError(400, `${b.items_param}[${i}]: ${sv.errors.join('; ')}`);
+    const sev = validateEnums(subParams, def.input_schema);
+    if (!sev.ok) throw specError(400, `${b.items_param}[${i}]: ${sev.errors.join('; ')}`);
     // One assembly for URL, headers and body: url placeholders (e.g.
     // {base_url}) resolved from the credential, no auth injected —
     // sub-requests ride inside the authenticated outer request.
