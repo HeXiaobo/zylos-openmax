@@ -10,7 +10,7 @@ Each keyword is one market search through the openmax market CLI
 out skills this Agent has installed or is installing, so the installed market
 skills are read once from `status` (`skills`: slug, version_no, state) and
 matched against the keywords locally (slug, plus name and description from
-their SKILL.md when readable); they are marked 已装. A failed or empty status
+their SKILL.md when readable, enabled or disabled); they are marked 已装. A failed or empty status
 read only drops that part. Results are merged and ranked by how many keywords
 matched. The CLI is found via
 $OPENMAX_MARKET_CLI, then next to this skill (<skills>/openmax/src/cli/market.js),
@@ -54,9 +54,11 @@ def run_cli(cli, cmd, params):
 
 
 def skills_dirs():
-    """Directories that may hold the installed market--<slug> skills."""
+    """Directories that may hold the installed market--<slug> skills: the skills directory, then the market module's
+    area for disabled skills (<zylos>/components/openmax/market/disabled)."""
     zylos = os.environ.get("ZYLOS_DIR") or os.path.join(os.path.expanduser("~"), "zylos")
-    return [os.path.join(HERE, "..", ".."), os.path.join(zylos, ".claude", "skills")]
+    return [os.path.join(HERE, "..", ".."), os.path.join(zylos, ".claude", "skills"),
+            os.path.join(zylos, "components", "openmax", "market", "disabled")]
 
 
 def frontmatter(path):
@@ -182,7 +184,12 @@ def main():
         i = 0
         while i < len(a):
             if a[i] == "--top":
-                top = int(a[i + 1])
+                try:
+                    top = int(a[i + 1])
+                    if top < 1: raise ValueError
+                except (IndexError, ValueError):
+                    print("--top 后面要跟一个正整数，例如 --top 10", file=sys.stderr)
+                    sys.exit(2)
                 i += 2
             else:
                 kws.append(a[i])

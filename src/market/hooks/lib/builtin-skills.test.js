@@ -488,6 +488,28 @@ test('search_skills.py --slug: installed skills first, else an exact market matc
   assert.deepEqual(f.argv().map((a) => a[0] === 'search' ? JSON.parse(a[1]).words : a[0]), ['status', 'mail-sort', 'nope'], 'an installed slug is not searched');
 });
 
+test('search_skills.py: a disabled market skill is matched by the name and description in the disabled area', { skip: !python && 'python3 missing' }, () => {
+  const h = home();
+  const f = fakeMarketCli(h.root);
+  const dis = path.join(h.root, 'components', 'openmax', 'market', 'disabled', 'market--mail-archive');
+  fs.mkdirSync(dis, { recursive: true });
+  fs.writeFileSync(path.join(dis, 'SKILL.md'), '---\nname: 邮件归档\ndescription: 把旧邮件归档到文件夹\nversion: 1.0.0\n---\nbody\n');
+  const r = searchPy(['归档'], f.env);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'mail-archive｜邮件归档｜把旧邮件归档到文件夹｜已装（已停用）');
+});
+
+test('search_skills.py: --top without a positive number is a usage error, not a crash', { skip: !python && 'python3 missing' }, () => {
+  const h = home();
+  const f = fakeMarketCli(h.root);
+  for (const args of [['周报', '--top'], ['周报', '--top', 'x'], ['周报', '--top', '0']]) {
+    const r = searchPy(args, f.env);
+    assert.equal(r.status, 2, args.join(' '));
+    assert.match(r.stderr, /--top 后面要跟一个正整数/);
+    assert.doesNotMatch(r.stderr, /Traceback/);
+  }
+});
+
 test('search_skills.py: a market CLI error is reported with its code and exits 1', { skip: !python && 'python3 missing' }, () => {
   const h = home();
   const f = fakeMarketCli(h.root, { fail: true });
