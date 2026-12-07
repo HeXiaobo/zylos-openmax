@@ -398,6 +398,43 @@ test('a templated {base_url}/v1/items single call with the same credential → 2
   assert.equal(f.calls[0].headers.Authorization, 'Bearer tok-1');
 });
 
+// input_schema enum values are enforced on both request_spec paths (PR #369
+// review): a batch item's own schema, and the request_spec action's schema.
+const enumItemsCatalog = (batchSchema) => [
+  def('items/items-create', 'POST', `${BASE}/v1/items`, { input_schema: '{"type":"object","properties":{"name":{"type":"string","enum":["ok-a","ok-b"]}}}' }),
+  def('items/items-batch', 'POST', `${BASE}/batch`, {
+    ...(batchSchema ? { input_schema: batchSchema } : {}),
+    request_spec: {
+      version: 1, requires: ['batch'], encoding: 'batch_mixed',
+      batch: { items_param: 'requests', max_items: 10, allowed_actions: ['items/items-create'], path_prefix: '/v1/', part_format: 'application_http' },
+    },
+  }),
+];
+
+test('enum: a batch item whose param is outside its action\'s enum is refused (400) before the batch is sent', async () => {
+  const f = fakeFetch([{ status: 200, headers: { 'content-type': 'multipart/mixed; boundary=batch_R' }, raw: TPL_ITEMS_RESPONSE }]);
+  await assert.rejects(
+    runItems(enumItemsCatalog(), 'items/items-batch', { requests: [
+      { action: 'items/items-create', params: { name: 'ok-a' } },
+      { action: 'items/items-create', params: { name: 'evil' } },
+    ] }, f.impl),
+    (err) => err.status === 400 && err.message.includes('requests[1]: param "name" must be one of "ok-a", "ok-b", got "evil"'),
+  );
+  assert.equal(f.calls.length, 0, 'nothing sent');
+  await runItems(enumItemsCatalog(), 'items/items-batch', { requests: [{ action: 'items/items-create', params: { name: 'ok-a' } }] }, f.impl);
+  assert.equal(f.calls.length, 1, 'all items in their enum → the batch is sent');
+});
+
+test('enum: a request_spec action\'s own input_schema enum is enforced (400, nothing sent)', async () => {
+  const f = fakeFetch([{ status: 200, headers: { 'content-type': 'multipart/mixed; boundary=batch_R' }, raw: TPL_ITEMS_RESPONSE }]);
+  await assert.rejects(
+    runItems(enumItemsCatalog('{"type":"object","properties":{"mode":{"type":"string","enum":["x"]}}}'), 'items/items-batch',
+      { mode: 'y', requests: [{ action: 'items/items-create', params: { name: 'ok-a' } }] }, f.impl),
+    (err) => err.status === 400 && err.message.includes('params failed input_schema validation: param "mode" must be one of "x", got "y"'),
+  );
+  assert.equal(f.calls.length, 0, 'nothing sent');
+});
+
 // Resumable chunk 401: the response body is drained only when a retry is
 // certain; a terminal 401 keeps the provider's error code/reason.
 const SESSION = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=XYZ';

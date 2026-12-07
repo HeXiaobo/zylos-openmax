@@ -77,6 +77,7 @@ for (const c of [
   { cli: 'kb.js',   command: 'kb.list',                   params: {} },
   { cli: 'kb.js',   command: 'kb.get',                    params: { kbId: 'k1' } },
   { cli: 'kb.js',   command: 'kb.search',                 params: { query: 'x' } },
+  { cli: 'kb.js',   command: 'kb.search_files',           params: { query: 'x' } },
   { cli: 'comm.js', command: 'comm.list_conversations',   params: {} },
   { cli: 'comm.js', command: 'comm.send',                 params: { conversationId: '019f0000-aaaa-7bbb-8ccc-0000000000c1', content: 'hi' } },
   { cli: 'comm.js', command: 'comm.member_list',          params: { conversationId: '019f0000-aaaa-7bbb-8ccc-0000000000c1' } },
