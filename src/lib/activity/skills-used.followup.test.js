@@ -1,0 +1,538 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  registerSkillTurn, readSkillTurn, writeSkillTurn, advanceScan, finalizeScan, decideReport,
+  followable, startFollow, advanceFollow, taskNotifications, MAX_FOLLOWUP_TURNS,
+} from './skills-used.js';
+import { encodeProjectDir } from './collector.js';
+import { createRunStore } from './run-store.js';
+
+// OPENM-1734 (wsb#988, PRD v0.3.37 §6.5 ③ ④): a turn that started background
+// work is first reported incomplete (「已指定」); once every background call it
+// started has woken the Agent and those wake-up turns ended, the same source
+// message is re-reported ONCE, complete, when every picked skill was seen in
+// the main session. Anything that cannot be tied to the message → no re-report.
+// ③: a merged turn that used no skill at all is complete with 0 skills.
+
+// Non-default fixture values throughout: a market skill id, a second message
+// id far from the first, tool-use ids in the runtime's own toolu_ shape.
+const S = '781234500000000071';
+const S2 = '781234500000000099';
+const CONV = 'cv-dm-1734';
+const ORG = 'org-1734';
+const AGENT = 'agent-member-1734';
+const REPLY = '791234500000000071';
+const PICK = 'sk_mkt_trip_42';
+const BG_A = 'toolu_01Bg7aTripResearchA';
+const BG_B = 'toolu_01Bg7bTripResearchB';
+
+function makeHost() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-followup-'));
+  const zylosDir = path.join(home, 'zylos');
+  const skills = path.join(zylosDir, '.claude/skills');
+  const mk = (dir, name, extra = {}) => {
+    fs.mkdirSync(path.join(skills, dir), { recursive: true });
+    fs.writeFileSync(path.join(skills, dir, 'SKILL.md'), `---\nname: ${name}\n---\n# ${name}\n`);
+    for (const [f, c] of Object.entries(extra)) fs.writeFileSync(path.join(skills, dir, f), c);
+  };
+  mk('market--trip-planner', '行程方案规划', { '.market-managed': JSON.stringify({ skill_id: PICK }) });
+  mk('weekly-report', 'weekly-report');
+  mk('market--broken', 'broken-skill'); // no .market-managed: a host skill with no skill_id
+  fs.mkdirSync(path.join(zylosDir, '.zylos'), { recursive: true });
+  fs.writeFileSync(path.join(zylosDir, '.zylos/config.json'), JSON.stringify({ runtime: 'claude' }));
+  const projDir = path.join(home, '.claude/projects', encodeProjectDir(fs.realpathSync(zylosDir)));
+  fs.mkdirSync(projDir, { recursive: true });
+  return { home, zylosDir, projDir, stateDir: path.join(home, 'state'), runsDir: path.join(home, 'runs') };
+}
+
+let clock = Date.parse('2026-12-07T09:00:00.000Z');
+const ts = () => new Date((clock += 1000)).toISOString();
+
+function inbound(id = S) {
+  return `[OPENMAX DM]\n<message-context conversation-id="${CONV}" source-message-id="${id}"/>\n<current-message>\n杨柳堤 said: 帮我做个巴塞罗那攻略\n</current-message>\n---- reply via: node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "openmax" "${CONV}|type:dm|msg:${id}"`;
+}
+const userRec = (content, extra = {}) => ({ type: 'user', timestamp: ts(), uuid: `u${clock}`, message: { content }, ...extra });
+const toolRec = (name, input, id = `toolu_${clock}`) => ({ type: 'assistant', timestamp: ts(), uuid: `a${clock}`, message: { content: [{ type: 'tool_use', id, name, input }] } });
+const skillRec = (skill) => toolRec('Skill', { skill });
+const sendRec = (id = S) => toolRec('Bash', { command: `node c4-send.js "openmax" "${CONV}|type:dm|msg:${id}" "我去查一下"` });
+const bgAgent = (id) => toolRec('Agent', { description: '巴塞罗那资料', prompt: 'research', run_in_background: true }, id);
+const turnEnd = () => ({ type: 'system', subtype: 'turn_duration', timestamp: ts() });
+const note = (id, status = 'completed') => `<task-notification>\n<task-id>a${id.slice(-6)}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<output-file>/tmp/claude/tasks/${id}.output</output-file>\n<status>${status}</status>\n<summary>Agent "巴塞罗那资料" finished</summary>\n<result>Done: 3 days plan</result>\n</task-notification>`;
+/** The Agent was idle: the wake-up starts its own turn (a user record). */
+const idleWake = (id, status) => userRec(note(id, status), { origin: { kind: 'task-notification' } });
+/** The Agent was busy: the wake-up is absorbed into the running turn. */
+const absorbedWake = (id, status) => [
+  { type: 'queue-operation', operation: 'enqueue', timestamp: ts(), content: note(id, status) },
+  { type: 'queue-operation', operation: 'remove', reason: 'absorbed_mid_turn', timestamp: ts(), content: note(id, status) },
+  { type: 'attachment', timestamp: ts(), uuid: `q${clock}`, attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: note(id, status) } },
+];
+const line = (r) => `${typeof r === 'string' ? r : JSON.stringify(r)}\n`;
+
+function appendLog(host, records, name = 'sess-1734.jsonl') {
+  const p = path.join(host.projDir, name);
+  fs.appendFileSync(p, records.flat().map(line).join(''));
+  return p;
+}
+
+function register(host, { id = S, selected = [PICK], now = clock } = {}) {
+  return registerSkillTurn({
+    sourceMessageId: id, conversationId: CONV, orgId: ORG, memberId: AGENT, selectedSkillIds: selected,
+    dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir, now,
+  });
+}
+
+const deps = (host) => ({ homeDir: host.home, zylosDir: host.zylosDir });
+const runStore = (host) => createRunStore({ dir: host.runsDir });
+
+/** Advance the first-turn scan from disk and save it back, like a reporter tick. */
+function advance(host, id = S) {
+  const reg = readSkillTurn(id, { dir: host.stateDir });
+  const r = advanceScan(reg, { ...deps(host), now: clock });
+  writeSkillTurn(reg, { dir: host.stateDir });
+  return { reg, ...r };
+}
+
+/** First turn of S: register, write `records`, scan to its turn_end. */
+function firstTurn(host, records, { selected = [PICK] } = {}) {
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  assert.equal(register(host, { selected }), true);
+  appendLog(host, records);
+  const { reg, ended } = advance(host);
+  assert.equal(ended, true, 'first turn ended');
+  return { reg, out: finalizeScan(reg, { runStore: runStore(host) }) };
+}
+
+/** First report sent: start following (as the reporter does after the PUT). */
+function follow(host, reg, id = S) {
+  startFollow(reg, { replyMessageId: REPLY, now: clock, ...deps(host) });
+  writeSkillTurn(reg, { dir: host.stateDir });
+  return reg;
+}
+
+/** One follow-up tick from disk (a reporter tick, possibly after a plugin restart). */
+function tickFollow(host, id = S) {
+  const reg = readSkillTurn(id, { dir: host.stateDir });
+  advanceFollow(reg, { ...deps(host), now: clock });
+  writeSkillTurn(reg, { dir: host.stateDir });
+  return reg;
+}
+
+const BG_FIRST = [userRec(inbound()), sendRec(), bgAgent(BG_A), turnEnd()];
+
+// --- the wake-up record -------------------------------------------------------------
+
+test('taskNotifications: the tool-use id and status of every notification; null for anything else', () => {
+  assert.deepEqual(taskNotifications(note(BG_A)), [{ toolUseId: BG_A, status: 'completed' }]);
+  assert.deepEqual(taskNotifications(`${note(BG_A)}\n${note(BG_B, 'failed')}`),
+    [{ toolUseId: BG_A, status: 'completed' }, { toolUseId: BG_B, status: 'failed' }]);
+  // A Monitor-style notification without a tool-use id: no id (never ours).
+  assert.deepEqual(taskNotifications('<task-notification>\n<task-id>bmon1</task-id>\n<summary>Monitor event</summary>\n</task-notification>'),
+    [{ toolUseId: null, status: null }]);
+  assert.equal(taskNotifications(inbound()), null, 'a C4 message');
+  assert.equal(taskNotifications(`${note(BG_A)}\n${inbound(S2)}`), null, 'a notification merged with a message is not a pure wake-up');
+  assert.equal(taskNotifications(''), null);
+  assert.equal(taskNotifications(undefined), null);
+});
+
+// --- #1 #2 #3: the main path -----------------------------------------------------------
+
+test('#1 background subagent: first report incomplete; its wake-up turn uses the picked skill → re-report complete with it', () => {
+  const host = makeHost();
+  const { reg, out } = firstTurn(host, BG_FIRST);
+  assert.deepEqual(out, { complete: false, skillIds: [], reasons: ['deferred_work'] });
+  assert.equal(followable(reg, { runStore: runStore(host) }), true);
+  const d = decideReport({ reg, outcome: out, replyMessageId: REPLY, now: clock });
+  assert.equal(d.action, 'report');
+  assert.equal(d.complete, false, 'the first reply is reported 已指定 first');
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), skillRec('行程方案规划'), sendRec(), turnEnd()]);
+  const after = tickFollow(host);
+  assert.equal(after.follow.abandoned ?? null, null);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+  assert.equal(after.follow.reply_message_id, REPLY, 'same first reply');
+});
+
+test('#2 picked skill seen in the first turn only; the wake-up turn uses none → re-report complete with the first turn\'s skills', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), sendRec(), bgAgent(BG_A), turnEnd()]);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), sendRec(), turnEnd()]);
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('#3 the picked skill seen in neither the first nor a wake-up turn → no re-report (stays 已指定)', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), skillRec('weekly-report'), sendRec(), bgAgent(BG_A), turnEnd()]);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), sendRec(), turnEnd()]);
+  const after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null);
+  assert.equal(after.follow.abandoned, 'picked_not_seen');
+});
+
+test('first turn and wake-up turns: skills combined in first-use order, deduplicated', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), skillRec('weekly-report'), bgAgent(BG_A), turnEnd()]);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), skillRec('weekly-report'), skillRec('行程方案规划'), turnEnd()]);
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: ['local:weekly-report', PICK] });
+});
+
+// --- #4 #5 #6: several tasks, repeats, failures ----------------------------------------
+
+test('#4 two background tasks: one back → still waiting; both back → ready once', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), bgAgent(BG_B), turnEnd()]);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), skillRec('行程方案规划'), turnEnd()]);
+  let after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null, 'B not back');
+  assert.equal(after.follow.abandoned ?? null, null);
+  appendLog(host, [idleWake(BG_B), sendRec(), turnEnd()]);
+  after = tickFollow(host);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+  assert.equal(after.follow.turns, 2);
+});
+
+test('#5 the same task notifying twice counts once; a repeat inside a later wake-up turn does not make it foreign', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), bgAgent(BG_B), turnEnd()]);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), turnEnd(), idleWake(BG_A), absorbedWake(BG_B), skillRec('行程方案规划'), turnEnd()]);
+  const after = tickFollow(host);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+  assert.equal(after.follow.turns, 2);
+});
+
+test('#6 a wake-up whose status is not completed (failed / killed) → given up', () => {
+  for (const status of ['failed', 'killed']) {
+    const host = makeHost();
+    const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), bgAgent(BG_A), turnEnd()]);
+    follow(host, reg);
+    appendLog(host, [idleWake(BG_A, status), sendRec(), turnEnd()]);
+    const after = tickFollow(host);
+    assert.equal(after.follow.result ?? null, null, status);
+    assert.equal(after.follow.abandoned, 'task_not_completed', status);
+  }
+});
+
+// --- #7 #8 #9: other inputs -------------------------------------------------------------
+
+test('#7 a new message\'s turn ends first; the old task wakes in its own turn → only the wake-up turn counts for the old message', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  follow(host, reg);
+  // The new message's turn uses 行程方案规划 — it must NOT count for S.
+  appendLog(host, [userRec(inbound(S2)), skillRec('行程方案规划'), sendRec(S2), turnEnd()]);
+  let after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null);
+  assert.equal(after.follow.abandoned ?? null, null, 'another message\'s turn is skipped, not a reason to give up');
+  appendLog(host, [idleWake(BG_A), sendRec(), turnEnd()]);
+  after = tickFollow(host);
+  assert.equal(after.follow.abandoned, 'picked_not_seen', 'the new turn\'s skill was not credited to S');
+});
+
+test('#8 the old wake-up merged into a new message\'s turn that used a skill → old given up; the new message is judged on its own (incomplete)', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  follow(host, reg);
+  assert.equal(register(host, { id: S2, selected: [PICK] }), true);
+  appendLog(host, [userRec(inbound(S2)), absorbedWake(BG_A), skillRec('行程方案规划'), sendRec(S2), turnEnd()]);
+  const after = tickFollow(host);
+  assert.equal(after.follow.abandoned, 'merged_input');
+  const { reg: reg2, ended } = advance(host, S2);
+  assert.equal(ended, true);
+  assert.deepEqual(finalizeScan(reg2, { runStore: runStore(host) }), { complete: false, skillIds: [], reasons: ['merged_input'] });
+});
+
+test('#9 a wake-up turn that also carries another task\'s notification (another message\'s, or a Monitor event) → given up', () => {
+  const foreign = [
+    idleWake('toolu_01OtherMessageTask'),
+    userRec('<task-notification>\n<task-id>bmon1</task-id>\n<summary>Monitor event</summary>\n</task-notification>', { origin: { kind: 'task-notification' } }),
+  ];
+  for (const other of foreign) {
+    const host = makeHost();
+    const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), bgAgent(BG_A), turnEnd()]);
+    follow(host, reg);
+    appendLog(host, [idleWake(BG_A), other, turnEnd()]);
+    assert.equal(tickFollow(host).follow.abandoned, 'foreign_wake');
+  }
+});
+
+test('a turn that only carries another task\'s wake-up (not ours) is skipped', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  follow(host, reg);
+  appendLog(host, [idleWake('toolu_01OtherMessageTask'), skillRec('weekly-report'), turnEnd(), idleWake(BG_A), skillRec('行程方案规划'), turnEnd()]);
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
+});
+
+// --- #10 #11: limits and degraded wake-up turns -----------------------------------------
+
+test('#10 a wake-up turn that starts more background work → keep waiting for it; past MAX_FOLLOWUP_TURNS → given up', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), bgAgent(BG_B), turnEnd()]);
+  let after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null);
+  appendLog(host, [idleWake(BG_B), skillRec('行程方案规划'), turnEnd()]);
+  after = tickFollow(host);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+
+  assert.equal(MAX_FOLLOWUP_TURNS, 3);
+  const host2 = makeHost();
+  const { reg: r2 } = firstTurn(host2, BG_FIRST);
+  follow(host2, r2);
+  const ids = ['toolu_01Chain1', 'toolu_01Chain2', 'toolu_01Chain3'];
+  appendLog(host2, [
+    idleWake(BG_A), bgAgent(ids[0]), turnEnd(),
+    idleWake(ids[0]), bgAgent(ids[1]), turnEnd(),
+    idleWake(ids[1]), bgAgent(ids[2]), turnEnd(),
+  ]);
+  assert.equal(tickFollow(host2).follow.abandoned, 'too_many_followups');
+});
+
+test('#11 a wake-up turn interrupted, with an unknown record, or an unrecognized skill → given up', () => {
+  const bad = [
+    [userRec([{ type: 'text', text: '[Request interrupted by user]' }])],
+    ['{"type":"assistant", broken'],
+    [skillRec('broken-skill')],
+  ];
+  for (const recs of bad) {
+    const host = makeHost();
+    const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), bgAgent(BG_A), turnEnd()]);
+    follow(host, reg);
+    appendLog(host, [idleWake(BG_A), ...recs, turnEnd()]);
+    const after = tickFollow(host);
+    assert.equal(after.follow.result ?? null, null, JSON.stringify(recs));
+    assert.ok(after.follow.abandoned, JSON.stringify(recs));
+  }
+});
+
+// --- #12 #13: restarts --------------------------------------------------------------------
+
+test('#12 Agent restart / /clear without a session group: the old task never wakes → nothing re-reported; another process\'s new log is not taken for a restart', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  follow(host, reg);
+  appendLog(host, [userRec('fresh session'), skillRec('行程方案规划'), turnEnd()], 'sess-after-restart.jsonl');
+  const after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null, 'the new session\'s skills are never credited');
+  assert.equal(after.follow.abandoned ?? null, null, 'left to expire at retention (reporter #14)');
+});
+
+test('#12b with a session group: the group\'s pointer moving to another session → given up', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  assert.equal(register(host), true);
+  const reg0 = readSkillTurn(S, { dir: host.stateDir });
+  reg0.session_group = 'openmax:dm-1734';
+  writeSkillTurn(reg0, { dir: host.stateDir });
+  const groupDir = path.join(host.zylosDir, 'activity-monitor/session-groups/openmax:dm-1734');
+  fs.mkdirSync(groupDir, { recursive: true });
+  fs.writeFileSync(path.join(groupDir, 'current-session.json'), JSON.stringify({ sessionId: 'sess-1734' }));
+  appendLog(host, BG_FIRST);
+  const { reg } = advance(host);
+  follow(host, reg);
+  // Another group's new session does not matter…
+  appendLog(host, [userRec('other group'), turnEnd()], 'sess-other-group.jsonl');
+  assert.equal(tickFollow(host).follow.abandoned ?? null, null);
+  // …this group's pointer naming a new session does.
+  appendLog(host, [userRec('restarted'), turnEnd()], 'sess-1734-new.jsonl');
+  fs.writeFileSync(path.join(groupDir, 'current-session.json'), JSON.stringify({ sessionId: 'sess-1734-new' }));
+  assert.equal(tickFollow(host).follow.abandoned, 'session_changed');
+});
+
+test('#13 state lives in the registration file: a wake-up turn split over ticks (plugin restart between) still completes', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), skillRec('行程方案规划')]);
+  let after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null, 'turn not ended yet');
+  appendLog(host, [sendRec(), turnEnd()]);
+  after = tickFollow(host);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+});
+
+// --- #15 #16 #18: what is followed ---------------------------------------------------------
+
+test('#15 Monitor / ScheduleWakeup / CronCreate / Workflow / SendMessage → not followed (no completion wake-up to tie)', () => {
+  const tools = [
+    toolRec('Monitor', { command: 'tail -f x.log', description: 'x', timeout_ms: 1000 }),
+    toolRec('ScheduleWakeup', { delay_ms: 60000, prompt: 'continue' }),
+    toolRec('CronCreate', { schedule: '*/5 * * * *', prompt: 'poll' }),
+    toolRec('Workflow', { script: 'x' }),
+    toolRec('SendMessage', { to: 'worker', message: 'do it' }),
+  ];
+  for (const rec of tools) {
+    const host = makeHost();
+    const { reg, out } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), bgAgent(BG_A), rec, turnEnd()]);
+    assert.deepEqual(out.reasons, ['deferred_work']);
+    assert.equal(followable(reg, { runStore: runStore(host) }), false, rec.message.content[0].name);
+  }
+});
+
+test('#16 background Bash (run_in_background, or moved to the background: backgroundTaskId) follows the same rule', () => {
+  const host = makeHost();
+  const { reg, out } = firstTurn(host, [
+    userRec(inbound()), sendRec(),
+    toolRec('Bash', { command: 'node crawl.js', run_in_background: true }, BG_A),
+    toolRec('Bash', { command: 'node slow.js' }, BG_B),
+    { type: 'user', timestamp: ts(), message: { content: [{ type: 'tool_result', tool_use_id: BG_B, content: 'Command running in background with ID: b9x' }] }, toolUseResult: { stdout: '', stderr: '', backgroundTaskId: 'b9x' } },
+    turnEnd(),
+  ]);
+  assert.deepEqual(out.reasons, ['deferred_work'], 'a Bash moved to the background defers work too');
+  assert.equal(followable(reg, { runStore: runStore(host) }), true);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), turnEnd(), idleWake(BG_B), skillRec('行程方案规划'), turnEnd()]);
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('#18 not followed: no selection, or the first turn has another reason (interrupted, merged, unknown record)', () => {
+  let host = makeHost();
+  let r = firstTurn(host, BG_FIRST, { selected: [] });
+  assert.equal(followable(r.reg, { runStore: runStore(host) }), false, 'no selection');
+  assert.equal(decideReport({ reg: r.reg, outcome: r.out, replyMessageId: REPLY, now: clock }).action, 'drop', 'unchanged: dropped');
+  host = makeHost();
+  r = firstTurn(host, [userRec(inbound()), bgAgent(BG_A), userRec([{ type: 'text', text: '[Request interrupted by user]' }]), turnEnd()]);
+  assert.equal(followable(r.reg, { runStore: runStore(host) }), false, 'interrupted');
+  host = makeHost();
+  r = firstTurn(host, [userRec(inbound()), bgAgent(BG_A), userRec(inbound(S2)), turnEnd()]);
+  assert.equal(followable(r.reg, { runStore: runStore(host) }), false, 'merged: whose background work is it?');
+  host = makeHost();
+  r = firstTurn(host, [userRec(inbound()), bgAgent(BG_A), '{"broken', turnEnd()]);
+  assert.equal(followable(r.reg, { runStore: runStore(host) }), false, 'unknown record');
+});
+
+test('the task waking inside the first turn itself (absorbed) is its own, not merged_input; following then completes at once', () => {
+  const host = makeHost();
+  const { reg, out } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), absorbedWake(BG_A), skillRec('行程方案规划'), turnEnd()]);
+  assert.deepEqual(out.reasons, ['deferred_work'], 'first report stays 已指定 (PRD: the first reply is reported incomplete)');
+  assert.equal(followable(reg, { runStore: runStore(host) }), true);
+  follow(host, reg);
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('a sync subagent in a wake-up turn: complete only if every pick was seen (same as the first turn rule)', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), toolRec('Agent', { description: 'x', prompt: 'y' }), skillRec('行程方案规划'), turnEnd()]);
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('a v2 registration (written before this version) is never followed', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  for (const k of ['bg_calls', 'bg_done', 'bg_untracked', 'bg_failed']) delete reg.scan[k];
+  reg.v = 2;
+  assert.equal(followable(reg, { runStore: runStore(host) }), false);
+});
+
+// --- #19 – #23: ③ merged turn with no skill used -----------------------------------------
+
+test('#19 merged turn (two messages in one input) with no skill used → complete, 0 skills, for every message in it', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  assert.equal(register(host, { id: S }), true);
+  assert.equal(register(host, { id: S2 }), true);
+  appendLog(host, [userRec(`${inbound(S2)}\n${inbound(S)}`), sendRec(S), turnEnd()]);
+  for (const id of [S, S2]) {
+    const { reg } = advance(host, id);
+    assert.deepEqual(finalizeScan(reg, { runStore: runStore(host) }), { complete: true, skillIds: [], reasons: [] }, id);
+  }
+});
+
+test('#19b the 17:32 case: a background notification absorbed into the user\'s turn, no skill used → complete, 0 skills', () => {
+  const host = makeHost();
+  const { out } = firstTurn(host, [userRec(inbound()), absorbedWake('toolu_01UnrelatedTest'), sendRec(), turnEnd()]);
+  assert.deepEqual(out, { complete: true, skillIds: [], reasons: [] });
+});
+
+test('#20 merged turn that used a skill (whichever input it was for), or an unrecognized one → stays incomplete', () => {
+  let host = makeHost();
+  let r = firstTurn(host, [userRec(inbound()), absorbedWake('toolu_01UnrelatedTest'), skillRec('weekly-report'), turnEnd()]);
+  assert.deepEqual(r.out, { complete: false, skillIds: [], reasons: ['merged_input'] });
+  host = makeHost();
+  r = firstTurn(host, [userRec(inbound()), userRec(inbound(S2)), skillRec('broken-skill'), turnEnd()]);
+  assert.equal(r.out.complete, false);
+  assert.ok(r.out.reasons.includes('merged_input'));
+});
+
+test('#20b a message absorbed mid-turn whose turn start was not read (skills before it unknown) → stays incomplete', () => {
+  const host = makeHost();
+  appendLog(host, [userRec(inbound(S2)), skillRec('weekly-report')]); // the other message's turn, before S registers
+  assert.equal(register(host), true);
+  appendLog(host, [
+    { type: 'queue-operation', operation: 'remove', reason: 'absorbed_mid_turn', timestamp: ts(), content: inbound() },
+    sendRec(), turnEnd(),
+  ]);
+  const { reg } = advance(host);
+  assert.deepEqual(finalizeScan(reg, { runStore: runStore(host) }).reasons, ['merged_input']);
+});
+
+test('#20c a message absorbed mid-turn: a skill used in the same turn before it arrived (start read) → stays incomplete; none → complete 0', () => {
+  for (const [pre, complete] of [[[skillRec('weekly-report')], false], [[sendRec(S2)], true]]) {
+    const host = makeHost();
+    appendLog(host, [userRec('older turn'), turnEnd()]);
+    assert.equal(register(host), true);
+    appendLog(host, [
+      userRec(inbound(S2)), ...pre,
+      { type: 'queue-operation', operation: 'remove', reason: 'absorbed_mid_turn', timestamp: ts(), content: inbound() },
+      sendRec(), turnEnd(),
+    ]);
+    const { reg } = advance(host);
+    assert.equal(finalizeScan(reg, { runStore: runStore(host) }).complete, complete, JSON.stringify(pre));
+  }
+});
+
+test('#21 merged, no skill, but also interrupted or background work → stays incomplete (③ only waives merged_input)', () => {
+  let host = makeHost();
+  let r = firstTurn(host, [userRec(inbound()), userRec(inbound(S2)), userRec([{ type: 'text', text: '[Request interrupted by user]' }]), turnEnd()]);
+  assert.deepEqual(r.out.reasons, ['merged_input', 'interrupted']);
+  assert.equal(r.out.complete, false);
+  host = makeHost();
+  r = firstTurn(host, [userRec(inbound()), userRec(inbound(S2)), bgAgent(BG_A), turnEnd()]);
+  assert.equal(r.out.complete, false);
+  assert.deepEqual(r.out.reasons, ['merged_input', 'deferred_work']);
+});
+
+test('#22 the old wake-up merged into a new message\'s turn with no skill used → new message complete 0; old continues (empty follow-up)', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), sendRec(), bgAgent(BG_A), turnEnd()]);
+  follow(host, reg);
+  assert.equal(register(host, { id: S2, selected: [PICK] }), true);
+  appendLog(host, [userRec(inbound(S2)), absorbedWake(BG_A), sendRec(S2), turnEnd()]);
+  const { reg: reg2 } = advance(host, S2);
+  assert.deepEqual(finalizeScan(reg2, { runStore: runStore(host) }), { complete: true, skillIds: [], reasons: [] });
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('#23 the activity merged_turn notice with no skill used is waived like merged_input', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), turnEnd()]);
+  const store = runStore(host);
+  store.writeActive({ v: 1, by_conversation: { [CONV]: ['r_00001734'] }, gate: {}, unregistered: {} });
+  store.writeRun({ run_id: 'r_00001734', source_message_id: S, status_only: false, events: [{ kind: 'notice', code: 'merged_turn' }] });
+  assert.deepEqual(finalizeScan(reg, { runStore: store }), { complete: true, skillIds: [], reasons: [] });
+  // Not the only reason (status_only is not waived) → stays incomplete.
+  store.writeRun({ run_id: 'r_00001734', source_message_id: S, status_only: true, events: [{ kind: 'notice', code: 'merged_turn' }] });
+  assert.deepEqual(finalizeScan(reg, { runStore: store }), { complete: false, skillIds: [], reasons: ['status_only', 'merged_turn'] });
+});
+
+test('no reply before the background work: the reply id is awaited (not dropped after REPLY_WAIT_MS), so the result reply can carry the line', () => {
+  const host = makeHost();
+  const { reg, out } = firstTurn(host, [userRec(inbound()), bgAgent(BG_A), turnEnd()]);
+  const later = reg.scan.ended_at + 30 * 60 * 1000;
+  assert.deepEqual(decideReport({ reg, outcome: out, replyMessageId: null, now: later }), { action: 'wait' });
+  // Untracked deferred work keeps the old 5-minute wait.
+  const host2 = makeHost();
+  const r2 = firstTurn(host2, [userRec(inbound()), toolRec('Monitor', { command: 'tail -f x' }), turnEnd()]);
+  assert.equal(decideReport({ reg: r2.reg, outcome: r2.out, replyMessageId: null, now: r2.reg.scan.ended_at + 30 * 60 * 1000 }).action, 'drop');
+});
