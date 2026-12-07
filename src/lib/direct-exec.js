@@ -283,6 +283,14 @@ function fillTemplateValue(str, params, urlPlaceholders, consumed) {
 
 // input_schema arrives from the catalog as a JSON string; accept object too.
 // Empty / invalid / non-object → null (never throws).
+function parseSchema(schema) {
+  if (typeof schema === 'string') {
+    if (!schema.trim()) return null;
+    try { return JSON.parse(schema); } catch { return null; }
+  }
+  return schema && typeof schema === 'object' ? schema : null;
+}
+
 /**
  * Refuse a param whose value is not one of the `enum` values its input_schema
  * property declares (top-level properties, and the items of a top-level array
@@ -320,14 +328,6 @@ export function validateEnums(params, schema) {
     }
   }
   return { ok: errors.length === 0, errors };
-}
-
-function parseSchema(schema) {
-  if (typeof schema === 'string') {
-    if (!schema.trim()) return null;
-    try { return JSON.parse(schema); } catch { return null; }
-  }
-  return schema && typeof schema === 'object' ? schema : null;
 }
 
 function schemaProperties(schema) {
