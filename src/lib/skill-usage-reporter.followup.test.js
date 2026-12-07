@@ -79,7 +79,7 @@ function reporter(host, { responses = [], clockRef = { t: Date.now() }, ...opts 
 
 const exists = (host) => fs.existsSync(path.join(host.dir, `${S}.json`));
 
-test('#17 first PUT complete:false keeps the registration; the follow-up PUT goes to the same reply complete:true, once; then removed', async () => {
+test('first PUT complete:false keeps the registration; the follow-up PUT goes to the same reply complete:true, once; then removed', async () => {
   const host = makeHost();
   bgTurn(host);
   const { r, puts, logs } = reporter(host);
@@ -115,7 +115,7 @@ test('follow-up given up (picked skill not seen) → no second PUT, registration
   assert.ok(logs.some((m) => m.includes(`msg=${S}`) && /follow-up given up \(picked_not_seen\)/.test(m)), logs.join('\n'));
 });
 
-test('#14 background task never back → removed at retention, no second PUT, no warning', async () => {
+test('background task never back → removed at retention, no second PUT, no warning', async () => {
   const host = makeHost();
   const clockRef = { t: Date.now() };
   bgTurn(host, { t: clockRef.t });

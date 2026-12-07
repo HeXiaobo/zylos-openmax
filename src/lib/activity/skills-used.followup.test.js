@@ -123,24 +123,65 @@ function tickFollow(host, id = S) {
 
 const BG_FIRST = [userRec(inbound()), sendRec(), bgAgent(BG_A), turnEnd()];
 
+// The runtime's real notification shapes for a background agent (copied from
+// this host's session logs, 2026-11/12). A mid-run one: `completed`, with a
+// note that the agent still has background work of its own (newer runtimes
+// also say so in the summary); the final one for the same task-id often has
+// no tool-use-id.
+const AGENT_TASK = 'a4768d02cea993368';
+const INTERIM_NOTE = 'This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.';
+const FINAL_NOTE = 'A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.';
+function realNote({ taskId, toolUseId = null, interim = null }) {
+  const summary = interim === 'summary' ? 'Agent "巴塞罗那资料" is waiting on its own background work' : 'Agent "巴塞罗那资料" finished';
+  return '<task-notification>\n'
+    + `<task-id>${taskId}</task-id>\n`
+    + (toolUseId ? `<tool-use-id>${toolUseId}</tool-use-id>\n` : '')
+    + `<output-file>/tmp/claude-1001/-home-cocoai-zylos/5bcbf131/tasks/${taskId}.output</output-file>\n`
+    + '<status>completed</status>\n'
+    + `<summary>${summary}</summary>\n`
+    + `<note>${interim === 'note' ? INTERIM_NOTE : FINAL_NOTE}</note>\n`
+    + '<result>攻略初稿已写好，配图还在后台生成。</result>\n'
+    + '<usage><subagent_tokens>172656</subagent_tokens><tool_uses>83</tool_uses><duration_ms>5013509</duration_ms></usage>\n'
+    + '</task-notification>';
+}
+const realWake = (opts) => userRec(realNote(opts), { origin: { kind: 'task-notification' } });
+const realAbsorbed = (opts) => [
+  { type: 'queue-operation', operation: 'remove', reason: 'absorbed_mid_turn', timestamp: ts(), content: realNote(opts) },
+  { type: 'attachment', timestamp: ts(), uuid: `q${clock}`, attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: realNote(opts) } },
+];
+/** The Agent tool's result for a background launch (toolUseResult.isAsync + agentId). */
+const asyncLaunched = (callId, agentId = AGENT_TASK) => ({
+  type: 'user', timestamp: ts(), uuid: `r${clock}`,
+  message: { content: [{ type: 'tool_result', tool_use_id: callId, content: 'Async agent launched successfully.' }] },
+  toolUseResult: { isAsync: true, status: 'async_launched', agentId, description: '巴塞罗那资料' },
+});
+
 // --- the wake-up record -------------------------------------------------------------
 
-test('taskNotifications: the tool-use id and status of every notification; null for anything else', () => {
-  assert.deepEqual(taskNotifications(note(BG_A)), [{ toolUseId: BG_A, status: 'completed' }]);
+test('taskNotifications: the tool-use id, task-id and status of every notification; null for anything else', () => {
+  const a = { toolUseId: BG_A, taskId: `a${BG_A.slice(-6)}`, status: 'completed', interim: false };
+  assert.deepEqual(taskNotifications(note(BG_A)), [a]);
   assert.deepEqual(taskNotifications(`${note(BG_A)}\n${note(BG_B, 'failed')}`),
-    [{ toolUseId: BG_A, status: 'completed' }, { toolUseId: BG_B, status: 'failed' }]);
-  // A Monitor-style notification without a tool-use id: no id (never ours).
+    [a, { toolUseId: BG_B, taskId: `a${BG_B.slice(-6)}`, status: 'failed', interim: false }]);
+  // A Monitor-style notification without a tool-use id: no id (never ours by itself).
   assert.deepEqual(taskNotifications('<task-notification>\n<task-id>bmon1</task-id>\n<summary>Monitor event</summary>\n</task-notification>'),
-    [{ toolUseId: null, status: null }]);
+    [{ toolUseId: null, taskId: 'bmon1', status: null, interim: false }]);
+  // The runtime's real mid-run and final shapes (this host's session logs).
+  assert.deepEqual(taskNotifications(realNote({ taskId: AGENT_TASK, toolUseId: BG_A, interim: 'note' })),
+    [{ toolUseId: BG_A, taskId: AGENT_TASK, status: 'completed', interim: true }]);
+  assert.deepEqual(taskNotifications(realNote({ taskId: AGENT_TASK, toolUseId: BG_A, interim: 'summary' })),
+    [{ toolUseId: BG_A, taskId: AGENT_TASK, status: 'completed', interim: true }]);
+  assert.deepEqual(taskNotifications(realNote({ taskId: AGENT_TASK })),
+    [{ toolUseId: null, taskId: AGENT_TASK, status: 'completed', interim: false }]);
   assert.equal(taskNotifications(inbound()), null, 'a C4 message');
   assert.equal(taskNotifications(`${note(BG_A)}\n${inbound(S2)}`), null, 'a notification merged with a message is not a pure wake-up');
   assert.equal(taskNotifications(''), null);
   assert.equal(taskNotifications(undefined), null);
 });
 
-// --- #1 #2 #3: the main path -----------------------------------------------------------
+// --- the main path -----------------------------------------------------------
 
-test('#1 background subagent: first report incomplete; its wake-up turn uses the picked skill → re-report complete with it', () => {
+test('background subagent: first report incomplete; its wake-up turn uses the picked skill → re-report complete with it', () => {
   const host = makeHost();
   const { reg, out } = firstTurn(host, BG_FIRST);
   assert.deepEqual(out, { complete: false, skillIds: [], reasons: ['deferred_work'] });
@@ -156,7 +197,7 @@ test('#1 background subagent: first report incomplete; its wake-up turn uses the
   assert.equal(after.follow.reply_message_id, REPLY, 'same first reply');
 });
 
-test('#2 picked skill seen in the first turn only; the wake-up turn uses none → re-report complete with the first turn\'s skills', () => {
+test('picked skill seen in the first turn only; the wake-up turn uses none → re-report complete with the first turn\'s skills', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), sendRec(), bgAgent(BG_A), turnEnd()]);
   follow(host, reg);
@@ -164,7 +205,7 @@ test('#2 picked skill seen in the first turn only; the wake-up turn uses none �
   assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
 });
 
-test('#3 the picked skill seen in neither the first nor a wake-up turn → no re-report (stays 已指定)', () => {
+test('the picked skill seen in neither the first nor a wake-up turn → no re-report (stays 已指定)', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, [userRec(inbound()), skillRec('weekly-report'), sendRec(), bgAgent(BG_A), turnEnd()]);
   follow(host, reg);
@@ -182,9 +223,9 @@ test('first turn and wake-up turns: skills combined in first-use order, deduplic
   assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: ['local:weekly-report', PICK] });
 });
 
-// --- #4 #5 #6: several tasks, repeats, failures ----------------------------------------
+// --- several tasks, repeats, failures ----------------------------------------
 
-test('#4 two background tasks: one back → still waiting; both back → ready once', () => {
+test('two background tasks: one back → still waiting; both back → ready once', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), bgAgent(BG_B), turnEnd()]);
   follow(host, reg);
@@ -198,7 +239,7 @@ test('#4 two background tasks: one back → still waiting; both back → ready o
   assert.equal(after.follow.turns, 2);
 });
 
-test('#5 the same task notifying twice counts once; a repeat inside a later wake-up turn does not make it foreign', () => {
+test('the same task notifying twice counts once; a repeat inside a later wake-up turn does not make it foreign', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), bgAgent(BG_B), turnEnd()]);
   follow(host, reg);
@@ -208,7 +249,7 @@ test('#5 the same task notifying twice counts once; a repeat inside a later wake
   assert.equal(after.follow.turns, 2);
 });
 
-test('#6 a wake-up whose status is not completed (failed / killed) → given up', () => {
+test('a wake-up whose status is not completed (failed / killed) → given up', () => {
   for (const status of ['failed', 'killed']) {
     const host = makeHost();
     const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), bgAgent(BG_A), turnEnd()]);
@@ -220,9 +261,9 @@ test('#6 a wake-up whose status is not completed (failed / killed) → given up'
   }
 });
 
-// --- #7 #8 #9: other inputs -------------------------------------------------------------
+// --- other inputs -------------------------------------------------------------
 
-test('#7 a new message\'s turn ends first; the old task wakes in its own turn → only the wake-up turn counts for the old message', () => {
+test('a new message\'s turn ends first; the old task wakes in its own turn → only the wake-up turn counts for the old message', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, BG_FIRST);
   follow(host, reg);
@@ -236,7 +277,7 @@ test('#7 a new message\'s turn ends first; the old task wakes in its own turn �
   assert.equal(after.follow.abandoned, 'picked_not_seen', 'the new turn\'s skill was not credited to S');
 });
 
-test('#8 the old wake-up merged into a new message\'s turn that used a skill → old given up; the new message is judged on its own (incomplete)', () => {
+test('the old wake-up merged into a new message\'s turn that used a skill → old given up; the new message is judged on its own (incomplete)', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, BG_FIRST);
   follow(host, reg);
@@ -249,7 +290,7 @@ test('#8 the old wake-up merged into a new message\'s turn that used a skill →
   assert.deepEqual(finalizeScan(reg2, { runStore: runStore(host) }), { complete: false, skillIds: [], reasons: ['merged_input'] });
 });
 
-test('#9 a wake-up turn that also carries another task\'s notification (another message\'s, or a Monitor event) → given up', () => {
+test('a wake-up turn that also carries another task\'s notification (another message\'s, or a Monitor event) → given up', () => {
   const foreign = [
     idleWake('toolu_01OtherMessageTask'),
     userRec('<task-notification>\n<task-id>bmon1</task-id>\n<summary>Monitor event</summary>\n</task-notification>', { origin: { kind: 'task-notification' } }),
@@ -271,9 +312,9 @@ test('a turn that only carries another task\'s wake-up (not ours) is skipped', (
   assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
 });
 
-// --- #10 #11: limits and degraded wake-up turns -----------------------------------------
+// --- limits and degraded wake-up turns -----------------------------------------
 
-test('#10 a wake-up turn that starts more background work → keep waiting for it; past MAX_FOLLOWUP_TURNS → given up', () => {
+test('a wake-up turn that starts more background work → keep waiting for it; past MAX_FOLLOWUP_TURNS → given up', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, BG_FIRST);
   follow(host, reg);
@@ -297,7 +338,7 @@ test('#10 a wake-up turn that starts more background work → keep waiting for i
   assert.equal(tickFollow(host2).follow.abandoned, 'too_many_followups');
 });
 
-test('#11 a wake-up turn interrupted, with an unknown record, or an unrecognized skill → given up', () => {
+test('a wake-up turn interrupted, with an unknown record, or an unrecognized skill → given up', () => {
   const bad = [
     [userRec([{ type: 'text', text: '[Request interrupted by user]' }])],
     ['{"type":"assistant", broken'],
@@ -314,19 +355,19 @@ test('#11 a wake-up turn interrupted, with an unknown record, or an unrecognized
   }
 });
 
-// --- #12 #13: restarts --------------------------------------------------------------------
+// --- restarts --------------------------------------------------------------------
 
-test('#12 Agent restart / /clear without a session group: the old task never wakes → nothing re-reported; another process\'s new log is not taken for a restart', () => {
+test('Agent restart / /clear without a session group: the old task never wakes → nothing re-reported; another process\'s new log is not taken for a restart', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, BG_FIRST);
   follow(host, reg);
   appendLog(host, [userRec('fresh session'), skillRec('行程方案规划'), turnEnd()], 'sess-after-restart.jsonl');
   const after = tickFollow(host);
   assert.equal(after.follow.result ?? null, null, 'the new session\'s skills are never credited');
-  assert.equal(after.follow.abandoned ?? null, null, 'left to expire at retention (reporter #14)');
+  assert.equal(after.follow.abandoned ?? null, null, 'left to expire at retention');
 });
 
-test('#12b with a session group: the group\'s pointer moving to another session → given up', () => {
+test('with a session group: the group\'s pointer moving to another session → given up', () => {
   const host = makeHost();
   appendLog(host, [userRec('older turn'), turnEnd()]);
   assert.equal(register(host), true);
@@ -348,7 +389,7 @@ test('#12b with a session group: the group\'s pointer moving to another session 
   assert.equal(tickFollow(host).follow.abandoned, 'session_changed');
 });
 
-test('#13 state lives in the registration file: a wake-up turn split over ticks (plugin restart between) still completes', () => {
+test('state lives in the registration file: a wake-up turn split over ticks (plugin restart between) still completes', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, BG_FIRST);
   follow(host, reg);
@@ -360,9 +401,9 @@ test('#13 state lives in the registration file: a wake-up turn split over ticks 
   assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
 });
 
-// --- #15 #16 #18: what is followed ---------------------------------------------------------
+// --- what is followed ---------------------------------------------------------
 
-test('#15 Monitor / ScheduleWakeup / CronCreate / Workflow / SendMessage → not followed (no completion wake-up to tie)', () => {
+test('Monitor / ScheduleWakeup / CronCreate / Workflow / SendMessage → not followed (no completion wake-up to tie)', () => {
   const tools = [
     toolRec('Monitor', { command: 'tail -f x.log', description: 'x', timeout_ms: 1000 }),
     toolRec('ScheduleWakeup', { delay_ms: 60000, prompt: 'continue' }),
@@ -378,7 +419,7 @@ test('#15 Monitor / ScheduleWakeup / CronCreate / Workflow / SendMessage → not
   }
 });
 
-test('#16 background Bash (run_in_background, or moved to the background: backgroundTaskId) follows the same rule', () => {
+test('background Bash (run_in_background, or moved to the background: backgroundTaskId) follows the same rule', () => {
   const host = makeHost();
   const { reg, out } = firstTurn(host, [
     userRec(inbound()), sendRec(),
@@ -394,7 +435,7 @@ test('#16 background Bash (run_in_background, or moved to the background: backgr
   assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
 });
 
-test('#18 not followed: no selection, or the first turn has another reason (interrupted, merged, unknown record)', () => {
+test('not followed: no selection, or the first turn has another reason (interrupted, merged, unknown record)', () => {
   let host = makeHost();
   let r = firstTurn(host, BG_FIRST, { selected: [] });
   assert.equal(followable(r.reg, { runStore: runStore(host) }), false, 'no selection');
@@ -435,9 +476,9 @@ test('a v2 registration (written before this version) is never followed', () => 
   assert.equal(followable(reg, { runStore: runStore(host) }), false);
 });
 
-// --- #19 – #23: ③ merged turn with no skill used -----------------------------------------
+// --- ③ merged turn with no skill used -----------------------------------------
 
-test('#19 merged turn (two messages in one input) with no skill used → complete, 0 skills, for every message in it', () => {
+test('merged turn (two messages in one input) with no skill used → complete, 0 skills, for every message in it', () => {
   const host = makeHost();
   appendLog(host, [userRec('older turn'), turnEnd()]);
   assert.equal(register(host, { id: S }), true);
@@ -449,13 +490,13 @@ test('#19 merged turn (two messages in one input) with no skill used → complet
   }
 });
 
-test('#19b the 17:32 case: a background notification absorbed into the user\'s turn, no skill used → complete, 0 skills', () => {
+test('the 17:32 case: a background notification absorbed into the user\'s turn, no skill used → complete, 0 skills', () => {
   const host = makeHost();
   const { out } = firstTurn(host, [userRec(inbound()), absorbedWake('toolu_01UnrelatedTest'), sendRec(), turnEnd()]);
   assert.deepEqual(out, { complete: true, skillIds: [], reasons: [] });
 });
 
-test('#20 merged turn that used a skill (whichever input it was for), or an unrecognized one → stays incomplete', () => {
+test('merged turn that used a skill (whichever input it was for), or an unrecognized one → stays incomplete', () => {
   let host = makeHost();
   let r = firstTurn(host, [userRec(inbound()), absorbedWake('toolu_01UnrelatedTest'), skillRec('weekly-report'), turnEnd()]);
   assert.deepEqual(r.out, { complete: false, skillIds: [], reasons: ['merged_input'] });
@@ -465,7 +506,7 @@ test('#20 merged turn that used a skill (whichever input it was for), or an unre
   assert.ok(r.out.reasons.includes('merged_input'));
 });
 
-test('#20b a message absorbed mid-turn whose turn start was not read (skills before it unknown) → stays incomplete', () => {
+test('a message absorbed mid-turn whose turn start was not read (skills before it unknown) → stays incomplete', () => {
   const host = makeHost();
   appendLog(host, [userRec(inbound(S2)), skillRec('weekly-report')]); // the other message's turn, before S registers
   assert.equal(register(host), true);
@@ -477,7 +518,7 @@ test('#20b a message absorbed mid-turn whose turn start was not read (skills bef
   assert.deepEqual(finalizeScan(reg, { runStore: runStore(host) }).reasons, ['merged_input']);
 });
 
-test('#20c a message absorbed mid-turn: a skill used in the same turn before it arrived (start read) → stays incomplete; none → complete 0', () => {
+test('a message absorbed mid-turn: a skill used in the same turn before it arrived (start read) → stays incomplete; none → complete 0', () => {
   for (const [pre, complete] of [[[skillRec('weekly-report')], false], [[sendRec(S2)], true]]) {
     const host = makeHost();
     appendLog(host, [userRec('older turn'), turnEnd()]);
@@ -492,7 +533,7 @@ test('#20c a message absorbed mid-turn: a skill used in the same turn before it 
   }
 });
 
-test('#21 merged, no skill, but also interrupted or background work → stays incomplete (③ only waives merged_input)', () => {
+test('merged, no skill, but also interrupted or background work → stays incomplete (③ only waives merged_input)', () => {
   let host = makeHost();
   let r = firstTurn(host, [userRec(inbound()), userRec(inbound(S2)), userRec([{ type: 'text', text: '[Request interrupted by user]' }]), turnEnd()]);
   assert.deepEqual(r.out.reasons, ['merged_input', 'interrupted']);
@@ -503,7 +544,7 @@ test('#21 merged, no skill, but also interrupted or background work → stays in
   assert.deepEqual(r.out.reasons, ['merged_input', 'deferred_work']);
 });
 
-test('#22 the old wake-up merged into a new message\'s turn with no skill used → new message complete 0; old continues (empty follow-up)', () => {
+test('the old wake-up merged into a new message\'s turn with no skill used → new message complete 0; old continues (empty follow-up)', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), sendRec(), bgAgent(BG_A), turnEnd()]);
   follow(host, reg);
@@ -514,7 +555,7 @@ test('#22 the old wake-up merged into a new message\'s turn with no skill used �
   assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
 });
 
-test('#23 the activity merged_turn notice with no skill used is waived like merged_input', () => {
+test('the activity merged_turn notice with no skill used is waived like merged_input', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), turnEnd()]);
   const store = runStore(host);
@@ -535,4 +576,92 @@ test('no reply before the background work: the reply id is awaited (not dropped 
   const host2 = makeHost();
   const r2 = firstTurn(host2, [userRec(inbound()), toolRec('Monitor', { command: 'tail -f x' }), turnEnd()]);
   assert.equal(decideReport({ reg: r2.reg, outcome: r2.out, replyMessageId: null, now: r2.reg.scan.ended_at + 30 * 60 * 1000 }).action, 'drop');
+});
+
+// --- a background agent's mid-run notification (R1 P2) ------------------------------
+
+test('a mid-run notification (interim note) is not the end: the final one, task-id only, is; the skill used after it counts', () => {
+  const host = makeHost();
+  const { reg, out } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), asyncLaunched(BG_A), turnEnd()]);
+  assert.deepEqual(out.reasons, ['deferred_work']);
+  follow(host, reg);
+  appendLog(host, [realWake({ taskId: AGENT_TASK, toolUseId: BG_A, interim: 'note' }), sendRec(), turnEnd()]);
+  let after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null, 'not re-reported on the mid-run notification');
+  assert.equal(after.follow.abandoned ?? null, null);
+  appendLog(host, [realWake({ taskId: AGENT_TASK }), skillRec('行程方案规划'), sendRec(), turnEnd()]);
+  after = tickFollow(host);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+  assert.equal(after.follow.turns, 2);
+});
+
+test('mid-run notification in the summary shape; the task-id is learnt from it when the launch result carries none', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST); // no async-launch result: the task-id comes from the first notification
+  follow(host, reg);
+  appendLog(host, [realWake({ taskId: AGENT_TASK, toolUseId: BG_A, interim: 'summary' }), turnEnd()]);
+  assert.equal(tickFollow(host).follow.result ?? null, null);
+  appendLog(host, [realWake({ taskId: AGENT_TASK }), skillRec('行程方案规划'), turnEnd()]);
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('mid-run notification absorbed in the first turn: the call stays pending, not re-reported at once', () => {
+  const host = makeHost();
+  const { reg, out } = firstTurn(host, [
+    userRec(inbound()), sendRec(), bgAgent(BG_A), asyncLaunched(BG_A),
+    realAbsorbed({ taskId: AGENT_TASK, toolUseId: BG_A, interim: 'note' }), sendRec(), turnEnd(),
+  ]);
+  assert.deepEqual(out.reasons, ['deferred_work'], 'its own notification, not merged_input');
+  assert.deepEqual(reg.scan.bg_done, []);
+  follow(host, reg);
+  let after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null, 'still waiting for the final notification');
+  appendLog(host, [realWake({ taskId: AGENT_TASK }), skillRec('行程方案规划'), turnEnd()]);
+  after = tickFollow(host);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('the picked skill used only after the real end, the final notification without a tool-use-id → still credited', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), asyncLaunched(BG_A), turnEnd()]);
+  follow(host, reg);
+  appendLog(host, [realWake({ taskId: AGENT_TASK, toolUseId: BG_A, interim: 'note' }), turnEnd()]);
+  appendLog(host, [realWake({ taskId: AGENT_TASK }), skillRec('行程方案规划'), turnEnd()]);
+  const after = tickFollow(host);
+  assert.equal(after.follow.abandoned ?? null, null, 'not picked_not_seen');
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('a task-id-only notification of a task not of this message is another task\'s wake-up', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), asyncLaunched(BG_A), turnEnd()]);
+  follow(host, reg);
+  appendLog(host, [realWake({ taskId: 'a0000000000other1' }), skillRec('weekly-report'), turnEnd()]);
+  let after = tickFollow(host);
+  assert.equal(after.follow.abandoned ?? null, null, 'skipped, not ours');
+  assert.equal(after.follow.result ?? null, null);
+  appendLog(host, [realWake({ taskId: AGENT_TASK }), realWake({ taskId: 'a0000000000other1' }), turnEnd()]);
+  after = tickFollow(host);
+  assert.equal(after.follow.abandoned, 'foreign_wake');
+});
+
+// --- no session group: the turn-start state is per log (R1 P3) ------------------------
+
+test('without a session group, a turn_end in another log does not make this log\'s unread turn start "read"', () => {
+  const host = makeHost();
+  const other = appendLog(host, [userRec('another claude process'), turnEnd()], 'other-proc.jsonl');
+  appendLog(host, [userRec(inbound(S2)), skillRec('weekly-report')]); // S joins this turn; its start is before registration
+  assert.equal(register(host), true);
+  appendLog(host, [userRec('next turn there'), turnEnd()], 'other-proc.jsonl');
+  advance(host); // reads the other log's turn_end first
+  appendLog(host, [
+    { type: 'queue-operation', operation: 'remove', reason: 'absorbed_mid_turn', timestamp: ts(), content: inbound() },
+    sendRec(), turnEnd(),
+  ]);
+  const { reg, ended } = advance(host);
+  assert.equal(ended, true);
+  assert.ok(other);
+  const out = finalizeScan(reg, { runStore: runStore(host) });
+  assert.equal(out.complete, false, 'not waived as a whole turn with no skill');
+  assert.deepEqual(out.reasons, ['merged_input']);
 });

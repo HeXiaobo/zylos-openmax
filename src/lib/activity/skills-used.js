@@ -246,7 +246,7 @@ export function registerSkillTurn({
       registered_at: now, runtime, selected_skill_ids: selected,
       scan: {
         logs, anchor_log: null, ids: [], reasons: [], ended_at: null, delegated: false,
-        ...freshTurnFields(), pre_known: false, pre_used: false,
+        ...freshTurnFields(),
       },
       report: { attempts: 0, next_at: 0 },
     };
@@ -460,15 +460,24 @@ const namesSource = (ev, id) => ev?.t === 'input' && Array.isArray(ev.segments) 
 
 /** The per-turn fields of a scan (a redelivery resets them). */
 function freshTurnFields() {
-  return { bg_calls: [], bg_done: [], bg_untracked: false, bg_failed: false, whole_turn: false };
+  return { bg_calls: [], bg_done: [], bg_tasks: {}, bg_untracked: false, bg_failed: false, whole_turn: false };
 }
+
+// A background agent that stops while background work of its own still runs
+// notifies `completed` with a note that its result may be interim (newer
+// runtimes: a summary "… is waiting on its own background work"). The same
+// task-id notifies again when it really ends, then often without a tool-use-id.
+const INTERIM_NOTE_RE = /background work of its own still running|result below may be interim/i;
+const INTERIM_SUMMARY_RE = /waiting on its own background work/i;
 
 /**
  * The task-notifications a runtime input consists of — the wake-up the runtime
- * sends when a background call ends: [{ toolUseId, status }] (null where the
- * notification has no such tag, e.g. a Monitor event). Null unless the text
- * is task-notifications only (a C4 message, or one merged with a
- * notification, is not a wake-up).
+ * sends when a background call stops: [{ toolUseId, taskId, status, interim }]
+ * (null where the notification has no such tag, e.g. no tool-use-id on a
+ * Monitor event or on a background agent's later notification). `interim`: a
+ * mid-run notification (INTERIM_NOTE_RE / INTERIM_SUMMARY_RE), the call has
+ * not ended. Null unless the text is task-notifications only (a C4 message,
+ * or one merged with a notification, is not a wake-up).
  */
 export function taskNotifications(text) {
   if (typeof text !== 'string' || !text.includes('<task-notification>')) return null;
@@ -478,22 +487,50 @@ export function taskNotifications(text) {
     return m ? m[1].trim() || null : null;
   };
   const rest = text.replace(TASK_NOTIFICATION_RE, (_, body) => {
-    out.push({ toolUseId: tag(body, 'tool-use-id'), status: tag(body, 'status') });
+    out.push({
+      toolUseId: tag(body, 'tool-use-id'),
+      taskId: tag(body, 'task-id'),
+      status: tag(body, 'status'),
+      interim: INTERIM_NOTE_RE.test(tag(body, 'note') || '') || INTERIM_SUMMARY_RE.test(tag(body, 'summary') || ''),
+    });
     return '';
   });
   return out.length > 0 && !rest.trim() ? out : null;
 }
 
-/** Whether every notification of a wake-up input names one of `calls`. */
-const ownWake = (ev, calls) => Array.isArray(ev.wake) && ev.wake.length > 0
-  && ev.wake.every((n) => typeof n.toolUseId === 'string' && calls.includes(n.toolUseId));
+/**
+ * The call of `calls` a notification is about: by its tool-use id, or else by
+ * its task-id (`tasks`: task-id → call id, from the call's result or an
+ * earlier notification naming both). Null for anything else. A notification
+ * naming one of `calls` teaches `tasks` its task-id.
+ */
+function wakeCall(n, calls, tasks) {
+  if (typeof n.toolUseId === 'string' && n.toolUseId) {
+    if (!calls.includes(n.toolUseId)) return null;
+    if (tasks && typeof n.taskId === 'string' && n.taskId) tasks[n.taskId] = n.toolUseId;
+    return n.toolUseId;
+  }
+  if (!tasks || typeof n.taskId !== 'string' || !Object.hasOwn(tasks, n.taskId)) return null;
+  return calls.includes(tasks[n.taskId]) ? tasks[n.taskId] : null;
+}
 
+/** Whether every notification of a wake-up input is about one of `scan`'s calls. */
+const ownWake = (ev, scan) => Array.isArray(ev.wake) && ev.wake.length > 0
+  && ev.wake.every((n) => wakeCall(n, scan.bg_calls, scan.bg_tasks) !== null);
+
+/** A call ended — unless the notification is a mid-run (interim) one. */
 function markWoken(acc, wake) {
   for (const n of wake) {
-    if (!acc.bg_done.includes(n.toolUseId)) acc.bg_done.push(n.toolUseId);
+    const call = wakeCall(n, acc.bg_calls, acc.bg_tasks);
     if (n.status !== 'completed') acc.bg_failed = true;
+    if (n.interim || !call) continue;
+    if (!acc.bg_done.includes(call)) acc.bg_done.push(call);
   }
 }
+
+// The task-id of a call run in the background (the notifications' <task-id>).
+const backgroundTaskId = (meta) => [meta?.agentId, meta?.backgroundTaskId]
+  .find((v) => typeof v === 'string' && v !== '') || null;
 
 /**
  * Apply one tool event of a turn to `acc` ({ ids, reasons, bg_calls,
@@ -513,6 +550,8 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
     // toolUseResult.isAsync, a Bash moved to the background): it finishes
     // after the turn_end.
     if (resultInBackground(ev.result?.meta)) { bg(ev.callId); why('deferred_work'); }
+    const tid = backgroundTaskId(ev.result?.meta);
+    if (tid && acc.bg_tasks && typeof ev.callId === 'string' && acc.bg_calls.includes(ev.callId)) acc.bg_tasks[tid] = ev.callId;
     return;
   }
   if (ev.t !== 'tool_start') return;
@@ -594,6 +633,7 @@ export function feedTurnEvents(scan, events, ctx) {
   const why = (r) => addReason(scan, r);
   scan.bg_calls ||= [];
   scan.bg_done ||= [];
+  scan.bg_tasks ||= {};
   let i = 0;
   for (; i < events.length && !scan.ended; i++) {
     const ev = events[i];
@@ -613,7 +653,7 @@ export function feedTurnEvents(scan, events, ctx) {
     if (ev.t === 'input') {
       if (!TURN_INPUT_FORMS.has(ev.form)) continue;
       // This turn's own background call waking it: not another input.
-      if (ownWake(ev, scan.bg_calls)) { markWoken(scan, ev.wake); continue; }
+      if (ownWake(ev, scan)) { markWoken(scan, ev.wake); continue; }
       why(INTERRUPT_RE.test(ev.head || '') ? 'interrupted' : 'merged_input');
       continue;
     }
@@ -914,14 +954,18 @@ export function advanceScan(reg, {
         if (scan.anchor_log === file) { addReason(scan, 'log_rewritten'); scan.ended_at = now; return { ended: true, bytes }; }
         cur.offset = 0;
         cur.skipping = false;
+        cur.pre_known = false;
+        cur.pre_used = false;
       }
       const sessionId = path.basename(file, '.jsonl');
       while (bytes < budget && cur.offset < size) {
         const { lines, bytes: n, skippedLine } = readLines(file, cur, budget - bytes, size, { allowLong: bytes === 0 });
         if (n === 0) break;
         bytes += n;
+        // pre_known / pre_used are this log's own (a turn_end in another log says nothing of this one).
         const state = {
           ...pickScanFields(scan), anchored: scan.anchor_log === file, ended: false, delegated: scan.delegated === true,
+          pre_known: cur.pre_known === true, pre_used: cur.pre_used === true,
         };
         if (skippedLine && state.anchored) addReason(scan, 'unknown_record');
         let consumedBytes = 0;
@@ -944,6 +988,8 @@ export function advanceScan(reg, {
           }
         }
         Object.assign(scan, pickScanFields(state));
+        cur.pre_known = state.pre_known === true;
+        cur.pre_used = state.pre_used === true;
         if (state.ended) { scan.ended_at = now; return { ended: true, bytes }; }
       }
       if (scan.anchor_log) break;
@@ -960,7 +1006,7 @@ function addReason(scan, r) {
 }
 
 // The turn state advanceScan carries between ticks (feedTurnEvents works on a copy).
-const SCAN_FIELDS = ['ids', 'reasons', 'delegated', 'bg_calls', 'bg_done', 'bg_untracked', 'bg_failed', 'whole_turn', 'pre_known', 'pre_used'];
+const SCAN_FIELDS = ['ids', 'reasons', 'delegated', 'bg_calls', 'bg_done', 'bg_tasks', 'bg_untracked', 'bg_failed', 'whole_turn'];
 function pickScanFields(o) {
   const out = {};
   for (const k of SCAN_FIELDS) if (o[k] !== undefined) out[k] = o[k];
@@ -1065,6 +1111,12 @@ export function decideReport({ reg, outcome, replyMessageId, now = Date.now() })
 //     case (interrupt, unknown record, unrecognized skill) gives the follow up;
 //   - background calls a follow-up turn starts are waited for as well, up to
 //     MAX_FOLLOWUP_TURNS follow-up turns.
+//   A notification is tied to a call by its tool-use id or, failing that, by
+//   its task-id (from the call's result — agentId / backgroundTaskId — or an
+//   earlier notification naming both): a background agent's final
+//   notification often has no tool-use-id. A mid-run one (`completed`, but the
+//   agent still has background work of its own: INTERIM_NOTE_RE /
+//   INTERIM_SUMMARY_RE) makes its turn a follow-up turn without ending the call.
 // Once every call has woken the Agent and those turns ended, the message is
 // re-reported to the SAME first reply, complete, with the skills of the first
 // and follow-up turns — only when every skill the user picked is among them
@@ -1117,8 +1169,8 @@ export function startFollow(reg, {
 
 function newFollowTurn() {
   return {
-    ours: [], foreign_wake: false, foreign_input: false, failed: false,
-    ids: [], reasons: [], bg_calls: [], bg_untracked: false, delegated: false,
+    ours: [], done: [], foreign_wake: false, foreign_input: false, failed: false,
+    ids: [], reasons: [], bg_calls: [], bg_tasks: {}, bg_untracked: false, delegated: false,
   };
 }
 
@@ -1152,7 +1204,9 @@ function closeFollowTurn(reg) {
   if (degrading.length > 0) return give(degrading.join(','));
   for (const id of t.ids) if (!f.ids.includes(id)) f.ids.push(id);
   for (const id of t.bg_calls) if (!scan.bg_calls.includes(id)) scan.bg_calls.push(id);
-  for (const id of t.ours) if (!scan.bg_done.includes(id)) scan.bg_done.push(id);
+  Object.assign(scan.bg_tasks ||= {}, t.bg_tasks);
+  // A mid-run (interim) notification does not end its call: it stays pending.
+  for (const id of t.done) if (!scan.bg_done.includes(id)) scan.bg_done.push(id);
   f.turns += 1;
   if (pendingCalls(scan).length === 0) return finishFollow(reg);
   if (f.turns >= MAX_FOLLOWUP_TURNS) return give('too_many_followups');
@@ -1174,10 +1228,13 @@ function feedFollowEvents(reg, events, ctx) {
       const t = f.turn;
       if (Array.isArray(ev.wake)) {
         for (const n of ev.wake) {
-          const mine = typeof n.toolUseId === 'string' && (scan.bg_calls.includes(n.toolUseId) || t.bg_calls.includes(n.toolUseId));
+          const tasks = { ...(scan.bg_tasks ||= {}), ...t.bg_tasks };
+          const mine = wakeCall(n, [...scan.bg_calls, ...t.bg_calls], tasks);
           if (!mine) { t.foreign_wake = true; continue; }
-          if (!t.ours.includes(n.toolUseId)) t.ours.push(n.toolUseId);
+          Object.assign(t.bg_tasks, tasks);
+          if (!t.ours.includes(mine)) t.ours.push(mine);
           if (n.status !== 'completed') t.failed = true;
+          else if (!n.interim && !t.done.includes(mine)) t.done.push(mine);
         }
       } else if (INTERRUPT_RE.test(ev.head || '')) {
         addReason(t, 'interrupted');
