@@ -460,23 +460,36 @@ const namesSource = (ev, id) => ev?.t === 'input' && Array.isArray(ev.segments) 
 
 /** The per-turn fields of a scan (a redelivery resets them). */
 function freshTurnFields() {
-  return { bg_calls: [], bg_done: [], bg_tasks: {}, bg_untracked: false, bg_failed: false, whole_turn: false };
+  return { bg_calls: [], bg_done: [], bg_tasks: {}, bg_agents: [], bg_untracked: false, bg_failed: false, whole_turn: false };
 }
 
 // A background agent that stops while background work of its own still runs
 // notifies `completed` with a note that its result may be interim (newer
 // runtimes: a summary "… is waiting on its own background work"). The same
 // task-id notifies again when it really ends, then often without a tool-use-id.
+//
+// Rule: an Agent (subagent) call's notification ends the call ONLY in the
+// final format — status completed, no mid-run wording, and its note says the
+// agent stopped with "no live background children" (or, with no note, its
+// summary ends in "finished"). Anything else, including wording this code does
+// not recognize (a runtime that rewords its notifications), is NOT the end:
+// the call stays pending and the report stays 已指定 (incomplete). The known
+// mid-run wording below is kept only as an extra guard, never as the test.
+// Other background calls (Bash, Monitor …) have no mid-run notification: a
+// completed one ends its call.
 const INTERIM_NOTE_RE = /background work of its own still running|result below may be interim/i;
 const INTERIM_SUMMARY_RE = /waiting on its own background work/i;
+const AGENT_FINAL_NOTE_RE = /no live background children/i;
+const AGENT_FINAL_SUMMARY_RE = /\bfinished\s*$/i;
 
 /**
  * The task-notifications a runtime input consists of — the wake-up the runtime
- * sends when a background call stops: [{ toolUseId, taskId, status, interim }]
- * (null where the notification has no such tag, e.g. no tool-use-id on a
- * Monitor event or on a background agent's later notification). `interim`: a
- * mid-run notification (INTERIM_NOTE_RE / INTERIM_SUMMARY_RE), the call has
- * not ended. Null unless the text is task-notifications only (a C4 message,
+ * sends when a background call stops: [{ toolUseId, taskId, status, interim,
+ * final }] (null where the notification has no such tag, e.g. no tool-use-id
+ * on a Monitor event or on a background agent's later notification).
+ * `interim`: a known mid-run wording (INTERIM_NOTE_RE / INTERIM_SUMMARY_RE).
+ * `final`: the final format of an Agent notification (see the rule above) —
+ * the only form that ends an Agent call. Null unless the text is task-notifications only (a C4 message,
  * or one merged with a notification, is not a wake-up).
  */
 export function taskNotifications(text) {
@@ -487,11 +500,17 @@ export function taskNotifications(text) {
     return m ? m[1].trim() || null : null;
   };
   const rest = text.replace(TASK_NOTIFICATION_RE, (_, body) => {
+    const status = tag(body, 'status');
+    const note = tag(body, 'note');
+    const summary = tag(body, 'summary');
+    const interim = INTERIM_NOTE_RE.test(note || '') || INTERIM_SUMMARY_RE.test(summary || '');
     out.push({
       toolUseId: tag(body, 'tool-use-id'),
       taskId: tag(body, 'task-id'),
-      status: tag(body, 'status'),
-      interim: INTERIM_NOTE_RE.test(tag(body, 'note') || '') || INTERIM_SUMMARY_RE.test(tag(body, 'summary') || ''),
+      status,
+      interim,
+      final: status === 'completed' && !interim
+        && (note ? AGENT_FINAL_NOTE_RE.test(note) : AGENT_FINAL_SUMMARY_RE.test(summary || '')),
     });
     return '';
   });
@@ -518,12 +537,20 @@ function wakeCall(n, calls, tasks) {
 const ownWake = (ev, scan) => Array.isArray(ev.wake) && ev.wake.length > 0
   && ev.wake.every((n) => wakeCall(n, scan.bg_calls, scan.bg_tasks) !== null);
 
-/** A call ended — unless the notification is a mid-run (interim) one. */
+/**
+ * Whether completed notification `n` ends `call`: an Agent call (`agents`)
+ * only in the final format, any wording not recognized as final included
+ * (the rule above); another background call unless the wording is mid-run.
+ */
+const endsCall = (n, call, agents) => n.status === 'completed' && !n.interim
+  && (!(agents || []).includes(call) || n.final === true);
+
+/** A call ended — only when the notification ends it (endsCall). */
 function markWoken(acc, wake) {
   for (const n of wake) {
     const call = wakeCall(n, acc.bg_calls, acc.bg_tasks);
     if (n.status !== 'completed') acc.bg_failed = true;
-    if (n.interim || !call) continue;
+    if (!call || !endsCall(n, call, acc.bg_agents)) continue;
     if (!acc.bg_done.includes(call)) acc.bg_done.push(call);
   }
 }
@@ -552,9 +579,16 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
     if (resultInBackground(ev.result?.meta)) { bg(ev.callId); why('deferred_work'); }
     const tid = backgroundTaskId(ev.result?.meta);
     if (tid && acc.bg_tasks && typeof ev.callId === 'string' && acc.bg_calls.includes(ev.callId)) acc.bg_tasks[tid] = ev.callId;
+    // A subagent result (agentId) of a background call: an Agent call.
+    if (typeof ev.result?.meta?.agentId === 'string' && ev.result.meta.agentId && acc.bg_agents
+      && acc.bg_calls.includes(ev.callId) && !acc.bg_agents.includes(ev.callId)) acc.bg_agents.push(ev.callId);
     return;
   }
   if (ev.t !== 'tool_start') return;
+  // A subagent call: if it goes on in the background, only its final-format
+  // notification ends it (endsCall).
+  if (DELEGATE_TOOLS.has(ev.name) && acc.bg_agents && typeof ev.callId === 'string' && ev.callId
+    && !acc.bg_agents.includes(ev.callId)) acc.bg_agents.push(ev.callId);
   if (ev.name === 'Skill') {
     const name = ev.input?.skill;
     if (typeof name !== 'string' || !name.trim()) { why('unrecognized_invocation'); return; }
@@ -634,6 +668,7 @@ export function feedTurnEvents(scan, events, ctx) {
   scan.bg_calls ||= [];
   scan.bg_done ||= [];
   scan.bg_tasks ||= {};
+  scan.bg_agents ||= [];
   let i = 0;
   for (; i < events.length && !scan.ended; i++) {
     const ev = events[i];
@@ -1006,7 +1041,7 @@ function addReason(scan, r) {
 }
 
 // The turn state advanceScan carries between ticks (feedTurnEvents works on a copy).
-const SCAN_FIELDS = ['ids', 'reasons', 'delegated', 'bg_calls', 'bg_done', 'bg_tasks', 'bg_untracked', 'bg_failed', 'whole_turn'];
+const SCAN_FIELDS = ['ids', 'reasons', 'delegated', 'bg_calls', 'bg_done', 'bg_tasks', 'bg_agents', 'bg_untracked', 'bg_failed', 'whole_turn'];
 function pickScanFields(o) {
   const out = {};
   for (const k of SCAN_FIELDS) if (o[k] !== undefined) out[k] = o[k];
@@ -1114,10 +1149,11 @@ export function decideReport({ reg, outcome, replyMessageId, now = Date.now() })
 //   A notification is tied to a call by its tool-use id or, failing that, by
 //   its task-id (from the call's result — agentId / backgroundTaskId — or an
 //   earlier notification naming both): a background agent's final
-//   notification often has no tool-use-id. A mid-run one (`completed`, but the
-//   agent still has background work of its own: INTERIM_NOTE_RE /
-//   INTERIM_SUMMARY_RE) makes its turn a follow-up turn without ending the call.
-// Once every call has woken the Agent and those turns ended, the message is
+//   notification often has no tool-use-id. An Agent call ends only on its
+//   final-format notification (endsCall): a mid-run one, or one in wording not
+//   recognized as final, makes its turn a follow-up turn without ending the
+//   call — it stays pending (已指定).
+// Once every call has ended (its final wake-up) and those turns ended, the message is
 // re-reported to the SAME first reply, complete, with the skills of the first
 // and follow-up turns — only when every skill the user picked is among them
 // (a subagent's own skills are not seen). Otherwise nothing more is reported:
@@ -1170,7 +1206,7 @@ export function startFollow(reg, {
 function newFollowTurn() {
   return {
     ours: [], done: [], foreign_wake: false, foreign_input: false, failed: false,
-    ids: [], reasons: [], bg_calls: [], bg_tasks: {}, bg_untracked: false, delegated: false,
+    ids: [], reasons: [], bg_calls: [], bg_tasks: {}, bg_agents: [], bg_untracked: false, delegated: false,
   };
 }
 
@@ -1205,7 +1241,8 @@ function closeFollowTurn(reg) {
   for (const id of t.ids) if (!f.ids.includes(id)) f.ids.push(id);
   for (const id of t.bg_calls) if (!scan.bg_calls.includes(id)) scan.bg_calls.push(id);
   Object.assign(scan.bg_tasks ||= {}, t.bg_tasks);
-  // A mid-run (interim) notification does not end its call: it stays pending.
+  for (const id of t.bg_agents) if (!(scan.bg_agents ||= []).includes(id)) scan.bg_agents.push(id);
+  // Only a notification that ends its call (endsCall) is in t.done; the rest stay pending.
   for (const id of t.done) if (!scan.bg_done.includes(id)) scan.bg_done.push(id);
   f.turns += 1;
   if (pendingCalls(scan).length === 0) return finishFollow(reg);
@@ -1234,7 +1271,7 @@ function feedFollowEvents(reg, events, ctx) {
           Object.assign(t.bg_tasks, tasks);
           if (!t.ours.includes(mine)) t.ours.push(mine);
           if (n.status !== 'completed') t.failed = true;
-          else if (!n.interim && !t.done.includes(mine)) t.done.push(mine);
+          else if (endsCall(n, mine, [...(scan.bg_agents || []), ...t.bg_agents]) && !t.done.includes(mine)) t.done.push(mine);
         }
       } else if (INTERRUPT_RE.test(ev.head || '')) {
         addReason(t, 'interrupted');

@@ -159,20 +159,20 @@ const asyncLaunched = (callId, agentId = AGENT_TASK) => ({
 // --- the wake-up record -------------------------------------------------------------
 
 test('taskNotifications: the tool-use id, task-id and status of every notification; null for anything else', () => {
-  const a = { toolUseId: BG_A, taskId: `a${BG_A.slice(-6)}`, status: 'completed', interim: false };
+  const a = { toolUseId: BG_A, taskId: `a${BG_A.slice(-6)}`, status: 'completed', interim: false, final: true };
   assert.deepEqual(taskNotifications(note(BG_A)), [a]);
   assert.deepEqual(taskNotifications(`${note(BG_A)}\n${note(BG_B, 'failed')}`),
-    [a, { toolUseId: BG_B, taskId: `a${BG_B.slice(-6)}`, status: 'failed', interim: false }]);
+    [a, { toolUseId: BG_B, taskId: `a${BG_B.slice(-6)}`, status: 'failed', interim: false, final: false }]);
   // A Monitor-style notification without a tool-use id: no id (never ours by itself).
   assert.deepEqual(taskNotifications('<task-notification>\n<task-id>bmon1</task-id>\n<summary>Monitor event</summary>\n</task-notification>'),
-    [{ toolUseId: null, taskId: 'bmon1', status: null, interim: false }]);
+    [{ toolUseId: null, taskId: 'bmon1', status: null, interim: false, final: false }]);
   // The runtime's real mid-run and final shapes (this host's session logs).
   assert.deepEqual(taskNotifications(realNote({ taskId: AGENT_TASK, toolUseId: BG_A, interim: 'note' })),
-    [{ toolUseId: BG_A, taskId: AGENT_TASK, status: 'completed', interim: true }]);
+    [{ toolUseId: BG_A, taskId: AGENT_TASK, status: 'completed', interim: true, final: false }]);
   assert.deepEqual(taskNotifications(realNote({ taskId: AGENT_TASK, toolUseId: BG_A, interim: 'summary' })),
-    [{ toolUseId: BG_A, taskId: AGENT_TASK, status: 'completed', interim: true }]);
+    [{ toolUseId: BG_A, taskId: AGENT_TASK, status: 'completed', interim: true, final: false }]);
   assert.deepEqual(taskNotifications(realNote({ taskId: AGENT_TASK })),
-    [{ toolUseId: null, taskId: AGENT_TASK, status: 'completed', interim: false }]);
+    [{ toolUseId: null, taskId: AGENT_TASK, status: 'completed', interim: false, final: true }]);
   assert.equal(taskNotifications(inbound()), null, 'a C4 message');
   assert.equal(taskNotifications(`${note(BG_A)}\n${inbound(S2)}`), null, 'a notification merged with a message is not a pure wake-up');
   assert.equal(taskNotifications(''), null);
@@ -578,7 +578,7 @@ test('no reply before the background work: the reply id is awaited (not dropped 
   assert.equal(decideReport({ reg: r2.reg, outcome: r2.out, replyMessageId: null, now: r2.reg.scan.ended_at + 30 * 60 * 1000 }).action, 'drop');
 });
 
-// --- a background agent's mid-run notification (R1 P2) ------------------------------
+// --- a background agent's mid-run notification ------------------------------------
 
 test('a mid-run notification (interim note) is not the end: the final one, task-id only, is; the skill used after it counts', () => {
   const host = makeHost();
@@ -645,7 +645,106 @@ test('a task-id-only notification of a task not of this message is another task\
   assert.equal(after.follow.abandoned, 'foreign_wake');
 });
 
-// --- no session group: the turn-start state is per log (R1 P3) ------------------------
+// An Agent call ends only on its final-format notification: a notification in
+// wording not recognized (a runtime that rewords its mid-run notice) is not the end.
+function rewordedNote({ taskId, toolUseId = null, note = 'Paused: 1 background job of this agent is pending; output so far is partial.' }) {
+  return '<task-notification>\n'
+    + `<task-id>${taskId}</task-id>\n`
+    + (toolUseId ? `<tool-use-id>${toolUseId}</tool-use-id>\n` : '')
+    + '<status>completed</status>\n'
+    + '<summary>Agent "巴塞罗那资料" paused for background jobs</summary>\n'
+    + (note ? `<note>${note}</note>\n` : '')
+    + '<result>攻略初稿已写好。</result>\n'
+    + '</task-notification>';
+}
+const rewordedWake = (opts) => userRec(rewordedNote(opts), { origin: { kind: 'task-notification' } });
+const rewordedAbsorbed = (opts) => [
+  { type: 'queue-operation', operation: 'remove', reason: 'absorbed_mid_turn', timestamp: ts(), content: rewordedNote(opts) },
+  { type: 'attachment', timestamp: ts(), uuid: `q${clock}`, attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: rewordedNote(opts) } },
+];
+
+test('taskNotifications: a completed Agent notification in unrecognized wording is not final', () => {
+  assert.deepEqual(taskNotifications(rewordedNote({ taskId: AGENT_TASK, toolUseId: BG_A })),
+    [{ toolUseId: BG_A, taskId: AGENT_TASK, status: 'completed', interim: false, final: false }]);
+  // A note in new wording, even with a "finished" summary: not final.
+  const finishedNewNote = realNote({ taskId: AGENT_TASK }).replace(FINAL_NOTE, 'The agent may continue later.');
+  assert.equal(taskNotifications(finishedNewNote)[0].final, false);
+  // No note, summary not "finished": not final.
+  assert.equal(taskNotifications(rewordedNote({ taskId: AGENT_TASK, note: null }))[0].final, false);
+});
+
+test('a mid-run Agent notification in unrecognized wording → stays 已指定; the final-format one → complete', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), asyncLaunched(BG_A), turnEnd()]);
+  follow(host, reg);
+  appendLog(host, [rewordedWake({ taskId: AGENT_TASK, toolUseId: BG_A }), sendRec(), turnEnd()]);
+  let after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null, 'not re-reported complete on an unrecognized notification');
+  assert.equal(after.follow.abandoned ?? null, null);
+  assert.deepEqual(after.scan.bg_done, [], 'the Agent call is still pending');
+  appendLog(host, [realWake({ taskId: AGENT_TASK }), skillRec('行程方案规划'), turnEnd()]);
+  after = tickFollow(host);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('unrecognized wording absorbed in the first turn → the Agent call stays pending (not complete at once)', () => {
+  const host = makeHost();
+  const { reg, out } = firstTurn(host, [
+    userRec(inbound()), sendRec(), bgAgent(BG_A),
+    rewordedAbsorbed({ taskId: AGENT_TASK, toolUseId: BG_A }),
+    sendRec(), turnEnd(),
+  ]);
+  assert.equal(out.complete, false);
+  assert.deepEqual(out.reasons, ['deferred_work'], 'its own notification, not merged_input');
+  assert.deepEqual(reg.scan.bg_done, []);
+  follow(host, reg);
+  assert.equal(tickFollow(host).follow.result ?? null, null);
+});
+
+test('an Agent started in a follow-up turn also ends only on its final-format notification', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), bgAgent(BG_B), turnEnd()]);
+  let after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null);
+  appendLog(host, [rewordedWake({ taskId: 'a00000000000bbbb1', toolUseId: BG_B }), turnEnd()]);
+  after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null, 'unrecognized wording: still waiting');
+  assert.equal(after.follow.abandoned ?? null, null);
+  appendLog(host, [realWake({ taskId: 'a00000000000bbbb1' }), skillRec('行程方案规划'), turnEnd()]);
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('an Agent started in a follow-up turn, its unrecognized notification absorbed in that same turn → still pending', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  follow(host, reg);
+  appendLog(host, [
+    idleWake(BG_A), bgAgent(BG_B),
+    rewordedAbsorbed({ taskId: 'a00000000000bbbb1', toolUseId: BG_B }),
+    turnEnd(),
+  ]);
+  let after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null, 'not complete: BG_B has not ended');
+  assert.equal(after.follow.abandoned ?? null, null);
+  appendLog(host, [realWake({ taskId: 'a00000000000bbbb1' }), skillRec('行程方案规划'), turnEnd()]);
+  after = tickFollow(host);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+});
+
+test('a background Bash notification (no mid-run form) ends its call in its own wording', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [
+    userRec(inbound()), sendRec(), toolRec('Bash', { command: 'node crawl.js', run_in_background: true }, BG_A), turnEnd(),
+  ]);
+  follow(host, reg);
+  const bashNote = `<task-notification>\n<task-id>b7q2k</task-id>\n<tool-use-id>${BG_A}</tool-use-id>\n<status>completed</status>\n<summary>Background command "node crawl.js" completed (exit code 0)</summary>\n</task-notification>`;
+  appendLog(host, [userRec(bashNote, { origin: { kind: 'task-notification' } }), skillRec('行程方案规划'), turnEnd()]);
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
+});
+
+// --- no session group: the turn-start state is per log ------------------------------
 
 test('without a session group, a turn_end in another log does not make this log\'s unread turn start "read"', () => {
   const host = makeHost();
