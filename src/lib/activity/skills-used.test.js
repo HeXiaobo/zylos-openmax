@@ -228,14 +228,11 @@ test('merged / injected input, or another input in the turn → incomplete', () 
   ]).out.reasons, ['merged_input']);
 });
 
-test('unknown record / unparsable line, unrecognized Skill, SKILL.md read, subagent → incomplete', () => {
+test('unknown record / unparsable line, unrecognized Skill → incomplete', () => {
   const cases = [
     [[{ type: 'assistant', timestamp: ts(), message: { content: 'not-an-array' } }], 'unknown_record'],
     [['{"type":"assistant", broken'], 'unknown_record'],
     [[toolRec('Skill', { skill: 42 })], 'unrecognized_invocation'],
-    [(h) => [toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills/weekly-report/SKILL.md') })], 'skill_file_read'],
-    [[toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/weekly-report/SKILL.md' })], 'skill_file_read'],
-    [[toolRec('Task', { description: 'x', prompt: 'y' })], 'delegated'],
   ];
   for (const [recs, reason] of cases) {
     const host = makeHost();
@@ -272,7 +269,13 @@ test('P2-7: buildSkillIdMap.known — any name a skill dir claims, mapped or not
   assert.equal(map.known('simplify'), false);
 });
 
-test('P2-7: only Read / Bash reads of a non-system SKILL.md count as skill_file_read', () => {
+/** A turn whose only tool call is `rec`: complete, listing exactly `ids` (PRD v0.3.35 §6.5: a direct SKILL.md read is a use). */
+function assertListed(host, rec, ids, label) {
+  const { out } = runTurn(host, [userRec(inbound()), rec, turnEnd()]);
+  assert.deepEqual(out, { complete: true, skillIds: ids, reasons: [] }, label);
+}
+
+test('P2-7: only Read / Bash reads of a non-system SKILL.md are a use of that skill', () => {
   const complete = [
     // system skills: read by the runtime itself (comm-bridge before a send, Memory Sync)
     toolRec('Read', { file_path: '/home/x/zylos/.claude/skills/comm-bridge/SKILL.md' }),
@@ -288,19 +291,17 @@ test('P2-7: only Read / Bash reads of a non-system SKILL.md count as skill_file_
     toolRec('Edit', { file_path: '/home/x/zylos/.claude/skills/weekly-report/SKILL.md', old_string: 'a', new_string: 'b' }),
   ];
   for (const rec of complete) {
-    const host = makeHost();
-    const { out } = runTurn(host, [userRec(inbound()), rec, turnEnd()]);
-    assert.equal(out.complete, true, `${JSON.stringify(rec.message.content[0].input)} → ${out.reasons}`);
+    assertListed(makeHost(), rec, [], JSON.stringify(rec.message.content[0].input));
   }
-  const incomplete = [
-    (h) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills/weekly-report/SKILL.md') }),
-    () => toolRec('Bash', { command: 'sed -n 1,80p ~/zylos/.claude/skills/market--price-grab/SKILL.md' }),
-    () => toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/comm-bridge/SKILL.md ~/zylos/.claude/skills/weekly-report/SKILL.md' }),
+  const reads = [
+    [(h) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills/weekly-report/SKILL.md') }), ['local:weekly-report']],
+    [() => toolRec('Bash', { command: 'sed -n 1,80p ~/zylos/.claude/skills/market--price-grab/SKILL.md' }), ['sk_mkt_1']],
+    [() => toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/comm-bridge/SKILL.md ~/zylos/.claude/skills/weekly-report/SKILL.md' }), ['local:weekly-report']],
   ];
-  for (const mk of incomplete) {
+  for (const [mk, ids] of reads) {
     const host = makeHost();
     const rec = mk(host);
-    assert.deepEqual(runTurn(host, [userRec(inbound()), rec, turnEnd()]).out.reasons, ['skill_file_read'], JSON.stringify(rec.message.content[0].input));
+    assertListed(host, rec, ids, JSON.stringify(rec.message.content[0].input));
   }
 });
 
@@ -468,7 +469,7 @@ test('decide: no selection + zero Skill calls → not reported', () => {
 });
 
 test('decide: no selection + incomplete → not reported, dropped as soon as a reason appears (before turn_end)', () => {
-  const d = decideReport({ reg: regOf({ ended: null, reasons: ['delegated'] }), outcome: { complete: false, skillIds: [], reasons: ['delegated'] }, replyMessageId: null });
+  const d = decideReport({ reg: regOf({ ended: null, reasons: ['interrupted'] }), outcome: { complete: false, skillIds: [], reasons: ['interrupted'] }, replyMessageId: null });
   assert.deepEqual(d, { action: 'drop', why: 'incomplete_no_selection' });
 });
 
@@ -646,7 +647,7 @@ test('gavin P2: freshness is judged on every tick — an idle live session whose
   assert.deepEqual(outcome(host, r.reg), { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
 });
 
-test('gavin P3-1: a Bash command that writes a SKILL.md (heredoc, sed -i, redirect) is not a read; reads with redirects / pipes still are', () => {
+test('gavin P3-1: a Bash command that writes a SKILL.md (heredoc, sed -i, redirect) is not a read; reads with redirects / pipes still are (a use)', () => {
   const complete = [
     "cat > ~/zylos/.claude/skills/weekly-report/SKILL.md <<'EOF'\n---\nname: weekly-report\n---\ncat ~/zylos/.claude/skills/weekly-report/SKILL.md\nEOF",
     'cat <<EOF > ~/zylos/.claude/skills/weekly-report/SKILL.md\nx\nEOF',
@@ -659,11 +660,9 @@ test('gavin P3-1: a Bash command that writes a SKILL.md (heredoc, sed -i, redire
     'mkdir -p ~/zylos/.claude/skills/new && cat /tmp/x > ~/zylos/.claude/skills/new/SKILL.md',
   ];
   for (const command of complete) {
-    const host = makeHost();
-    const { out } = runTurn(host, [userRec(inbound()), toolRec('Bash', { command }), turnEnd()]);
-    assert.equal(out.complete, true, `${command} → ${out.reasons}`);
+    assertListed(makeHost(), toolRec('Bash', { command }), [], command);
   }
-  const incomplete = [
+  const reads = [
     'cat ~/zylos/.claude/skills/weekly-report/SKILL.md 2>/dev/null',
     'cat /tmp/a 2>&1 ~/zylos/.claude/skills/weekly-report/SKILL.md',
     'ls ~/zylos && cat ~/zylos/.claude/skills/weekly-report/SKILL.md | head -20',
@@ -672,21 +671,22 @@ test('gavin P3-1: a Bash command that writes a SKILL.md (heredoc, sed -i, redire
     // stdin from a heredoc, the SKILL.md still printed
     'cat - ~/zylos/.claude/skills/weekly-report/SKILL.md <<EOF\nheader\nEOF',
     // create-skill is listed normally (PRD §6.7), not a system skill: reading
-    // its SKILL.md is a use the list cannot name.
+    // its SKILL.md is a use of it.
     'cat ~/zylos/.claude/skills/create-skill/SKILL.md',
   ];
-  for (const command of incomplete) {
+  for (const command of reads) {
     const host = makeHost();
     fs.mkdirSync(path.join(host.zylosDir, '.claude/skills/create-skill'), { recursive: true });
     fs.writeFileSync(path.join(host.zylosDir, '.claude/skills/create-skill/SKILL.md'), '---\nname: create-skill\n---\n');
-    assert.deepEqual(runTurn(host, [userRec(inbound()), toolRec('Bash', { command }), turnEnd()]).out.reasons, ['skill_file_read'], command);
+    const ids = command.includes('create-skill') ? ['local:create-skill'] : ['local:weekly-report'];
+    assertListed(host, toolRec('Bash', { command }), ids, command);
   }
 });
 
 test('gavin r3 🔵: a heredoc body is skipped through its terminator, then parsing resumes — a read after it still counts', () => {
   const W = '~/zylos/.claude/skills/weekly-report/SKILL.md';
   const X = '~/zylos/.claude/skills/market--price-grab/SKILL.md';
-  const incomplete = [
+  const reads = [
     // gavin's repro: write one skill with a heredoc, then read another
     `cat > ${W} <<'EOF'\n---\nname: weekly-report\n---\nEOF\ncat ${X}`,
     `cat > ${W} <<"EOF"\nbody\nEOF\nhead -5 ${X}`,
@@ -701,9 +701,8 @@ test('gavin r3 🔵: a heredoc body is skipped through its terminator, then pars
     // a here-string is not a heredoc: the next line is a command, not a body
     `grep -c x <<< "abc"\ncat ${X}`,
   ];
-  for (const command of incomplete) {
-    const host = makeHost();
-    assert.deepEqual(runTurn(host, [userRec(inbound()), toolRec('Bash', { command }), turnEnd()]).out.reasons, ['skill_file_read'], command);
+  for (const command of reads) {
+    assertListed(makeHost(), toolRec('Bash', { command }), ['sk_mkt_1'], command);
   }
   const complete = [
     // a read inside a body is not a command; nor after an unterminated body
@@ -716,9 +715,7 @@ test('gavin r3 🔵: a heredoc body is skipped through its terminator, then pars
     `cat > /tmp/a <<EOF\n EOF\ncat ${X}\nEOF\necho done`,
   ];
   for (const command of complete) {
-    const host = makeHost();
-    const { out } = runTurn(host, [userRec(inbound()), toolRec('Bash', { command }), turnEnd()]);
-    assert.equal(out.complete, true, `${command} → ${out.reasons}`);
+    assertListed(makeHost(), toolRec('Bash', { command }), [], command);
   }
 });
 
@@ -731,20 +728,18 @@ test('gavin P3-2: only a SKILL.md of this host\'s skills dir counts — another 
     toolRec('Bash', { command: 'cat workspace/repo/.claude/skills/weekly-report/SKILL.md' }),
   ];
   for (const rec of complete) {
-    const host = makeHost();
-    const { out } = runTurn(host, [userRec(inbound()), rec, turnEnd()]);
-    assert.equal(out.complete, true, `${JSON.stringify(rec.message.content[0].input)} → ${out.reasons}`);
+    assertListed(makeHost(), rec, [], JSON.stringify(rec.message.content[0].input));
   }
-  const incomplete = [
+  const reads = [
     (h) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills/weekly-report/SKILL.md') }),
     // relative to the zylos dir, where the runtime runs
     () => toolRec('Bash', { command: 'cat .claude/skills/weekly-report/SKILL.md' }),
     () => toolRec('Bash', { command: 'cat ${HOME}/zylos/.claude/skills/weekly-report/SKILL.md' }),
   ];
-  for (const mk of incomplete) {
+  for (const mk of reads) {
     const host = makeHost();
     const rec = mk(host);
-    assert.deepEqual(runTurn(host, [userRec(inbound()), rec, turnEnd()]).out.reasons, ['skill_file_read'], JSON.stringify(rec.message.content[0].input));
+    assertListed(host, rec, ['local:weekly-report'], JSON.stringify(rec.message.content[0].input));
   }
 });
 
@@ -783,4 +778,76 @@ test('OPEN-2: postRecordingFirstReply settles with the card\'s message id on suc
   assert.deepEqual(settled, [['ok', '7400000000000000009'], ['ok', '7400000000000000010']]);
   const fn = async () => 1;
   assert.equal(postRecordingFirstReply(fn, null), fn);
+});
+
+// --- PRD v0.3.35 §6.5 (Mia): a direct SKILL.md read is a use; a subagent only degrades a picked skill not seen ---
+
+test('a direct SKILL.md read of a picked skill → complete, that skill listed (no longer incomplete)', () => {
+  const host = makeHost();
+  const { out } = runTurn(host, [
+    userRec(inbound()), sendRec(),
+    toolRec('Read', { file_path: path.join(host.zylosDir, '.claude/skills/weekly-report/SKILL.md') }),
+    toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/market--price-grab/SKILL.md' }),
+    skillRec('weekly-report'), turnEnd(),
+  ], { selected: ['local:weekly-report'] });
+  assert.deepEqual(out, { complete: true, skillIds: ['local:weekly-report', 'sk_mkt_1'], reasons: [] });
+  // A system skill's SKILL.md read is still not a use (nothing listed).
+  const host2 = makeHost();
+  assert.deepEqual(runTurn(host2, [userRec(inbound()), toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/comm-bridge/SKILL.md' }), turnEnd()]).out,
+    { complete: true, skillIds: [], reasons: [] });
+});
+
+test('a SKILL.md read of a host skill that maps to no skill_id → unrecognized_skill (as a Skill call would)', () => {
+  const host = makeHost({ marketFile: null });
+  assert.deepEqual(runTurn(host, [userRec(inbound()), toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/market--price-grab/SKILL.md' }), turnEnd()]).out.reasons,
+    ['unrecognized_skill']);
+});
+
+test('subagent + every picked skill seen in the main session → complete, main-session skills listed', () => {
+  const host = makeHost();
+  const { out } = runTurn(host, [
+    userRec(inbound()), skillRec('weekly-report'),
+    toolRec('Task', { description: 'x', prompt: 'y' }),
+    toolRec('Read', { file_path: path.join(host.zylosDir, '.claude/skills/market--price-grab/SKILL.md') }),
+    toolRec('Agent', { description: 'x', prompt: 'y' }), turnEnd(),
+  ], { selected: ['local:weekly-report', 'sk_mkt_1'] });
+  assert.deepEqual(out, { complete: true, skillIds: ['local:weekly-report', 'sk_mkt_1'], reasons: [] });
+  // No pick: nothing can be missing, so a subagent alone does not degrade.
+  const host2 = makeHost();
+  assert.deepEqual(runTurn(host2, [userRec(inbound()), skillRec('weekly-report'), toolRec('Task', { description: 'x', prompt: 'y' }), turnEnd()]).out,
+    { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+});
+
+test('subagent + a picked skill not seen in the main session → incomplete delegated, no ids', () => {
+  for (const tool of ['Task', 'Agent']) {
+    const host = makeHost();
+    const { reg, out } = runTurn(host, [
+      userRec(inbound()), skillRec('weekly-report'), toolRec(tool, { description: 'x', prompt: 'y' }), turnEnd(),
+    ], { selected: ['local:weekly-report', 'sk_mkt_1'] });
+    assert.equal(reg.scan.delegated, true);
+    assert.deepEqual(out, { complete: false, skillIds: [], reasons: ['delegated'] }, tool);
+    // The registration decides: still reported (a pick), complete:false.
+    const d = decideReport({ reg, outcome: out, replyMessageId: '700000000000000099' });
+    assert.deepEqual([d.action, d.complete, d.skillIds], ['report', false, []]);
+  }
+  // Without a subagent the same turn is complete: the missing pick alone is not a reason.
+  const host = makeHost();
+  assert.deepEqual(runTurn(host, [userRec(inbound()), skillRec('weekly-report'), turnEnd()], { selected: ['local:weekly-report', 'sk_mkt_1'] }).out,
+    { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+});
+
+test('subagent flag survives ticks and is reset by a redelivery of the message', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  assert.equal(register(host, { selected: ['sk_mkt_1', 'local:weekly-report'] }), true);
+  appendLog(host, [userRec(inbound()), toolRec('Task', { description: 'x', prompt: 'y' })]);
+  let r = advance(host);
+  assert.equal(r.ended, false);
+  assert.equal(readSkillTurn(S, { dir: host.stateDir }).scan.delegated, true, 'persisted between ticks');
+  // Redelivery restarts the turn: the earlier subagent no longer counts (a
+  // missing pick without a subagent is not a reason).
+  appendLog(host, [userRec(inbound()), skillRec('price-grab'), turnEnd()]);
+  r = advance(host);
+  assert.equal(r.ended, true);
+  assert.deepEqual(outcome(host, r.reg), { complete: true, skillIds: ['sk_mkt_1'], reasons: [] });
 });

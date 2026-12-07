@@ -34,9 +34,10 @@
  *     that maps to no skill_id (a name no skill directory here claims — a
  *     Claude Code built-in such as `simplify`, a plugin's `x:y`, a user-level
  *     skill — is not a host skill and is ignored);
- *   - a Read, or a Bash read (cat / head / sed …), of a skills/<dir>/SKILL.md
- *     of a non-system skill of this host, or a subagent call (its log is
- *     not read);
+ *   - a subagent call (its log is not read) while a skill the user picked
+ *     was not seen used in the main session (PRD v0.3.35 §6.5: when every
+ *     picked skill was seen, the turn stays complete; skills only a subagent
+ *     used are not listed, a known limitation);
  *   - work deferred past the runtime's turn_end (Bash run_in_background,
  *     Monitor, ScheduleWakeup, CronCreate, Workflow, SendMessage): the turn
  *     that ends is not the end of the work, and a later wake-up's skills are
@@ -45,6 +46,10 @@
  *     activity is on; nothing here depends on OPENMAX_ACTIVITY otherwise);
  *   - more than 50 distinct skills;
  *   - no turn_end within TURN_END_WAIT_MS.
+ *
+ * A Read, or a Bash read (cat / head / sed …), of the skills/<dir>/SKILL.md of
+ * a non-system skill of this host is a use of that skill (PRD v0.3.35 §6.5),
+ * listed like a Skill call (a dir that maps to no skill_id: unrecognized_skill).
  *
  * skill_id: a market-installed skill lives in skills/market--<slug>/ with a
  * `.market-managed` file naming its skill_id; any other skill directory is
@@ -219,7 +224,7 @@ export function registerSkillTurn({
     const reg = {
       v: 2, source_message_id: id, conversation_id: conversationId, org_id: orgId, member_id: memberId,
       registered_at: now, runtime, selected_skill_ids: selected,
-      scan: { logs, anchor_log: null, ids: [], reasons: [], ended_at: null },
+      scan: { logs, anchor_log: null, ids: [], reasons: [], ended_at: null, delegated: false },
       report: { attempts: 0, next_at: 0 },
     };
     const fd = fs.openSync(regPath(dir, id), 'wx', 0o600);
@@ -384,10 +389,14 @@ function marketSkillId(dirPath) {
  * tells whether any skill directory here claims the name at all (a name none
  * claims is not a skill of this host: a Claude Code built-in, a plugin's, a
  * user-level one).
- * @returns {{ resolve: (name: string) => string|null, known: (name: string) => boolean }}
+ * `resolveDir` maps a skill directory name alone (a SKILL.md read names the
+ * directory, not the skill).
+ * @returns {{ resolve: (name: string) => string|null, resolveDir: (dir: string) => string|null,
+ *   known: (name: string) => boolean }}
  */
 export function buildSkillIdMap({ skillsDir }) {
   const byKey = new Map();
+  const byDir = new Map();
   const put = (key, id) => {
     if (!key) return;
     if (byKey.has(key) && byKey.get(key) !== id) byKey.set(key, null);
@@ -406,9 +415,11 @@ export function buildSkillIdMap({ skillsDir }) {
     else if (LOCATION_ID_RE.test(dir)) id = `local:${dir}`;
     put(dir, id);
     put(frontmatterName(md), id);
+    byDir.set(dir, id);
   }
   return {
     resolve: (name) => (typeof name === 'string' && byKey.get(name)) || null,
+    resolveDir: (dir) => (typeof dir === 'string' && byDir.get(dir)) || null,
     known: (name) => typeof name === 'string' && byKey.has(name),
   };
 }
@@ -427,17 +438,22 @@ const namesSource = (ev, id) => ev?.t === 'input' && Array.isArray(ev.segments) 
 /**
  * Feed parsed log events (claude-jsonl.js shapes, `{t:'unknown'}` for a record
  * that did not parse) into a turn's scan state, in log order. Mutates and
- * returns `scan`: { anchored, ids, reasons, ended }. Events before the anchor
+ * returns `scan`: { anchored, ids, reasons, ended, delegated }. Events before the anchor
  * (an input of a turn-starting form naming the message) are skipped; the
  * turn_end after it ends the turn and the rest is ignored. An input naming
  * the message again before that restarts the turn (a redelivery).
  * `known(name)` (buildSkillIdMap): whether an unresolved Skill name is a skill
  * of this host at all; without it every unresolved name counts.
  * `isLocalSkillMd(path)`: whether a SKILL.md path read is one of this host's
- * skills dir; without it every such path counts.
+ * skills dir; without it every such path counts. `resolveDir(dir)` maps the
+ * directory of a SKILL.md read to its skill_id (default: `resolve`).
+ * A subagent call only sets `delegated`; finalizeScan decides whether it makes
+ * the turn incomplete (a picked skill not seen in the main session).
  * @returns {{ consumed: number }} events used up to and including the turn_end
  */
-export function feedTurnEvents(scan, events, { sourceMessageId, resolve, known = () => true, isLocalSkillMd = () => true }) {
+export function feedTurnEvents(scan, events, {
+  sourceMessageId, resolve, resolveDir = resolve, known = () => true, isLocalSkillMd = () => true,
+}) {
   const why = (r) => { if (!scan.reasons.includes(r)) scan.reasons.push(r); };
   let i = 0;
   for (; i < events.length && !scan.ended; i++) {
@@ -446,6 +462,7 @@ export function feedTurnEvents(scan, events, { sourceMessageId, resolve, known =
       scan.anchored = true;
       scan.ids = [];
       scan.reasons = [];
+      scan.delegated = false;
       if (ev.form !== 'user' || ev.segments.length !== 1) why('merged_input');
       continue;
     }
@@ -481,9 +498,15 @@ export function feedTurnEvents(scan, events, { sourceMessageId, resolve, known =
       if (!scan.ids.includes(id)) scan.ids.push(id);
       continue;
     }
-    if (DELEGATE_TOOLS.has(ev.name)) { why('delegated'); continue; }
+    if (DELEGATE_TOOLS.has(ev.name)) { scan.delegated = true; continue; }
     if (defersWork(ev)) { why('deferred_work'); continue; }
-    if (readsSkillFile(ev, isLocalSkillMd)) why('skill_file_read');
+    // A direct read of a non-system skill's SKILL.md is a use of that skill.
+    for (const dir of skillFilesRead(ev, isLocalSkillMd)) {
+      if (isSystemSkillDir(dir)) continue;
+      const id = resolveDir(dir);
+      if (!id) { why('unrecognized_skill'); continue; }
+      if (!scan.ids.includes(id)) scan.ids.push(id);
+    }
   }
   return { consumed: i };
 }
@@ -599,6 +622,12 @@ function isHostSkillMd(raw, { homeDir, zylosDir, skillsDir }) {
 /**
  * Skill dirs whose SKILL.md this tool call reads (Read, or a Bash read),
  * kept only where `isLocal(path)` (a SKILL.md of this host's skills dir).
+ * Only Read and Bash reads count; Grep / Glob / Edit / writes and the like
+ * are not a use, nor is a SKILL.md outside this host's skills dir (a cloned
+ * repo, a user-level skill). The caller skips system skills
+ * (system-skills.js — the runtime reads comm-bridge's before its first send,
+ * Memory Sync reads zylos-memory's); create-skill is not a system skill (PRD
+ * §6.7 lists it), so reading its SKILL.md is a use of it.
  */
 function skillFilesRead(ev, isLocal) {
   let texts = [];
@@ -610,20 +639,6 @@ function skillFilesRead(ev, isLocal) {
     for (const m of t.matchAll(SKILL_MD_RE)) if (isLocal(m[1])) dirs.push(m[2]);
   }
   return dirs;
-}
-
-/**
- * Whether a tool call reads a skill's SKILL.md directly (bypassing the Skill
- * tool, so the use is not seen). Only Read and Bash reads count; Grep / Glob /
- * Edit / writes and the like are not a use, nor is a SKILL.md outside this
- * host's skills dir (a cloned repo, a user-level skill). A system skill's
- * file (system-skills.js — the runtime reads comm-bridge's before its first
- * send, Memory Sync reads zylos-memory's) is not counted; create-skill is not
- * a system skill (PRD §6.7 lists it), so reading its SKILL.md is a use the
- * list cannot name.
- */
-function readsSkillFile(ev, isLocal) {
-  return skillFilesRead(ev, isLocal).some((d) => !isSystemSkillDir(d));
 }
 
 function parseLine(line, sessionId) {
@@ -719,6 +734,7 @@ export function advanceScan(reg, {
   let resolver = null;
   const map = () => (resolver ||= buildSkillIdMap({ skillsDir }));
   const resolve = (name) => map().resolve(name);
+  const resolveDir = (dir) => map().resolveDir(dir);
   const known = (name) => map().known(name);
   const isLocalSkillMd = (p) => isHostSkillMd(p, { homeDir, zylosDir, skillsDir });
   const firstSight = (size) => ({ offset: Math.max(0, size - NEW_LOG_LOOKBACK_BYTES), skipping: size > NEW_LOG_LOOKBACK_BYTES });
@@ -765,14 +781,18 @@ export function advanceScan(reg, {
         const { lines, bytes: n, skippedLine } = readLines(file, cur, budget - bytes, size, { allowLong: bytes === 0 });
         if (n === 0) break;
         bytes += n;
-        const state = { anchored: scan.anchor_log === file, ids: scan.ids, reasons: scan.reasons, ended: false };
+        const state = {
+          anchored: scan.anchor_log === file, ids: scan.ids, reasons: scan.reasons, ended: false, delegated: scan.delegated === true,
+        };
         if (skippedLine && state.anchored) addReason(scan, 'unknown_record');
         let consumedBytes = 0;
         for (const line of lines) {
           consumedBytes += Buffer.byteLength(line, 'utf8') + 1;
           if (!line.trim()) continue;
           const wasAnchored = state.anchored;
-          feedTurnEvents(state, parseLine(line, sessionId), { sourceMessageId: reg.source_message_id, resolve, known, isLocalSkillMd });
+          feedTurnEvents(state, parseLine(line, sessionId), {
+            sourceMessageId: reg.source_message_id, resolve, resolveDir, known, isLocalSkillMd,
+          });
           if (state.anchored && !wasAnchored) {
             // Found: the other logs are not read again.
             scan.anchor_log = file;
@@ -786,6 +806,7 @@ export function advanceScan(reg, {
         }
         scan.ids = state.ids;
         scan.reasons = state.reasons;
+        scan.delegated = state.delegated;
         if (state.ended) { scan.ended_at = now; return { ended: true, bytes }; }
       }
       if (scan.anchor_log) break;
@@ -819,7 +840,9 @@ export function activityReasons({ runStore = createRunStore(), convId, sourceMes
 
 /**
  * The outcome of an ended turn: complete only with no reasons; an incomplete
- * one carries no skill ids.
+ * one carries no skill ids. A turn that called a subagent is incomplete
+ * (`delegated`) only when a skill the user picked was not seen used in the
+ * main session (the subagent may have used it; its log is not read).
  * @returns {{ complete: boolean, skillIds: string[], reasons: string[] }}
  */
 export function finalizeScan(reg, { runStore } = {}) {
@@ -830,6 +853,10 @@ export function finalizeScan(reg, { runStore } = {}) {
       if (!reasons.includes(r)) reasons.push(r);
     }
     if (scan.ids.length > MAX_SKILLS_USED_IDS && !reasons.includes('too_many')) reasons.push('too_many');
+    const picked = reg.selected_skill_ids || [];
+    if (scan.delegated === true && picked.some((id) => !scan.ids.includes(id)) && !reasons.includes('delegated')) {
+      reasons.push('delegated');
+    }
   }
   const complete = reasons.length === 0;
   return { complete, skillIds: complete ? [...scan.ids] : [], reasons };
