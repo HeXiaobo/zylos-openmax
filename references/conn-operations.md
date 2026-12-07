@@ -760,6 +760,13 @@ One action-def row = one HTTP action published for agents to execute.
   add `"x-query-style":"json"` to that property (direct mode JSON-encodes it;
   without it the value is `String(v)`, e.g. `a,b`). The keyword is ignored for
   path/header placeholders and body fields.
+  **Direct mode enforces `enum`:** a param whose value is not in the `enum` its
+  property declares (top-level properties, and the items of a top-level array
+  property with `items.enum`) is refused with `{status:400}` before anything is sent,
+  for every direct action (with or without `request_spec`, batch items included).
+  The comparison is strict and case-sensitive (`"true"` ≠ `true`, `"20"` ≠ `20`), so
+  list every value the provider accepts and declare the property's real type.
+  Absent / null values and enums nested inside objects are not checked.
 - **`headers`** — static or templated headers. **The `Authorization` header is
   forbidden.** Provider auth comes from the *connection* (the credential is injected
   from the connection at call time), **not** from action headers — a stored
