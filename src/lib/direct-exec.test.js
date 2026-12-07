@@ -218,13 +218,16 @@ test('JB assembleRequest: POST/PUT/PATCH with a declared JSON Content-Type and n
   }
   const vnd = assembleRequest({ ...JSON_POST_NO_FIELDS, headers_template: { 'content-type': 'application/vnd.api+json; charset=utf-8' } }, {}, 'T');
   assert.deepEqual(vnd.body, {}, '+json media type and parameters');
+  const upper = assembleRequest({ ...JSON_POST_NO_FIELDS, headers_template: { 'CONTENT-TYPE': 'APPLICATION/JSON' } }, {}, 'T');
+  assert.deepEqual(upper.body, {}, 'header name and value matched case-insensitively');
 });
 
 test('JB assembleRequest: no declared JSON Content-Type, DELETE, encoding none/form, or real params → unchanged', () => {
   const { headers_template: _h, ...noHeader } = JSON_POST_NO_FIELDS;
   assert.equal(assembleRequest(noHeader, { shop_id: '1' }, 'T').body, undefined, 'no declared header: still no body');
   assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, headers_template: { 'Content-Type': 'text/plain' } }, {}, 'T').body, undefined);
-  assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, method: 'DELETE' }, {}, 'T').body, undefined);
+  // DELETE whose schema declares an OPTIONAL body field (so the declared-body-fields gate lets it through): still no body.
+  assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, method: 'DELETE', input_schema: '{"type":"object","properties":{"note":{"type":"string"}}}' }, {}, 'T').body, undefined);
   assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, encoding: 'none' }, {}, 'T').body, undefined);
   assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, encoding: 'form' }, {}, 'T').body, undefined);
   assert.equal(assembleRequest({ ...JSON_POST_NO_FIELDS, method: 'GET' }, {}, 'T').body, undefined);
