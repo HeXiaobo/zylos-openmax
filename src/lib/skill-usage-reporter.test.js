@@ -217,7 +217,7 @@ test('disabled 404 on one record pauses the org: its other pending records are n
   assert.equal(exists(host, '700000000000000012'), false);
 });
 
-test('daniel P3: plain 404 (no SKILL_USAGE_DISABLED code: K3 route not deployed) → record given up, the org\'s PUTs backed off 1 h (warned once), registration not paused; the 3 h feature-off pause unchanged', async () => {
+test('plain 404 (no SKILL_USAGE_DISABLED code: K3 route not deployed) → record given up, the org\'s PUTs backed off 1 h (warned once), registration not paused; the 3 h feature-off pause unchanged', async () => {
   const host = makeHost();
   const clockRef = { t: Date.now() };
   endedTurn(host, { t: clockRef.t });
@@ -377,7 +377,7 @@ test('real client: a problem+json 404 SKILL_USAGE_DISABLED body is parsed and cl
   }
 });
 
-// --- review 11-27 (gavin P2-6 / P3, daniel P3) -------------------------------------
+// --- 409 / 401 handling, scan budget, forward outcomes ------------------------------
 
 test('409 SKILL_USAGE_SOURCE_ALREADY_REPORTED (same source, other reply) → given up like any non-404 4xx; no retry, no pause', async () => {
   const conflict = Object.assign(new Error('HTTP 409'), {
@@ -478,7 +478,7 @@ test('401 then 503 → kept for the usual backoff retry', async () => {
   assert.equal(readSkillTurn(S, { dir: host.dir }).report.attempts, 1);
 });
 
-test('P2-6: one global scan budget per tick across registrations; the start rotates so none starves', async () => {
+test('one global scan budget per tick across registrations; the start rotates so none starves', async () => {
   const host = makeHost();
   const ids = ['700000000000000021', '700000000000000022', '700000000000000023'];
   for (const id of ids) {
@@ -512,10 +512,10 @@ test('P2-6: one global scan budget per tick across registrations; the start rota
   assert.equal(puts.length, 3);
 });
 
-test('P3: forward outcomes — only a sure non-delivery drops the turn; the session group comes from Core or the forward', () => {
+test('forward outcomes — only a sure non-delivery drops the turn; the session group comes from Core or the forward', () => {
   for (const o of ['not_stored', 'no_group']) assert.equal(forwardDropsSkillTurn(o), true, o);
   for (const o of ['sent', 'stored', 'uncertain', 'unknown', 'failed']) assert.equal(forwardDropsSkillTurn(o), false, o);
-  // gavin P3-3: c4-receive never started (both attempts) → nothing stored → dropped at once.
+  // c4-receive never started (both attempts) → nothing stored → dropped at once.
   assert.equal(forwardDropsSkillTurn('failed', { neverStarted: true }), true);
   assert.equal(forwardDropsSkillTurn('failed', { neverStarted: false }), false);
   for (const o of ['sent', 'stored', 'uncertain', 'unknown']) assert.equal(forwardDropsSkillTurn(o, { neverStarted: true }), false, `${o}: the flag only means something on failed`);

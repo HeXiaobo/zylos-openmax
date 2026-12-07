@@ -143,7 +143,7 @@ test('register on Codex: only a turn with a selection (nothing to report without
 
 // --- the turn: completeness ---------------------------------------------------------
 
-test('TC-U-01: skills called after the inbound, then turn_end → complete, first-use order, deduped, kb counted', () => {
+test('skills called after the inbound, then turn_end → complete, first-use order, deduped, kb counted', () => {
   const host = makeHost();
   const { ended, out } = runTurn(host, [
     userRec(inbound()),
@@ -244,7 +244,7 @@ test('unknown record / unparsable line, unrecognized Skill → incomplete', () =
   assert.equal(runTurn(host, [userRec(inbound()), toolRec('Bash', { command: 'node ~/zylos/.claude/skills/openmax/src/cli/kb.js search {}' }), turnEnd()]).out.complete, true);
 });
 
-test('P2-7: a host skill whose name maps to no skill_id → unrecognized_skill; a name no host skill claims is ignored', () => {
+test('a host skill whose name maps to no skill_id → unrecognized_skill; a name no host skill claims is ignored', () => {
   // price-grab is a market dir without a readable .market-managed: a real
   // skill of this host the report cannot name.
   let host = makeHost({ marketFile: null });
@@ -260,7 +260,7 @@ test('P2-7: a host skill whose name maps to no skill_id → unrecognized_skill; 
   assert.deepEqual(out.skillIds, ['local:weekly-report']);
 });
 
-test('P2-7: buildSkillIdMap.known — any name a skill dir claims, mapped or not', () => {
+test('buildSkillIdMap.known — any name a skill dir claims, mapped or not', () => {
   const host = makeHost({ marketFile: null });
   const map = buildSkillIdMap({ skillsDir: path.join(host.zylosDir, '.claude/skills') });
   assert.equal(map.known('price-grab'), true);
@@ -275,7 +275,7 @@ function assertListed(host, rec, ids, label) {
   assert.deepEqual(out, { complete: true, skillIds: ids, reasons: [] }, label);
 }
 
-test('P2-7: only Read / Bash reads of a non-system SKILL.md are a use of that skill', () => {
+test('only Read / Bash reads of a non-system SKILL.md are a use of that skill', () => {
   const complete = [
     // system skills: read by the runtime itself (comm-bridge before a send, Memory Sync)
     toolRec('Read', { file_path: '/home/x/zylos/.claude/skills/comm-bridge/SKILL.md' }),
@@ -517,7 +517,7 @@ test('dropSkillTurn removes registration and reply; sweepOrphans removes only st
   assert.deepEqual(fs.readdirSync(host.stateDir).sort(), ['6.reply', '7.json', '7.reply']);
 });
 
-// --- P2-6: the session group's own log, not the newest N ---------------------------
+// --- the session group's own log, not the newest N --------------------------------
 
 function pointGroup(host, group, sessionId) {
   const d = path.join(host.zylosDir, 'activity-monitor/session-groups', group);
@@ -525,7 +525,7 @@ function pointGroup(host, group, sessionId) {
   fs.writeFileSync(path.join(d, 'current-session.json'), JSON.stringify({ runId: 'r1', sessionId, startupControlIds: [], ts: 1 }));
 }
 
-test('P2-6: with the session group noted, its session log is read even when 6 busier logs are newer', () => {
+test('with the session group noted, its session log is read even when 6 busier logs are newer', () => {
   const host = makeHost();
   const GROUP = 'openmax:dm-cv-dm-1';
   // The group's session log is the oldest of seven being written.
@@ -547,7 +547,7 @@ test('P2-6: with the session group noted, its session log is read even when 6 bu
   assert.equal(reg.scan.anchor_log, path.join(host.projDir, 'grp-sess.jsonl'));
 });
 
-test('P2-6: without a group the same layout falls back to the newest logs (and misses it) — the case the group fixes', () => {
+test('without a group the same layout falls back to the newest logs (and misses it) — the case the group fixes', () => {
   const host = makeHost();
   appendLog(host, [userRec('older turn'), turnEnd()], 'grp-sess.jsonl');
   const others = [1, 2, 3, 4, 5, 6].map((i) => `other-${i}.jsonl`);
@@ -563,7 +563,7 @@ test('P2-6: without a group the same layout falls back to the newest logs (and m
   assert.equal(advance(host).ended, false);
 });
 
-test('P2-6: group pointer rotates to a new session before the turn is found — both sessions are read; other logs are dropped', () => {
+test('group pointer rotates to a new session before the turn is found — both sessions are read; other logs are dropped', () => {
   const host = makeHost();
   const GROUP = 'openmax:dm-cv-dm-1';
   appendLog(host, [userRec('older')], 'g-old.jsonl');
@@ -582,7 +582,7 @@ test('P2-6: group pointer rotates to a new session before the turn is found — 
   assert.deepEqual(outcome(host, r.reg).skillIds, ['sk_mkt_1']);
 });
 
-test('P2-6: group pointer missing / invalid group / bad session id → no group log (newest-logs fallback)', () => {
+test('group pointer missing / invalid group / bad session id → no group log (newest-logs fallback)', () => {
   const host = makeHost();
   const dirs = { homeDir: host.home, zylosDir: host.zylosDir };
   assert.equal(groupSessionLog('openmax:dm-x', dirs), null, 'no pointer');
@@ -597,11 +597,11 @@ test('P2-6: group pointer missing / invalid group / bad session id → no group 
   assert.equal(noteSkillTurnSessionGroup(S, 'openmax:dm-x', { dir: host.stateDir }), false, 'no registration');
 });
 
-// --- review 11-27 r2 (gavin P2 / P3-1 / P3-2, daniel P2) -------------------------
+// --- log freshness, SKILL.md writes vs reads, deferred work ------------------------
 
 const oneDayAgo = () => new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-test('gavin P2: a stale group pointer (log not written since the registration) is not trusted — the turn_end in a newer, other log is found → complete', () => {
+test('a stale group pointer (log not written since the registration) is not trusted — the turn_end in a newer, other log is found → complete', () => {
   const host = makeHost();
   const GROUP = 'openmax:dm-cv-dm-1';
   // The group was reclaimed long ago: its pointer still names its last log.
@@ -619,7 +619,7 @@ test('gavin P2: a stale group pointer (log not written since the registration) i
   assert.equal(reg.scan.group_logs, undefined, 'a stale pointer never joins the group logs');
 });
 
-test('gavin P2: freshness is judged on every tick — an idle live session whose log is first written after the registration still anchors the turn', () => {
+test('freshness is judged on every tick — an idle live session whose log is first written after the registration still anchors the turn', () => {
   const host = makeHost();
   const GROUP = 'openmax:dm-cv-dm-1';
   // The group's session is alive but idle: its log was last written a minute
@@ -647,7 +647,7 @@ test('gavin P2: freshness is judged on every tick — an idle live session whose
   assert.deepEqual(outcome(host, r.reg), { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
 });
 
-test('gavin P3-1: a Bash command that writes a SKILL.md (heredoc, sed -i, redirect) is not a read; reads with redirects / pipes still are (a use)', () => {
+test('a Bash command that writes a SKILL.md (heredoc, sed -i, redirect) is not a read; reads with redirects / pipes still are (a use)', () => {
   const complete = [
     "cat > ~/zylos/.claude/skills/weekly-report/SKILL.md <<'EOF'\n---\nname: weekly-report\n---\ncat ~/zylos/.claude/skills/weekly-report/SKILL.md\nEOF",
     'cat <<EOF > ~/zylos/.claude/skills/weekly-report/SKILL.md\nx\nEOF',
@@ -683,11 +683,11 @@ test('gavin P3-1: a Bash command that writes a SKILL.md (heredoc, sed -i, redire
   }
 });
 
-test('gavin r3 🔵: a heredoc body is skipped through its terminator, then parsing resumes — a read after it still counts', () => {
+test('a heredoc body is skipped through its terminator, then parsing resumes — a read after it still counts', () => {
   const W = '~/zylos/.claude/skills/weekly-report/SKILL.md';
   const X = '~/zylos/.claude/skills/market--price-grab/SKILL.md';
   const reads = [
-    // gavin's repro: write one skill with a heredoc, then read another
+    // Write one skill with a heredoc, then read another
     `cat > ${W} <<'EOF'\n---\nname: weekly-report\n---\nEOF\ncat ${X}`,
     `cat > ${W} <<"EOF"\nbody\nEOF\nhead -5 ${X}`,
     `cat > ${W} <<EOF\nbody\nEOF\nsed -n 1,5p ${X}`,
@@ -719,7 +719,7 @@ test('gavin r3 🔵: a heredoc body is skipped through its terminator, then pars
   }
 });
 
-test('gavin P3-2: only a SKILL.md of this host\'s skills dir counts — another repo\'s or a user-level one does not', () => {
+test('only a SKILL.md of this host\'s skills dir counts — another repo\'s or a user-level one does not', () => {
   const complete = [
     toolRec('Read', { file_path: '/tmp/repo/skills/weekly-report/SKILL.md' }),
     toolRec('Read', { file_path: '/home/x/.claude/skills/weekly-report/SKILL.md' }),
@@ -743,7 +743,7 @@ test('gavin P3-2: only a SKILL.md of this host\'s skills dir counts — another 
   }
 });
 
-test('daniel P2: work deferred past the turn_end (background Bash, Monitor, ScheduleWakeup, CronCreate, Workflow, SendMessage) → incomplete deferred_work', () => {
+test('work deferred past the turn_end (background Bash, Monitor, ScheduleWakeup, CronCreate, Workflow, SendMessage) → incomplete deferred_work', () => {
   const deferred = [
     toolRec('Bash', { command: 'sleep 60 && node check.js', run_in_background: true }),
     toolRec('Monitor', { command: 'tail -f x.log', description: 'x', timeout_ms: 1000 }),
@@ -764,9 +764,9 @@ test('daniel P2: work deferred past the turn_end (background Bash, Monitor, Sche
   }
 });
 
-// --- OPEN-2: card POST wrapper ----------------------------------------------------
+// --- card POST wrapper ------------------------------------------------------------
 
-test('OPEN-2: postRecordingFirstReply settles with the card\'s message id on success only; null plan → same fn', async () => {
+test('postRecordingFirstReply settles with the card\'s message id on success only; null plan → same fn', async () => {
   const settled = [];
   const plan = { settle: (o, id) => settled.push([o, id]) };
   const ok = postRecordingFirstReply(async () => ({ message_id: '7400000000000000009', action_ids: ['a'] }), plan);
@@ -780,7 +780,7 @@ test('OPEN-2: postRecordingFirstReply settles with the card\'s message id on suc
   assert.equal(postRecordingFirstReply(fn, null), fn);
 });
 
-// --- PRD v0.3.35 §6.5 (Mia): a direct SKILL.md read is a use; a subagent only degrades a picked skill not seen ---
+// --- a direct SKILL.md read is a use; a subagent only degrades a picked skill not seen ---
 
 test('a direct SKILL.md read of a picked skill → complete, that skill listed (no longer incomplete)', () => {
   const host = makeHost();
@@ -850,4 +850,63 @@ test('subagent flag survives ticks and is reset by a redelivery of the message',
   r = advance(host);
   assert.equal(r.ended, true);
   assert.deepEqual(outcome(host, r.reg), { complete: true, skillIds: ['sk_mkt_1'], reasons: [] });
+});
+
+test('subagent flag set in one tick still degrades a missing pick when the turn_end arrives in a later tick', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  assert.equal(register(host, { selected: ['sk_mkt_1', 'local:weekly-report'] }), true);
+  appendLog(host, [userRec(inbound()), skillRec('weekly-report'), toolRec('Agent', { description: 'x', prompt: 'y' })]);
+  let r = advance(host);
+  assert.equal(r.ended, false);
+  appendLog(host, [sendRec(), turnEnd()]);
+  r = advance(host);
+  assert.equal(r.ended, true);
+  assert.deepEqual(outcome(host, r.reg), { complete: false, skillIds: [], reasons: ['delegated'] });
+});
+
+// A tool result record carrying Claude Code's structured toolUseResult.
+const toolResultRec = (callId, toolUseResult) => ({
+  type: 'user', timestamp: ts(), uuid: `r${clock}`,
+  message: { content: [{ type: 'tool_result', tool_use_id: callId, content: 'Async agent launched successfully.' }] },
+  toolUseResult,
+});
+
+test('background subagent (Task / Agent with run_in_background) → incomplete deferred_work, as background Bash, even with every pick seen', () => {
+  for (const tool of ['Task', 'Agent']) {
+    for (const selected of [[], ['local:weekly-report']]) {
+      const host = makeHost();
+      const { out } = runTurn(host, [
+        userRec(inbound()), skillRec('weekly-report'), sendRec(),
+        toolRec(tool, { description: 'x', prompt: 'y', run_in_background: true }), turnEnd(),
+      ], { selected });
+      assert.deepEqual(out, { complete: false, skillIds: [], reasons: ['deferred_work'] }, `${tool} ${selected}`);
+    }
+  }
+  // run_in_background false / absent: a synchronous subagent, the pick rule applies (all seen → complete).
+  for (const input of [{ description: 'x', prompt: 'y' }, { description: 'x', prompt: 'y', run_in_background: false }]) {
+    const host = makeHost();
+    assert.deepEqual(runTurn(host, [userRec(inbound()), skillRec('weekly-report'), toolRec('Agent', input), turnEnd()],
+      { selected: ['local:weekly-report'] }).out, { complete: true, skillIds: ['local:weekly-report'], reasons: [] }, JSON.stringify(input));
+  }
+});
+
+test('a subagent whose tool result is marked isAsync (launched in the background) → incomplete deferred_work', () => {
+  for (const tool of ['Task', 'Agent']) {
+    for (const selected of [[], ['local:weekly-report']]) {
+      const host = makeHost();
+      const { out } = runTurn(host, [
+        userRec(inbound()), skillRec('weekly-report'),
+        toolRec(tool, { description: 'x', prompt: 'y' }, 'call_bg'),
+        toolResultRec('call_bg', { isAsync: true, status: 'async_launched', agentId: 'a1' }), sendRec(), turnEnd(),
+      ], { selected });
+      assert.deepEqual(out, { complete: false, skillIds: [], reasons: ['deferred_work'] }, `${tool} ${selected}`);
+    }
+  }
+  // A synchronous subagent's result (no isAsync) does not defer.
+  const host = makeHost();
+  assert.deepEqual(runTurn(host, [
+    userRec(inbound()), skillRec('weekly-report'), toolRec('Task', { description: 'x', prompt: 'y' }, 'call_fg'),
+    toolResultRec('call_fg', { status: 'completed', content: [] }), turnEnd(),
+  ], { selected: ['local:weekly-report'] }).out, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
 });

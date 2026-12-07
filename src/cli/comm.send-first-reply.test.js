@@ -98,7 +98,7 @@ test('comm.send without sourceMessageId, or for an unregistered message, records
   assert.equal(replyOf(src), null);
 });
 
-// OPEN-2: a card sent before any text is the turn's first reply.
+// A card sent before any text is the turn's first reply.
 for (const [verb, params] of [
   ['comm.send_card', { title: '继续吗', text: '要继续吗', options: ['是', '否'] }],
   ['comm.ask_card', { kind: 'confirm', askedOf: 'm-owner', title: '继续吗', text: '要继续吗', options: ['是', '否'] }],

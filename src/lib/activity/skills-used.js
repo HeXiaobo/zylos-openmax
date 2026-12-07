@@ -116,10 +116,11 @@ const MARKET_PREFIX = 'market--';
 const SKILL_MD_HEAD_BYTES = 64 * 1024;
 const DELEGATE_TOOLS = new Set(['Agent', 'Task']);
 // Work that goes on after the runtime's turn_end (a later wake-up may call
-// skills the list would miss): background Bash, monitors, wake-ups, crons,
-// workflows, messages to other agents.
+// skills the list would miss): background Bash and subagents, monitors,
+// wake-ups, crons, workflows, messages to other agents.
 const DEFERRED_TOOLS = new Set(['Monitor', 'ScheduleWakeup', 'CronCreate', 'Workflow', 'SendMessage']);
-const defersWork = (ev) => DEFERRED_TOOLS.has(ev.name) || (ev.name === 'Bash' && ev.input?.run_in_background === true);
+const defersWork = (ev) => DEFERRED_TOOLS.has(ev.name)
+  || ((ev.name === 'Bash' || DELEGATE_TOOLS.has(ev.name)) && ev.input?.run_in_background === true);
 // A path to a skill's SKILL.md: <path> and <dir> captured.
 const SKILL_MD_RE = /([^\s"'`;|&()<>]*skills\/([^/\s"'`;|&()<>]+)\/SKILL\.md)(?![^\s"'`;|&()<>])/g;
 // Commands that print a file's content (not ls / grep -l / edits).
@@ -447,8 +448,10 @@ const namesSource = (ev, id) => ev?.t === 'input' && Array.isArray(ev.segments) 
  * `isLocalSkillMd(path)`: whether a SKILL.md path read is one of this host's
  * skills dir; without it every such path counts. `resolveDir(dir)` maps the
  * directory of a SKILL.md read to its skill_id (default: `resolve`).
- * A subagent call only sets `delegated`; finalizeScan decides whether it makes
- * the turn incomplete (a picked skill not seen in the main session).
+ * A synchronous subagent call only sets `delegated`; finalizeScan decides
+ * whether it makes the turn incomplete (a picked skill not seen in the main
+ * session). A background one (run_in_background, or a result marked isAsync)
+ * is `deferred_work`, as background Bash is.
  * @returns {{ consumed: number }} events used up to and including the turn_end
  */
 export function feedTurnEvents(scan, events, {
@@ -481,6 +484,9 @@ export function feedTurnEvents(scan, events, {
     }
     if (ev.t === 'tool_end') {
       if (ev.isError && INTERRUPT_RE.test(ev.result?.text || '')) why('interrupted');
+      // A call the runtime ran asynchronously (a background subagent's
+      // toolUseResult.isAsync): it finishes after the turn_end.
+      if (ev.result?.meta?.isAsync === true) why('deferred_work');
       continue;
     }
     if (ev.t !== 'tool_start') continue;
@@ -498,8 +504,9 @@ export function feedTurnEvents(scan, events, {
       if (!scan.ids.includes(id)) scan.ids.push(id);
       continue;
     }
-    if (DELEGATE_TOOLS.has(ev.name)) { scan.delegated = true; continue; }
     if (defersWork(ev)) { why('deferred_work'); continue; }
+    // A synchronous subagent: finalizeScan decides (PRD v0.3.35 §6.5).
+    if (DELEGATE_TOOLS.has(ev.name)) { scan.delegated = true; continue; }
     // A direct read of a non-system skill's SKILL.md is a use of that skill.
     for (const dir of skillFilesRead(ev, isLocalSkillMd)) {
       if (isSystemSkillDir(dir)) continue;

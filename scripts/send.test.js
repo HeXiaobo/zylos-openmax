@@ -583,7 +583,7 @@ test('[MEDIA] — a rejected send records nothing; a delivered one is recorded',
   for (const { body } of sends) assert.equal('metadata' in body, false);
 });
 
-test('OPEN-2: a [CARD] sent before any text is recorded as the turn\'s first reply; the later text is not', async () => {
+test('a [CARD] sent before any text is recorded as the turn\'s first reply; the later text is not', async () => {
   const src = '7300000000000001401';
   registerTurn(DISPATCH_CONV, src);
   const card = { kind: 'confirm', askedOf: 'm-owner', title: '继续吗', text: '要继续吗', options: ['是', '否'] };
@@ -596,7 +596,7 @@ test('OPEN-2: a [CARD] sent before any text is recorded as the turn\'s first rep
   assert.equal(replyOf(src), cardId, 'the later text does not replace it');
 });
 
-test('OPEN-2: a [CARD] display card is recorded too; a card to an unregistered message records nothing', async () => {
+test('a [CARD] display card is recorded too; a card to an unregistered message records nothing', async () => {
   const src = '7300000000000001402';
   registerTurn(DISPATCH_CONV, src);
   const card = {

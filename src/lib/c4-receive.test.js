@@ -163,7 +163,7 @@ test('T5: a spawn failure is retried once (same argv, group kept); success after
   assert.equal(r.neverStarted, true, 'neither attempt started: nothing stored');
 });
 
-test('gavin P3-3: failed is flagged neverStarted only when the retry did not start either', async () => {
+test('failed is flagged neverStarted only when the retry did not start either', async () => {
   const spawnErr = () => Object.assign(new Error('spawn EAGAIN'), { syscall: 'spawn /usr/bin/node', code: 'EAGAIN' });
   // The retry started and died without a structured answer: Core may have it.
   const died = Object.assign(new Error('Command failed'), { code: 1 });
