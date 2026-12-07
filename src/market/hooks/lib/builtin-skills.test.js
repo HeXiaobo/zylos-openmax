@@ -169,7 +169,7 @@ test('a marketplace-installed skill of the same name wins: skipped, nothing touc
     if (where === 'record') {
       const sdir = path.join(h.dataDir, 'state', 'scope-1');
       fs.mkdirSync(sdir, { recursive: true });
-      fs.writeFileSync(path.join(sdir, 'installs.json'), JSON.stringify({ 'skill-1': { slug: 'demo', version_no: 3, state: 'revoked_disabled' } }));
+      fs.writeFileSync(path.join(sdir, 'installs.json'), JSON.stringify({ 'skill-1': { slug: 'demo', version_no: 3, state: 'enabled' } }));
     } else {
       fs.mkdirSync(mdir, { recursive: true });
       fs.writeFileSync(path.join(mdir, '.market-managed'), JSON.stringify({ skill_id: 'skill-1', version_no: 3, package_sha256: 'x' }));
@@ -184,6 +184,19 @@ test('a marketplace-installed skill of the same name wins: skipped, nothing touc
     assert.deepEqual(st.map((s) => [s.name, s.state]), [['demo', 'skipped-market-installed']]);
     assert.match(renderBuiltinStatus(st)[1], /demo skipped: the marketplace-installed copy is kept/);
   }
+});
+
+test('a revoked marketplace install (record revoked_disabled, copy quarantined) does not block the built-in', () => {
+  const h = home();
+  const sdir = path.join(h.dataDir, 'state', 'scope-1');
+  fs.mkdirSync(sdir, { recursive: true });
+  fs.writeFileSync(path.join(sdir, 'installs.json'), JSON.stringify({
+    'skill-1': { slug: 'demo', version_no: 3, state: 'revoked_disabled' },
+    'skill-2': { slug: 'other', version_no: 1, state: 'enabled' },
+  }));
+  const r = run(h, payload(h.root, 'v1', V1));
+  assert.equal(r.demo.state, 'installed');
+  assert.equal(read(h, 'references/a.md'), 'a1');
 });
 
 test('a marketplace copy appearing after the built-in was installed: skipped, the installed hashes are kept for later', () => {
@@ -215,6 +228,66 @@ test('a local skill of the same name that this module never installed is skipped
   fs.writeFileSync(path.join(h.skillsDir, 'demo', 'SKILL.md'), V1['SKILL.md']);
   const adopted = run(h, v1);
   assert.equal(adopted.demo.state, 'installed');
+  assert.equal(read(h, 'references/a.md'), 'a1');
+});
+
+test('a pre-existing directory without SKILL.md that this module never installed is skipped, not taken over', () => {
+  for (const files of [{}, { 'notes.md': 'mine' }, { 'references/a.md': 'my a' }]) {
+    const h = home();
+    const dir = path.join(h.skillsDir, 'demo');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [rel, body] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), body);
+    }
+    const before = fs.readdirSync(dir, { recursive: true }).sort();
+    const r = run(h, payload(h.root, 'v1', V1));
+    assert.equal(r.demo.state, 'skipped-local-skill', JSON.stringify(files));
+    assert.deepEqual(fs.readdirSync(dir, { recursive: true }).sort(), before, 'nothing written');
+    assert.equal(readBuiltinState(h.dataDir).skills.demo.files, undefined, 'nothing recorded as installed');
+  }
+});
+
+test('a built-in skill the owner deleted is an opt-out: not written again, kept over skips, back once its entry is removed', () => {
+  const h = home();
+  const v1 = payload(h.root, 'v1', V1);
+  run(h, v1);
+  fs.rmSync(path.join(h.skillsDir, 'demo'), { recursive: true });
+  const up = run(h, payload(h.root, 'v2', V2));
+  assert.equal(up.demo.state, 'removed-by-owner');
+  assert.equal(fs.existsSync(path.join(h.skillsDir, 'demo')), false, 'not rewritten on upgrade');
+  assert.match(up.logs[0], /builtin skill demo 1\.0\.0 not installed: the owner deleted it/);
+  assert.deepEqual(builtinStatus(h.dataDir).map((b) => [b.name, b.state]), [['demo', 'removed-by-owner']]);
+  // Stays opted out over another upgrade, a skipped setup, and a directory of the owner's own appearing later.
+  recordBuiltinSkip({ dataDir: h.dataDir, state: 'skipped-module-off', names: ['demo'], log: () => {} });
+  assert.equal(readBuiltinState(h.dataDir).skills.demo.state, 'removed-by-owner');
+  fs.mkdirSync(path.join(h.skillsDir, 'demo'));
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'SKILL.md'), 'my own demo');
+  assert.equal(run(h, payload(h.root, 'v2b', V2)).demo.state, 'removed-by-owner');
+  assert.equal(read(h, 'SKILL.md'), 'my own demo');
+  // Uninstall touches nothing of it and forgets the opt-out.
+  assert.deepEqual(removeBuiltinSkills({ ...h, log: () => assert.fail('nothing to log'), error: (l) => assert.fail(l) }), { skills: [] });
+  assert.equal(read(h, 'SKILL.md'), 'my own demo');
+  assert.equal(fs.existsSync(path.join(h.dataDir, 'builtin-skills.json')), false);
+  // Removing the entry (here: the whole state file) brings it back.
+  fs.rmSync(path.join(h.skillsDir, 'demo'), { recursive: true });
+  run(h, v1);
+  fs.rmSync(path.join(h.skillsDir, 'demo'), { recursive: true });
+  assert.equal(run(h, v1).demo.state, 'removed-by-owner');
+  const doc = readBuiltinState(h.dataDir);
+  delete doc.skills.demo;
+  fs.writeFileSync(path.join(h.dataDir, 'builtin-skills.json'), JSON.stringify(doc));
+  assert.equal(run(h, v1).demo.state, 'installed');
+  assert.equal(read(h, 'references/a.md'), 'a1');
+});
+
+test('after an uninstall that kept files, a missing directory is installed again (not an opt-out)', () => {
+  const h = home();
+  run(h, payload(h.root, 'v1', V1));
+  fs.writeFileSync(path.join(h.skillsDir, 'demo', 'references', 'a.md'), 'mine');
+  removeBuiltinSkills({ ...h, log: () => {}, error: (l) => assert.fail(l) });
+  fs.rmSync(path.join(h.skillsDir, 'demo'), { recursive: true });
+  assert.equal(run(h, payload(h.root, 'v1b', V1)).demo.state, 'updated');
   assert.equal(read(h, 'references/a.md'), 'a1');
 });
 

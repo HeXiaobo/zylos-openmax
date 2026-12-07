@@ -11,16 +11,20 @@
 // A skill of the same name installed from the marketplace wins: the built-in copy is skipped, nothing is touched, and
 // the skip is recorded for `status`. The marketplace records an install as <dataDir>/state/<scope>/installs.json
 // (keyed by skill_id, carrying the slug) and lands it as market--<slug>/ with the .market-managed marker, in the skills
-// directory or the disabled area; either counts.
-// A directory of the same name that this module never installed (a local skill of the user's) is skipped too, unless
-// its SKILL.md is the shipped one.
+// directory or the disabled area; either counts. A revoked install (state revoked_disabled, its copy quarantined) does
+// not: the built-in one is installed again.
+// A directory of the same name that this module never installed (a local skill of the user's, or an empty or partial
+// directory) is skipped too, unless its SKILL.md is the shipped one.
+// A built-in skill whose directory the owner deleted is an opt-out: it is recorded as removed-by-owner and never
+// written again until its entry is taken out of <dataDir>/builtin-skills.json (or openmax is uninstalled).
 //
 // Per skill the recorded state is one of
 //   installed                 first install, or nothing to change
 //   updated                   an upgrade wrote or removed files
 //   user-modified-kept        files were updated, but user-modified ones were kept (listed in user_modified)
 //   skipped-market-installed  the marketplace copy is present
-//   skipped-local-skill       a local skill of the same name is present
+//   skipped-local-skill       a directory of the same name that this module did not install is present
+//   removed-by-owner          the owner deleted the installed skill directory: not written again
 //   skipped-not-directory     <skillsDir>/<name> exists and is not a directory
 //   skipped-module-off        setup ran with market.mode "off": nothing installed or updated
 //   skipped-standalone-client setup ran while the standalone om-marketplace-client was present: likewise
@@ -106,7 +110,8 @@ function writeBuiltinState(dataDir, doc) {
   writeFileAtomic(statePath(dataDir), `${JSON.stringify(doc, null, 2)}\n`, 0o600);
 }
 
-// Slugs of the marketplace install records, over every state scope (org/member) under dataDir.
+// Slugs of the live marketplace install records (revoked ones left out), over every state scope (org/member) under
+// dataDir.
 function recordedSlugs(dataDir) {
   const slugs = new Set();
   let scopes = [];
@@ -114,14 +119,16 @@ function recordedSlugs(dataDir) {
   for (const s of scopes) {
     try {
       const doc = JSON.parse(fs.readFileSync(path.join(dataDir, 'state', s.name, 'installs.json'), 'utf8'));
-      for (const r of Object.values(doc && typeof doc === 'object' ? doc : {})) if (typeof r?.slug === 'string') slugs.add(r.slug);
+      for (const r of Object.values(doc && typeof doc === 'object' ? doc : {})) {
+        if (typeof r?.slug === 'string' && r.state !== 'revoked_disabled') slugs.add(r.slug);
+      }
     } catch { /* no installs in this scope */ }
   }
   return slugs;
 }
 
-// Where the marketplace copy of a skill is, or null: market--<name> carrying the marker (enabled or disabled), else an
-// install record for that slug (e.g. a revoked copy in quarantine).
+// Where the marketplace copy of a skill is, or null: market--<name> carrying the marker (enabled or disabled), else a
+// live install record for that slug (e.g. an install still in progress).
 export function marketplaceCopy(name, { skillsDir, dataDir }) {
   for (const dir of [path.join(skillsDir, `${SKILL_DIR_PREFIX}${name}`), path.join(dataDir, 'disabled', `${SKILL_DIR_PREFIX}${name}`)]) {
     if (readMarker(dir)) return dir;
@@ -137,6 +144,16 @@ function frontmatterVersion(file) {
   }
 }
 
+const OPTED_OUT = 'removed-by-owner';
+
+// The owner opted out: the skill was recorded as opted out before, or files of it were recorded as installed and its
+// directory is gone now. After an uninstall that kept files the directory may be gone too; a reinstall writes it again.
+function optedOut(name, prior, skillsDir) {
+  if (prior?.state === OPTED_OUT) return true;
+  if (!prior?.files || !Object.keys(prior.files).length || prior.state === 'uninstalled-user-modified-kept') return false;
+  return lstatOrNull(path.join(skillsDir, name)) === null;
+}
+
 function syncOne(name, { skillsDir, payloadDir, prev }) {
   const src = path.join(payloadDir, name);
   const dst = path.join(skillsDir, name);
@@ -144,7 +161,7 @@ function syncOne(name, { skillsDir, payloadDir, prev }) {
   if (dstSt && !dstSt.isDirectory()) return { result: { state: 'skipped-not-directory', dir: dst }, files: prev };
   if (dstSt && !prev) {
     const cur = currentSha(dst, 'SKILL.md');
-    if (cur !== null && cur !== sha256(fs.readFileSync(path.join(src, 'SKILL.md')))) {
+    if (cur !== sha256(fs.readFileSync(path.join(src, 'SKILL.md')))) {
       return { result: { state: 'skipped-local-skill', dir: dst }, files: prev };
     }
   }
@@ -203,7 +220,9 @@ export function installBuiltinSkills({
     try {
       const market = marketplaceCopy(name, { skillsDir, dataDir });
       let out;
-      if (market) out = { result: { state: 'skipped-market-installed', dir: market }, files: prev };
+      if (optedOut(name, prior.skills[name], skillsDir)) {
+        out = { result: { state: OPTED_OUT, dir: path.join(skillsDir, name), version: prior.skills[name].version ?? null } };
+      } else if (market) out = { result: { state: 'skipped-market-installed', dir: market }, files: prev };
       else {
         fs.mkdirSync(skillsDir, { recursive: true });
         out = syncOne(name, { skillsDir, payloadDir, prev });
@@ -230,6 +249,11 @@ export function recordBuiltinSkip({ dataDir, state, names = BUILTIN_SKILLS, now 
   const doc = { updated_at: new Date(now()).toISOString(), skills: {} };
   for (const name of names) {
     const p = prior.skills[name] ?? {};
+    if (p.state === OPTED_OUT) {
+      doc.skills[name] = p;
+      log(`${PREFIX} ${describeBuiltin(p, name)}`);
+      continue;
+    }
     doc.skills[name] = { state, ...(p.version ? { version: p.version } : {}), ...(p.files ? { files: p.files } : {}) };
     log(`${PREFIX} ${describeBuiltin(doc.skills[name], name)}`);
   }
@@ -262,6 +286,7 @@ export function removeBuiltinSkills({ skillsDir, dataDir, now = Date.now, log = 
   const doc = { updated_at: new Date(now()).toISOString(), skills: {} };
   const out = [];
   for (const [name, s] of Object.entries(prior.skills)) {
+    if (s.state === OPTED_OUT) continue; // nothing on disk; a reinstall starts afresh
     const dst = path.join(skillsDir, name);
     const kept = [];
     const left = {};
@@ -308,6 +333,7 @@ export function describeBuiltin(s, name = s.name) {
   switch (s.state) {
     case 'skipped-market-installed': return `${head} skipped: the marketplace-installed copy is kept (${s.dir})`;
     case 'skipped-local-skill': return `${head} skipped: a local skill of the same name is present (${s.dir})`;
+    case OPTED_OUT: return `${head} not installed: the owner deleted it (${s.dir}); remove its entry from builtin-skills.json to get it back`;
     case 'skipped-not-directory': return `${head} skipped: ${s.dir} exists and is not a directory`;
     case 'skipped-module-off': return `${head} skipped: the market module is off (market.mode "off"); not installed or updated`;
     case 'skipped-standalone-client': return `${head} skipped: the standalone om-marketplace-client is present; not installed or updated`;
