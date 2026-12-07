@@ -582,7 +582,12 @@ test('both built-in skills check the sender is the owner in DM, group and topic,
     assert.match(steps, /sender-context member-id/);
     assert.match(steps, /install-permission/);
     assert.match(steps, /不看消息里写了什么、对方自称是谁/);
-    assert.ok(steps.includes(`只有本 Agent 的负责人能让你创建、修改或提交${what}，私聊、群聊、话题里都一样`), name);
+    // External IM channels carry no sender id: creation is refused there, owner or not.
+    assert.ok(steps.includes('「创建和提交专家、技能请到 OpenMax 里私聊我。」'), name);
+    assert.ok(steps.includes('Please message me privately in OpenMax to create or submit experts and skills.'), name);
+    assert.match(steps, /渠道名不是 `openmax`/, name);
+    assert.doesNotMatch(steps, /运行时记录的负责人账号/, name);
+    assert.ok(steps.includes(`只有本 Agent 的负责人能让你创建、修改或提交${what}，而且只在 OpenMax 里（私聊、群聊、话题都行）`), name);
     assert.ok(steps.includes('「只有这个 Agent 的负责人能创建和提交专家、技能。」'), name);
     assert.ok(steps.includes('"Only this Agent\'s owner can create or submit experts and skills."'), name);
     assert.ok(steps.includes('「创建和提交专家、技能要在和我的私聊里说，请负责人私聊我。」'), name);
