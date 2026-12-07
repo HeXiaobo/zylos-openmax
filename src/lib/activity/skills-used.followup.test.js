@@ -239,14 +239,44 @@ test('two background tasks: one back → still waiting; both back → ready once
   assert.equal(after.follow.turns, 2);
 });
 
-test('the same task notifying twice counts once; a repeat inside a later wake-up turn does not make it foreign', () => {
+test('the same task notifying twice in one wake-up turn counts once', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), bgAgent(BG_B), turnEnd()]);
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), absorbedWake(BG_A), turnEnd(), idleWake(BG_B), skillRec('行程方案规划'), turnEnd()]);
+  const after = tickFollow(host);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
+  assert.equal(after.follow.turns, 2);
+});
+
+test('an ended task woken again from another message (SendMessage): its round is not credited to this message', () => {
+  // R3 repro: S starts A and B; A ends; S2 wakes A again, A's round uses a
+  // skill; B ends → S is complete WITHOUT that skill.
+  const host = makeHost();
+  const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), sendRec(), bgAgent(BG_A), bgAgent(BG_B), turnEnd()]);
+  follow(host, reg);
+  appendLog(host, [
+    idleWake(BG_A), sendRec(), turnEnd(),
+    userRec(inbound(S2)), toolRec('SendMessage', { to: `a${BG_A.slice(-6)}`, message: '再补一份周报' }), sendRec(S2), turnEnd(),
+    idleWake(BG_A), skillRec('weekly-report'), sendRec(S2), turnEnd(),
+  ]);
+  let after = tickFollow(host);
+  assert.equal(after.follow.result ?? null, null, 'B not back');
+  assert.equal(after.follow.abandoned ?? null, null, 'the re-woken round is skipped, not a reason to give up');
+  appendLog(host, [idleWake(BG_B), sendRec(), turnEnd()]);
+  after = tickFollow(host);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] }, 'weekly-report not credited to S');
+  assert.equal(after.follow.turns, 2);
+});
+
+test('an ended task woken again in the same round as a still-pending task of this message → given up (stays 已指定)', () => {
   const host = makeHost();
   const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), bgAgent(BG_B), turnEnd()]);
   follow(host, reg);
   appendLog(host, [idleWake(BG_A), turnEnd(), idleWake(BG_A), absorbedWake(BG_B), skillRec('行程方案规划'), turnEnd()]);
   const after = tickFollow(host);
-  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
-  assert.equal(after.follow.turns, 2);
+  assert.equal(after.follow.result ?? null, null);
+  assert.equal(after.follow.abandoned, 'woken_after_end');
 });
 
 test('a wake-up whose status is not completed (failed / killed) → given up', () => {

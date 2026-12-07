@@ -1137,6 +1137,10 @@ export function decideReport({ reg, outcome, replyMessageId, now = Date.now() })
 // that first report and the anchored log is read on, turn by turn:
 //   - a turn none of whose inputs is a wake-up of one of the message's calls
 //     is another input's turn: skipped (its skills are never credited);
+//   - a call that already ended notifying again was woken anew (SendMessage,
+//     possibly from another message): that notification is not a wake-up of
+//     this message — a turn with only such ones is skipped, one that also
+//     wakes a still-pending call of this message gives the follow up;
 //   - a turn with such a wake-up is a follow-up turn. It counts only when all
 //     its other inputs are other messages AND it used no skill, started no
 //     background work and had no degrading case (③: nothing can be credited
@@ -1205,7 +1209,7 @@ export function startFollow(reg, {
 
 function newFollowTurn() {
   return {
-    ours: [], done: [], foreign_wake: false, foreign_input: false, failed: false,
+    ours: [], done: [], foreign_wake: false, foreign_input: false, failed: false, reawoken: false,
     ids: [], reasons: [], bg_calls: [], bg_tasks: {}, bg_agents: [], bg_untracked: false, delegated: false,
   };
 }
@@ -1226,8 +1230,10 @@ function closeFollowTurn(reg) {
   const scan = reg.scan;
   const t = f.turn;
   f.turn = null;
-  if (t.ours.length === 0) return; // another input's turn
+  if (t.ours.length === 0) return; // another input's turn (or a re-woken call's only)
   const give = (why) => { f.abandoned = why; };
+  // A re-woken ended call's round mixed with this message's own: not separable.
+  if (t.reawoken) return give('woken_after_end');
   if (t.foreign_wake) return give('foreign_wake');
   if (t.failed) return give('task_not_completed');
   if (t.bg_untracked) return give('deferred_untracked');
@@ -1268,6 +1274,10 @@ function feedFollowEvents(reg, events, ctx) {
           const tasks = { ...(scan.bg_tasks ||= {}), ...t.bg_tasks };
           const mine = wakeCall(n, [...scan.bg_calls, ...t.bg_calls], tasks);
           if (!mine) { t.foreign_wake = true; continue; }
+          // A call that already ended (in an earlier turn) notifying again was
+          // woken anew — by SendMessage, possibly from another message's turn:
+          // that round is not this message's work.
+          if (scan.bg_done.includes(mine)) { t.reawoken = true; continue; }
           Object.assign(t.bg_tasks, tasks);
           if (!t.ours.includes(mine)) t.ours.push(mine);
           if (n.status !== 'completed') t.failed = true;
