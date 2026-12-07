@@ -65,6 +65,8 @@ def main():
         print("❌ slug 只能用小写字母、数字和单个连字符，≤64"); sys.exit(1)
     if slug.startswith(("zylos-", "market-")):
         print("❌ 不能以 zylos- 或 market- 开头"); sys.exit(1)
+    if slug in ("skill-builder", "expert-builder", "skill-creator", "expert-creator", "expert-manager"):
+        print(f"❌ {slug} 与平台内置技能重名，换一个"); sys.exit(1)
     base = a[a.index("--path") + 1] if "--path" in a else "skill-drafts"
     d = os.path.join(base, slug)
     if os.path.exists(d):

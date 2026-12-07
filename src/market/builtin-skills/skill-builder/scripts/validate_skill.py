@@ -7,7 +7,9 @@ Usage:
   python3 validate_skill.py --detect-lang <listing-info.json>   # only detect the language of the display text (zh / en / mixed)
 
 Checks: SKILL.md location and frontmatter (allowed keys, YAML subset, name/description/version), reserved names,
-inline commands, file count / size / paths, npm install hooks and lock files, .claude directory, symlinks;
+inline commands, file count / size / paths, npm install hooks and lock files, .claude directory, symlinks,
+files that may hold credentials (the names submit-skill refuses, service-account JSON keys), credentials in any text
+file, personal home paths (warning);
 with --meta the listing info (display name, description, at most 3 examples);
 the listing info may carry an optional language block i18n (display name, description and examples in the other
 language, see references/i18n.md), checked by the market's rules: language keys zh/en only, no empty block, only
@@ -27,7 +29,7 @@ RESERVED = set(("activity-monitor agent-market audio-gateway botshub browser che
                 "market-client ms-teams new-session openmax openmax-kb restart-claude scheduler shell telegram "
                 "thinking-patterns upgrade-claude web-console wechat wecom whatsapp zylos zylos-memory").split())
 # Names of the platform's built-in skills would collide; avoided as well
-AVOID = {"skill-creator", "expert-creator", "expert-manager"}
+AVOID = {"skill-creator", "expert-creator", "expert-manager", "expert-builder", "skill-builder"}
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$")
 KEYLINE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.-]{0,63}):(?:[ \t]+(.*)|)$")
@@ -39,6 +41,13 @@ DEPS = {"dependencies", "devdependencies", "optionaldependencies", "peerdependen
         "bundleddependencies", "overrides"}
 CREDS = [re.compile(p) for p in (r"sk-[A-Za-z0-9_\-]{16,}", r"AKIA[0-9A-Z]{16}", r"gh[pousr]_[A-Za-z0-9]{20,}",
                                  r"xox[abpr]-[A-Za-z0-9-]{10,}", r"-----BEGIN [A-Z ]*PRIVATE KEY")]
+# File names that usually hold credentials; submit-skill refuses a directory containing any of them (same list).
+SECRET_FILE = [re.compile(p, re.I) for p in (r"^\.env", r"\.pem$", r"\.key$", r"\.p12$", r"\.pfx$",
+                                             r"^id_(rsa|dsa|ecdsa|ed25519)", r"^\.npmrc$", r"^\.netrc$", r"^\.pypirc$",
+                                             r"^\.git-credentials$", r"^credentials(\..*)?$")]
+MAX_SCANNED_JSON = 1 << 20  # JSON files up to this size are read to find service-account keys whatever their name
+# A personal home directory or a credential store in it: not portable, and may point at private data.
+HOME_PATH = re.compile(r"(?<![\w.])(?:/home/[^/\s]+/|/Users/[^/\s]+/|[A-Za-z]:\\Users\\[^\\\s]+\\|~/\.(?:ssh|aws|gnupg|kube|docker|config/gcloud)\b)")
 
 errors, warns = [], []
 def err(m): errors.append(m)
@@ -98,6 +107,22 @@ def parse_frontmatter(path, rel):
     return fm
 
 
+def is_service_account_key(path):
+    try:
+        if os.path.getsize(path) > MAX_SCANNED_JSON: return False
+        v = json.load(open(path, encoding="utf-8"))
+    except Exception:
+        return False
+    return isinstance(v, dict) and v.get("type") == "service_account" and isinstance(v.get("private_key"), str)
+
+
+def scan_text(rel, txt):
+    """Credential and home-path scan of one text file, line by line."""
+    for i, line in enumerate(txt.split("\n"), 1):
+        if any(rx.search(line) for rx in CREDS): err(f"{rel}:{i}: 疑似密钥")
+        if HOME_PATH.search(line): warn(f"{rel}:{i}: 写了个人主目录路径或凭据目录（如 /home/<用户>/、~/.ssh），换成通用写法")
+
+
 def check_pkg(pkg):
     pkg = os.path.normpath(pkg)
     base = os.path.basename(pkg)
@@ -129,6 +154,8 @@ def check_pkg(pkg):
         name = os.path.basename(rel)
         p = os.path.join(pkg, rel)
         if name.lower() in LOCKS: err(f"{rel}: 不能有锁文件、.npmrc 或 binding.gyp")
+        if any(rx.search(name) for rx in SECRET_FILE) or (name.lower().endswith(".json") and is_service_account_key(p)):
+            err(f"{rel}: 可能存有凭据的文件（.env、*.pem、*.key、id_rsa、credentials、服务账号密钥等），移出技能目录"); continue
         if name.lower() == "package.json":
             try:
                 pj = json.load(open(p, encoding="utf-8"))
@@ -138,19 +165,23 @@ def check_pkg(pkg):
                 if pj.get("gypfile") not in (None, False): err(f"{rel}: gypfile 必须为 false")
             except Exception:
                 err(f"{rel}: 不是可读的 JSON 对象")
-        if rel.lower().endswith(".md"):
-            raw = open(p, "rb").read()
-            try:
-                txt = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                err(f"{rel}: 不是 UTF-8"); continue
-            if "\0" in txt: err(f"{rel}: 含 NUL")
+        is_md = rel.lower().endswith(".md")
+        raw = open(p, "rb").read()
+        try:
+            txt = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            if is_md: err(f"{rel}: 不是 UTF-8")
+            continue  # not text: nothing to scan
+        if "\0" in txt:
+            if is_md: err(f"{rel}: 含 NUL")
+            continue
+        scan_text(rel, txt)
+        if is_md:
             if "[待填" in txt: err(f"{rel}: 还有 [待填] 占位没写完")
             for i, line in enumerate(txt.split("\n"), 1):
                 for cand in (line, ARGPH.sub("", line)):
                     if any(rx.search(cand) for rx in INJECT):
                         err(f"{rel}:{i}: 内联命令写法（感叹号紧跟反引号或美元符，或代码围栏后紧跟 ! 或 $）"); break
-                if any(rx.search(line) for rx in CREDS): err(f"{rel}:{i}: 疑似密钥")
             if name.lower() == "skill.md":
                 f2 = parse_frontmatter(p, rel)
                 if rel == "SKILL.md": fm = f2
