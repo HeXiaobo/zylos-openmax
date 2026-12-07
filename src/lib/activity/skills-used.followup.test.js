@@ -249,34 +249,85 @@ test('the same task notifying twice in one wake-up turn counts once', () => {
   assert.equal(after.follow.turns, 2);
 });
 
+// A background agent woken again by SendMessage notifies in the runtime's real
+// shapes: task-id only, or the SendMessage call's own tool-use id — never the
+// original call's tool-use id.
+const TASK_A = 'a1f0c3e9b27d4a5c8';
+const TASK_B = 'a2e7d1b4c96f30a5d';
+const SEND_ID = 'toolu_01SendMsgToTripAgentA';
+const sendMessage = (to, id = SEND_ID) => toolRec('SendMessage', { to, message: '再补一份周报' }, id);
+const REWAKE_SHAPES = {
+  'task-id only': () => realWake({ taskId: TASK_A }),
+  'SendMessage tool-use id': () => realWake({ taskId: TASK_A, toolUseId: SEND_ID }),
+};
+/** First turn of S: picked skill used, background agents A and B launched (their results carry the task-ids). */
+const firstTurnAB = (host) => firstTurn(host, [
+  userRec(inbound()), skillRec('行程方案规划'), sendRec(),
+  bgAgent(BG_A), asyncLaunched(BG_A, TASK_A), bgAgent(BG_B), asyncLaunched(BG_B, TASK_B), turnEnd(),
+]);
+
 test('an ended task woken again from another message (SendMessage): its round is not credited to this message', () => {
-  // R3 repro: S starts A and B; A ends; S2 wakes A again, A's round uses a
-  // skill; B ends → S is complete WITHOUT that skill.
-  const host = makeHost();
-  const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), sendRec(), bgAgent(BG_A), bgAgent(BG_B), turnEnd()]);
-  follow(host, reg);
-  appendLog(host, [
-    idleWake(BG_A), sendRec(), turnEnd(),
-    userRec(inbound(S2)), toolRec('SendMessage', { to: `a${BG_A.slice(-6)}`, message: '再补一份周报' }), sendRec(S2), turnEnd(),
-    idleWake(BG_A), skillRec('weekly-report'), sendRec(S2), turnEnd(),
-  ]);
-  let after = tickFollow(host);
-  assert.equal(after.follow.result ?? null, null, 'B not back');
-  assert.equal(after.follow.abandoned ?? null, null, 'the re-woken round is skipped, not a reason to give up');
-  appendLog(host, [idleWake(BG_B), sendRec(), turnEnd()]);
-  after = tickFollow(host);
-  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] }, 'weekly-report not credited to S');
-  assert.equal(after.follow.turns, 2);
+  // S starts A and B; A ends; S2 wakes A again and A's round uses a skill; B
+  // ends → S is complete WITHOUT that skill.
+  for (const [shape, rewake] of Object.entries(REWAKE_SHAPES)) {
+    const host = makeHost();
+    const { reg } = firstTurnAB(host);
+    follow(host, reg);
+    appendLog(host, [
+      realWake({ taskId: TASK_A, toolUseId: BG_A }), sendRec(), turnEnd(),
+      userRec(inbound(S2)), sendMessage(TASK_A), sendRec(S2), turnEnd(),
+      rewake(), skillRec('weekly-report'), sendRec(S2), turnEnd(),
+    ]);
+    let after = tickFollow(host);
+    assert.equal(after.follow.result ?? null, null, `${shape}: B not back`);
+    assert.equal(after.follow.abandoned ?? null, null, `${shape}: the re-woken round is skipped, not a reason to give up`);
+    appendLog(host, [realWake({ taskId: TASK_B }), sendRec(), turnEnd()]);
+    after = tickFollow(host);
+    assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] }, `${shape}: weekly-report not credited to S`);
+    assert.equal(after.follow.turns, 2, shape);
+  }
 });
 
 test('an ended task woken again in the same round as a still-pending task of this message → given up (stays 已指定)', () => {
+  const why = { 'task-id only': 'woken_after_end', 'SendMessage tool-use id': 'foreign_wake' };
+  for (const [shape, rewake] of Object.entries(REWAKE_SHAPES)) {
+    const host = makeHost();
+    const { reg } = firstTurnAB(host);
+    follow(host, reg);
+    appendLog(host, [
+      realWake({ taskId: TASK_A, toolUseId: BG_A }), turnEnd(),
+      rewake(), realAbsorbed({ taskId: TASK_B }), skillRec('weekly-report'), turnEnd(),
+    ]);
+    const after = tickFollow(host);
+    assert.equal(after.follow.result ?? null, null, shape);
+    assert.equal(after.follow.abandoned, why[shape], shape);
+  }
+});
+
+test('another message\'s round sends a still-running task of this message more work (SendMessage) → given up (stays 已指定)', () => {
+  // A still runs; S2's round (skipped) hands A an extra task; A's final
+  // notification (task-id only) then ends a round doing S2's work too.
   const host = makeHost();
-  const { reg } = firstTurn(host, [userRec(inbound()), sendRec(), bgAgent(BG_A), bgAgent(BG_B), turnEnd()]);
+  const { reg } = firstTurn(host, [
+    userRec(inbound()), skillRec('行程方案规划'), sendRec(), bgAgent(BG_A), asyncLaunched(BG_A, TASK_A), turnEnd(),
+  ]);
   follow(host, reg);
-  appendLog(host, [idleWake(BG_A), turnEnd(), idleWake(BG_A), absorbedWake(BG_B), skillRec('行程方案规划'), turnEnd()]);
-  const after = tickFollow(host);
+  appendLog(host, [userRec(inbound(S2)), sendMessage(TASK_A), sendRec(S2), turnEnd()]);
+  let after = tickFollow(host);
   assert.equal(after.follow.result ?? null, null);
-  assert.equal(after.follow.abandoned, 'woken_after_end');
+  assert.equal(after.follow.abandoned, 'sent_to_pending');
+  // A SendMessage to some other agent in a skipped round changes nothing.
+  const host2 = makeHost();
+  const { reg: reg2 } = firstTurn(host2, [
+    userRec(inbound()), sendRec(), bgAgent(BG_A), asyncLaunched(BG_A, TASK_A), turnEnd(),
+  ]);
+  follow(host2, reg2);
+  appendLog(host2, [
+    userRec(inbound(S2)), sendMessage('a9999999999999999'), sendRec(S2), turnEnd(),
+    realWake({ taskId: TASK_A }), skillRec('行程方案规划'), turnEnd(),
+  ]);
+  after = tickFollow(host2);
+  assert.deepEqual(after.follow.result, { complete: true, skillIds: [PICK] });
 });
 
 test('a wake-up whose status is not completed (failed / killed) → given up', () => {

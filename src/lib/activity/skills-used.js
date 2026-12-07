@@ -1141,6 +1141,9 @@ export function decideReport({ reg, outcome, replyMessageId, now = Date.now() })
 //     possibly from another message): that notification is not a wake-up of
 //     this message — a turn with only such ones is skipped, one that also
 //     wakes a still-pending call of this message gives the follow up;
+//   - a skipped turn that sends one of the message's still-running calls more
+//     work (SendMessage to its task-id) gives the follow up: that call's later
+//     rounds may be the other input's work;
 //   - a turn with such a wake-up is a follow-up turn. It counts only when all
 //     its other inputs are other messages AND it used no skill, started no
 //     background work and had no degrading case (③: nothing can be credited
@@ -1209,7 +1212,7 @@ export function startFollow(reg, {
 
 function newFollowTurn() {
   return {
-    ours: [], done: [], foreign_wake: false, foreign_input: false, failed: false, reawoken: false,
+    ours: [], done: [], foreign_wake: false, foreign_input: false, failed: false, reawoken: false, sent_to: [],
     ids: [], reasons: [], bg_calls: [], bg_tasks: {}, bg_agents: [], bg_untracked: false, delegated: false,
   };
 }
@@ -1230,8 +1233,17 @@ function closeFollowTurn(reg) {
   const scan = reg.scan;
   const t = f.turn;
   f.turn = null;
-  if (t.ours.length === 0) return; // another input's turn (or a re-woken call's only)
   const give = (why) => { f.abandoned = why; };
+  if (t.ours.length === 0) {
+    // Another input's turn (or a re-woken call's only) — unless it handed one
+    // of this message's still-running calls more work (SendMessage to its
+    // task-id): that call's later rounds may then be the other input's work.
+    const pending = pendingCalls(scan);
+    const tasks = { ...(scan.bg_tasks || {}), ...t.bg_tasks };
+    const target = (to) => Object.hasOwn(tasks, to) && pending.includes(tasks[to]);
+    if ((t.sent_to || []).some(target)) return give('sent_to_pending');
+    return;
+  }
   // A re-woken ended call's round mixed with this message's own: not separable.
   if (t.reawoken) return give('woken_after_end');
   if (t.foreign_wake) return give('foreign_wake');
@@ -1297,7 +1309,11 @@ function feedFollowEvents(reg, events, ctx) {
       }
       continue;
     }
-    if (f.turn) applyWorkEvent(f.turn, ev, ctx);
+    if (!f.turn) continue;
+    if (ev.t === 'tool_start' && ev.name === 'SendMessage' && typeof ev.input?.to === 'string') {
+      (f.turn.sent_to ||= []).push(ev.input.to.trim());
+    }
+    applyWorkEvent(f.turn, ev, ctx);
   }
 }
 
