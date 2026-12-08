@@ -283,13 +283,13 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-270 | 441 | Session Groups and Sending | references/session-groups.md | moved | e91e53eae8e0 | - **Legacy thread endpoints** ('<id>\|thread:…\|parent:…', '[OPENMAX THR |
 | R-271 | 442 | Session Groups and Sending | references/session-groups.md | moved | b016dee10bba | - **Another org's conversation:** refuse a request to deliver across o |
 | R-272 | 443 | Session Groups and Sending | references/session-groups.md | moved | 828f6eea2dcd | - **Memory:** a fact other conversations will need (a decision, a pers |
-| R-273 | 447 | Topic Titles | references/comm-operations.md | moved | 22ef57a3a86a | A topic is a sub-conversation people open on a message (or as a new to |
-| R-274 | 449 | Topic Titles | references/comm-operations.md | moved | dcd3d7f10ae5 | - **When:** after your first reply in a sub-conversation, and again wh |
+| R-273 | 447 | Topic Titles | references/comm-operations.md | reworded | 22ef57a3a86a>37199798b0ad | A topic is a sub-conversation people open on a message (or as a new to |
+| R-274 | 449 | Topic Titles | references/comm-operations.md | reworded | dcd3d7f10ae5>881bbb13e4d9 | - **When:** after your first reply in a sub-conversation, and again wh |
 | R-275 | 450 | Topic Titles | references/comm-operations.md | moved | 78869303625c | - **Read the answer's 'code', not its status:** |
 | R-276 | 451 | Topic Titles | references/comm-operations.md | moved | f32a39ba3ace | - 'COMM_TOPIC_TITLE_SET_BY_USER': a person set this title. Theirs wins |
 | R-277 | 452 | Topic Titles | references/comm-operations.md | moved | 2b0f260becd6 | - 'SUBCONVERSATION_OWNER_NOT_ALLOWED': not a topic (an app's conversat |
 | R-278 | 453 | Topic Titles | references/comm-operations.md | moved | 758308a2c410 | - 'COMM_SUBCONVERSATION_ARCHIVED': the topic is read-only. Leave it. |
-| R-279 | 454 | Topic Titles | references/comm-operations.md | moved | 132d3a06f81c | - Anything else (another 4xx, a 5xx, no answer): skip it this time. Do |
+| R-279 | 454 | Topic Titles | references/comm-operations.md | reworded | 132d3a06f81c>daba89f2f024 | - Anything else (another 4xx, a 5xx, no answer): skip it this time. Do |
 | R-280 | 455 | Topic Titles | references/comm-operations.md | moved | 913197818a4f | - Set the title silently; do not mention it in the chat. |
 | R-281 | 456 | Topic Titles | references/comm-operations.md | moved | 4fc233bbe3bc | - Topics only. An ordinary DM or group has no topic title (renaming a  |
 | R-282 | 458 | Acting on External Apps / Accounts (Connections) — | SKILL.md | kept (also in reference) | 56d168181bce | Acting on External Apps / Accounts (Connections) — recognize this firs |

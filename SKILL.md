@@ -190,7 +190,7 @@ Any conversation other than your own is sent by its own thread (ask it by `inter
 
 ## Topic Titles
 
-A message carrying `<subconversation-context>` is a topic, or an app's own conversation (no title to set). After your first reply in a topic, set its title silently: [comm operations](references/comm-operations.md) ("Topic titles: when to set one").
+A message carrying `<subconversation-context>` is a topic, or an app's own conversation (no title to set). Title an untitled topic once, silently; retitle only if asked: [comm operations](references/comm-operations.md) ("Topic titles: when to set one").
 
 ## Acting on External Apps / Accounts (Connections) — recognize this first
 
