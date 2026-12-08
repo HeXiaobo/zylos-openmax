@@ -1123,12 +1123,18 @@ Moved verbatim from SKILL.md "Topic Titles" (#868).
 
 A topic is a sub-conversation people open on a message (or as a new topic in a DM with you); the topic list shows its title, and until someone sets one, the start of the root message. A message carrying `<subconversation-context>` is a sub-conversation: a topic, or an app's own conversation, which has no title for you to set. On a multi-session Core the `reply via` endpoint tells them apart (`|type:group-topic` / `|type:dm-topic` is a topic, `|type:sub` an app's conversation); otherwise you cannot tell beforehand, and the answer to the call does.
 
-- **When:** after your first reply in a sub-conversation, and again when the discussion clearly turns to a different subject. One phrase of at most 20 characters, in the conversation's language, naming the subject of the whole topic (with a root message, cover the root message too, not just the latest turn): `comm.set_topic_title {"conversationId":"<topic id>","title":"<phrase>"}`. The topic id is the conversation id at the start of the `reply via` endpoint.
+- **Only once, and only when the topic has no title yet.** After your first reply in a topic, read it first: `comm.get_conversation {"conversationId":"<topic id>"}`. The topic id is the conversation id at the start of the `reply via` endpoint. In `.data`:
+  - `context_owner_kind` is `app`: an app's own conversation. No title to set.
+  - `title_set_by` is present (`agent` or `user`): the topic already has a title, set by an Agent (you or another one) or by a person. Never change it.
+  - `title_set_by` is absent: nobody has set a title, and the topic list shows the start of the root message (`display_title`, its first 20 characters).
+- **Keep a root message that already reads as a title.** With no title set, look at the root message without a leading @mention. If it is at most 20 characters and reads like the name of a subject (e.g. "B Workflows"), set nothing. Set a title only when the root message cannot serve as one: a long sentence that gets cut off, only an attachment placeholder, a greeting such as "在吗" / "hi".
+- **The title:** one phrase of at most 20 characters, in the conversation's language, naming the subject of the whole topic (with a root message, cover the root message too, not just the latest turn): `comm.set_topic_title {"conversationId":"<topic id>","title":"<phrase>"}`.
+- **Never retitle on your own.** A topic that moves on to another subject keeps its title; so does one that another Agent titled. The only exception is an explicit request: someone in the topic asks for a new title ("rename this topic to X"), or the group's owner gave you a title rule for that group (follow the rule). Then set it, whoever set the current title; a requested title over 20 characters becomes its abbreviation. A title a person set stays protected by the platform (`COMM_TOPIC_TITLE_SET_BY_USER` below).
 - **Read the answer's `code`, not its status:**
   - `COMM_TOPIC_TITLE_SET_BY_USER`: a person set this title. Theirs wins; never retitle this topic again.
   - `SUBCONVERSATION_OWNER_NOT_ALLOWED`: not a topic (an app's conversation). Never call it for this conversation again.
   - `COMM_SUBCONVERSATION_ARCHIVED`: the topic is read-only. Leave it.
-  - Anything else (another 4xx, a 5xx, no answer): skip it this time. Do not retry or reword; the next clear change of subject is the next chance.
+  - Anything else (another 4xx, a 5xx, no answer): skip it this time. Do not retry or reword now; if `title_set_by` is still absent at your next reply in this topic, that is the next chance.
 - Set the title silently; do not mention it in the chat.
 - Topics only. An ordinary DM or group has no topic title (renaming a group is `comm.update_group`, and only when someone asks for it).
 
