@@ -42,8 +42,10 @@ after(() => { globalThis.fetch = realFetch; fs.rmSync(HOME, { recursive: true, f
 
 test('listeners fire once when an empty self.member_id is written back', async () => {
   const seen = [];
-  const off = onMemberIdWriteBack((orgId, memberId) => seen.push([orgId, memberId]));
+  // Registered first, so the assertion below proves a throwing listener does
+  // not stop the ones registered after it (#359 R2 P3-3).
   const throwing = onMemberIdWriteBack(() => { throw new Error('listener boom'); });
+  const off = onMemberIdWriteBack((orgId, memberId) => seen.push([orgId, memberId]));
   await exchange(ORG);
   assert.equal(JSON.parse(fs.readFileSync(CONFIG, 'utf8')).orgs.acme.self.member_id, MEMBER);
   assert.deepEqual(seen, [[ORG, MEMBER]]); // a throwing listener does not stop the others

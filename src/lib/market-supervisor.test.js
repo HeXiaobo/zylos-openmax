@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import {
-  childEnv, createMarketSupervisor, EXIT_CONFIG, EXIT_GUARDED, IPC_SYNC, IPC_SYNC_DONE, MarketNotRunningError,
+  childEnv, createMarketSupervisor, hasSelfMemberId, EXIT_CONFIG, EXIT_GUARDED, IPC_SYNC, IPC_SYNC_DONE, MarketNotRunningError,
 } from './market-supervisor.js';
 
 let pidSeq = 1000;
@@ -258,4 +259,25 @@ test('requestSync rejects when not running, on timeout, and on child exit', asyn
   const e = sup.requestSync();
   children[0].exit(1);
   await assert.rejects(e, MarketNotRunningError);
+});
+
+test('hasSelfMemberId: true only when some org has a non-empty self.member_id', () => {
+  assert.equal(hasSelfMemberId(undefined), false);
+  assert.equal(hasSelfMemberId({}), false);
+  assert.equal(hasSelfMemberId({ orgs: { a: {} } }), false);
+  assert.equal(hasSelfMemberId({ orgs: { a: { self: { member_id: '' } } } }), false);
+  assert.equal(hasSelfMemberId({ orgs: { a: { self: { member_id: '  ' } } } }), false);
+  assert.equal(hasSelfMemberId({ orgs: { a: { self: { member_id: '' } }, b: { self: { member_id: 'm-1' } } } }), true);
+});
+
+// Wiring in src/comm-bridge.js (#359 R2 P3-2): the in-process write-back
+// listener and the config watcher (write-back from another process) both
+// call retryConfig. Removing either line must fail a test.
+test('comm-bridge wires retryConfig to the member_id write-back and the config watcher', () => {
+  const src = fs.readFileSync(new URL('../comm-bridge.js', import.meta.url), 'utf8');
+  assert.match(src, /onMemberIdWriteBack\(\(\) => marketSupervisor\.retryConfig\(/);
+  const watcher = src.slice(src.indexOf('watchConfig((next) => {'));
+  assert.ok(watcher.length > 0 && src.includes('watchConfig((next) => {'), 'watchConfig callback present');
+  const body = watcher.slice(0, watcher.indexOf('\n});'));
+  assert.match(body, /if \(hasSelfMemberId\(next\)\) marketSupervisor\.retryConfig\(/);
 });

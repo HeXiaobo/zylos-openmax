@@ -66,7 +66,7 @@ import { findPendingQuestion } from './lib/pending-question.js';
 import { recordConfirmReceipt, scanExpiredConfirmCards, expiredCardNotice } from './lib/connector-confirm.js';
 import { createConnectResultQueue, CONNECT_RESULT_RESEND_INTERVAL_MS } from './lib/connect-result-queue.js';
 import { createOnlineReporter } from './lib/online-report.js';
-import { createMarketSupervisor } from './lib/market-supervisor.js';
+import { createMarketSupervisor, hasSelfMemberId } from './lib/market-supervisor.js';
 import { createMarketSyncController, handleMarketSyncEvent, MARKET_SYNC_EVENT } from './lib/market-sync.js';
 import { createDefaultReadinessGate, createGatedOnlineReporter } from './lib/agent-readiness.js';
 import { createReadinessTrigger } from './lib/readiness-trigger.js';
@@ -2813,6 +2813,10 @@ watchConfig((next) => {
       ownerUpdates += 1;
     }
   }
+  // A token exchange in another process (e.g. the CLI) writes self.member_id
+  // back to config.json without notifying this one; the file watcher is how
+  // the market module leaves 'config-error' then (#359 R2 P3-1).
+  if (hasSelfMemberId(next)) marketSupervisor.retryConfig('config.json changed');
   log(
     `config reloaded — applied access updates to ${accessUpdates} org(s), ` +
     `owner updates to ${ownerUpdates} org(s); ` +
