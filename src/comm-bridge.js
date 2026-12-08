@@ -70,7 +70,7 @@ import { createMarketSupervisor } from './lib/market-supervisor.js';
 import { createMarketSyncController, handleMarketSyncEvent, MARKET_SYNC_EVENT } from './lib/market-sync.js';
 import { createDefaultReadinessGate, createGatedOnlineReporter } from './lib/agent-readiness.js';
 import { createReadinessTrigger } from './lib/readiness-trigger.js';
-import { getAccessToken, getWsTicket, invalidate as invalidateToken } from './lib/token.js';
+import { getAccessToken, getWsTicket, invalidate as invalidateToken, onMemberIdWriteBack } from './lib/token.js';
 import fs from 'fs';
 import { loadOrgSession, saveOrgSession, RUNTIME_DIR } from './lib/session.js';
 import { decideOpenPath, canCatchUp, isBootstrappedFor, beginRebindReplay, markBootstrappedIfCompleted, recordSeqOrReleaseId, routeSync } from './lib/sync-bootstrap.js';
@@ -2357,6 +2357,9 @@ function periodicSync() {
 // Embedded market module (src/market), run as a forked child. Machine-wide
 // (one per host), shared by all orgs. Started once the org pool boots.
 const marketSupervisor = createMarketSupervisor({ log, warn });
+// A fresh self-hosted install has no self.member_id until the first token
+// exchange writes it back; the module exits 78 without it (#359 R1 P2).
+onMemberIdWriteBack(() => marketSupervisor.retryConfig('self.member_id was written back'));
 
 const marketSync = createMarketSyncController({
   log,

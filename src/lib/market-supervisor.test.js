@@ -110,6 +110,43 @@ test('EXIT_CONFIG does not restart', () => {
   assert.equal(sup.status().state, 'config-error');
 });
 
+test('retryConfig starts the module again after EXIT_CONFIG (#359 R1 P2)', () => {
+  const { sup, children, forks } = setup();
+  assert.equal(sup.retryConfig('x'), false); // idle: no-op
+  sup.start();
+  children[0].exit(EXIT_CONFIG);
+  assert.equal(sup.status().state, 'config-error');
+  assert.equal(sup.retryConfig('self.member_id was written back'), true);
+  assert.equal(forks.length, 2);
+  assert.equal(sup.status().state, 'running');
+  assert.equal(sup.retryConfig('again'), false); // running child: no new fork
+  assert.equal(forks.length, 2);
+});
+
+test('retryConfig while the child runs makes a following EXIT_CONFIG respawn once', () => {
+  const { sup, children, forks, clock } = setup();
+  sup.start();
+  sup.retryConfig('self.member_id was written back');
+  children[0].exit(EXIT_CONFIG);
+  assert.equal(forks.length, 2);
+  assert.equal(sup.status().state, 'running');
+  // The flag is consumed: a second configuration error stays down.
+  children[1].exit(EXIT_CONFIG);
+  clock.advance(60_000);
+  assert.equal(forks.length, 2);
+  assert.equal(sup.status().state, 'config-error');
+});
+
+test('retryConfig is a no-op after stop', async () => {
+  const { sup, children, forks } = setup();
+  sup.start();
+  const stopped = sup.stop();
+  children[0].exit(null, 'SIGTERM');
+  await stopped;
+  assert.equal(sup.retryConfig('x'), false);
+  assert.equal(forks.length, 1);
+});
+
 test('EXIT_GUARDED re-checks after guardRecheckMs and never counts as unstable', () => {
   const { sup, children, forks, clock, logs } = setup({ sup: { guardRecheckMs: 600_000, maxRestarts: 2 } });
   sup.start();

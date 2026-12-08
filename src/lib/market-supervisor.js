@@ -7,7 +7,8 @@
  * - A crash restarts it after restartDelayMs. Crashes within minUptimeMs of
  *   the start count as unstable; after maxRestarts unstable crashes in a row
  *   it stays down (same limits as the standalone client's pm2 entry:
- *   max_restarts 10, restart_delay 5 s). EXIT_CONFIG (78) never restarts.
+ *   max_restarts 10, restart_delay 5 s). EXIT_CONFIG (78) never restarts on
+ *   its own; retryConfig() starts it again once the config may have changed.
  * - EXIT_GUARDED (75): the module found the standalone om-marketplace-client
  *   (installed, pm2 process or state lock) and stayed off. State 'guarded';
  *   re-forked after guardRecheckMs (10 min) and not counted as unstable.
@@ -86,6 +87,7 @@ export function createMarketSupervisor({
   let startedAt = 0;
   let unstable = 0;
   let restartTimer = null;
+  let configChanged = null; // reason string set by retryConfig() while a child runs
   let stopping = false;
   let lastExit = null;
   let state = 'idle'; // idle | running | waiting-restart | guarded | gave-up | config-error | stopped
@@ -125,6 +127,14 @@ export function createMarketSupervisor({
     lastExit = { code, signal, at: now() };
     failPending(new MarketNotRunningError('market module exited before the sync finished'));
     if (stopping) return;
+    const changed = configChanged;
+    configChanged = null;
+    if (code === EXIT_CONFIG && changed) {
+      unstable = 0;
+      log(`market: module exited with a configuration error (${EXIT_CONFIG}), but ${changed}; starting it again`);
+      spawn();
+      return;
+    }
     if (code === EXIT_CONFIG) {
       state = 'config-error';
       warn(`market: module exited with a configuration error (${EXIT_CONFIG}); not restarting`);
@@ -207,6 +217,24 @@ export function createMarketSupervisor({
         });
         try { proc.kill('SIGTERM'); } catch { clearTimer(kill); resolve(); }
       });
+    },
+
+    // Starts the module again after a configuration error once the config may
+    // have changed (e.g. self.member_id written back after the first token
+    // exchange on a fresh install; #359 R1 P2). No-op in any other state.
+    retryConfig(reason = 'configuration changed') {
+      if (stopping) return false;
+      if (child) {
+        // The running child may have read the old config; if it exits with a
+        // configuration error, start it again instead of staying down.
+        configChanged = reason;
+        return false;
+      }
+      if (state !== 'config-error' || restartTimer) return false;
+      log(`market: ${reason}; starting the module again`);
+      unstable = 0;
+      spawn();
+      return true;
     },
 
     requestSync({ timeoutMs = 60_000 } = {}) {
