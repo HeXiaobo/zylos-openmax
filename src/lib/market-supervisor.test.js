@@ -261,13 +261,17 @@ test('requestSync rejects when not running, on timeout, and on child exit', asyn
   await assert.rejects(e, MarketNotRunningError);
 });
 
-test('hasSelfMemberId: true only when some org has a non-empty self.member_id', () => {
+test('hasSelfMemberId: true only when an enabled org has a non-empty self.member_id', () => {
+  const org = (extra) => ({ org_id: 'o-1', ...extra });
   assert.equal(hasSelfMemberId(undefined), false);
   assert.equal(hasSelfMemberId({}), false);
-  assert.equal(hasSelfMemberId({ orgs: { a: {} } }), false);
-  assert.equal(hasSelfMemberId({ orgs: { a: { self: { member_id: '' } } } }), false);
-  assert.equal(hasSelfMemberId({ orgs: { a: { self: { member_id: '  ' } } } }), false);
-  assert.equal(hasSelfMemberId({ orgs: { a: { self: { member_id: '' } }, b: { self: { member_id: 'm-1' } } } }), true);
+  assert.equal(hasSelfMemberId({ orgs: { a: org() } }), false);
+  assert.equal(hasSelfMemberId({ orgs: { a: org({ self: { member_id: '' } }) } }), false);
+  assert.equal(hasSelfMemberId({ orgs: { a: org({ self: { member_id: '  ' } }) } }), false);
+  // Disabled or org_id-less orgs are not read by the module, so they do not count (#359 R3 P3-3).
+  assert.equal(hasSelfMemberId({ orgs: { a: org({ enabled: false, self: { member_id: 'm-1' } }) } }), false);
+  assert.equal(hasSelfMemberId({ orgs: { a: { self: { member_id: 'm-1' } } } }), false);
+  assert.equal(hasSelfMemberId({ orgs: { a: org({ self: { member_id: '' } }), b: org({ self: { member_id: 'm-1' } }) } }), true);
 });
 
 // Wiring in src/comm-bridge.js (#359 R2 P3-2): the in-process write-back
@@ -275,9 +279,10 @@ test('hasSelfMemberId: true only when some org has a non-empty self.member_id', 
 // call retryConfig. Removing either line must fail a test.
 test('comm-bridge wires retryConfig to the member_id write-back and the config watcher', () => {
   const src = fs.readFileSync(new URL('../comm-bridge.js', import.meta.url), 'utf8');
-  assert.match(src, /onMemberIdWriteBack\(\(\) => marketSupervisor\.retryConfig\(/);
+  // Anchored to the start of the line, so a commented-out call fails too (#359 R3 P3-2).
+  assert.match(src, /^onMemberIdWriteBack\(\(\) => marketSupervisor\.retryConfig\(/m);
   const watcher = src.slice(src.indexOf('watchConfig((next) => {'));
   assert.ok(watcher.length > 0 && src.includes('watchConfig((next) => {'), 'watchConfig callback present');
   const body = watcher.slice(0, watcher.indexOf('\n});'));
-  assert.match(body, /if \(hasSelfMemberId\(next\)\) marketSupervisor\.retryConfig\(/);
+  assert.match(body, /^ {2}if \(hasSelfMemberId\(next\)\) marketSupervisor\.retryConfig\(/m);
 });

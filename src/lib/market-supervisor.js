@@ -36,10 +36,13 @@ export const SUPERVISED_ENV = 'OPENMAX_MARKET_SUPERVISED';
 // Never hand credentials to the child through its environment; it reads the openmax config itself.
 const ENV_DENY_RE = /COCO_|API_KEY|TOKEN|SECRET|PASSWORD/i;
 
-// True when some org in an openmax config has a non-empty self.member_id,
-// i.e. the market module's configuration requirement may now be met.
+// True when some enabled org (the ones the market module reads: enabled !==
+// false and an org_id) has a non-empty self.member_id, i.e. the module's
+// configuration requirement may now be met.
 export function hasSelfMemberId(config) {
-  return Object.values(config?.orgs || {}).some(o => typeof o?.self?.member_id === 'string' && o.self.member_id.trim() !== '');
+  return Object.values(config?.orgs || {}).some(o =>
+    o?.enabled !== false && o?.org_id
+    && typeof o?.self?.member_id === 'string' && o.self.member_id.trim() !== '');
 }
 
 export function childEnv(env) {
