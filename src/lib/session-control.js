@@ -3,9 +3,10 @@ import path from 'node:path';
 import { execFile as defaultExecFile } from 'node:child_process';
 import { isSandboxed, postSandboxHost, zylosDir } from './sandbox.js';
 
-export function readCoreSettings(home = process.env.HOME || '') {
+export function readCoreSettings(home) {
+  const root = home === undefined ? zylosDir(process.env, process.env.HOME || '') : path.join(home, 'zylos');
   try {
-    return JSON.parse(fs.readFileSync(path.join(zylosDir(process.env, home), '.zylos/config.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(path.join(root, '.zylos/config.json'), 'utf8'));
   } catch {
     return null;
   }

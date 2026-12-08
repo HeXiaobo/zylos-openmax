@@ -69,6 +69,8 @@ function run(home, command, params, apiUrl) {
       env: {
         ...process.env,
         HOME: home,
+        ZYLOS_DIR: path.join(home, 'zylos'),
+        ZYLOS_DATA_DIR: path.join(home, 'zylos/components/openmax'),
         COCO_API_URL: apiUrl,
         COCO_AUTH_TOKEN: 'test-token',
         COCO_ORG_ID: 'org-1',

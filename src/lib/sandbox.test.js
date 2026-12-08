@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
@@ -9,7 +10,7 @@ import { createDashboardClient } from './dashboard-client.js';
 import { handleImOwnerNotice, refreshOwnerEndpoint } from './im-owner-notice.js';
 import { createMetricsReporter } from './metrics-reporter.js';
 import { isSandboxed, openmaxDataDir, postSandboxHost, zylosDir } from './sandbox.js';
-import { enqueueControl } from './session-control.js';
+import { enqueueControl, readCoreSettings } from './session-control.js';
 
 const unexpected = () => assert.fail('unexpected dependency call');
 
@@ -35,6 +36,30 @@ test('component paths prefer the sandbox mounts and Dashboard uses its fixed por
   assert.equal(openmaxDataDir({ HOME: '/home/agent' }), '/home/agent/zylos/components/openmax');
   assert.equal(getDashboardPort({ sandboxed, zylosDir: '/path/that/need/not/exist' }), 18765);
   assert.equal(getDashboardPort({ sandboxed: false, zylosDir: '/path/that/need/not/exist' }), 3470);
+});
+
+test('explicit home overrides the environment for Dashboard and Core settings', (t) => {
+  const originalRoot = process.env.ZYLOS_DIR;
+  process.env.ZYLOS_DIR = '/managed';
+  t.after(() => {
+    if (originalRoot === undefined) delete process.env.ZYLOS_DIR;
+    else process.env.ZYLOS_DIR = originalRoot;
+  });
+
+  const fixtures = new Map([
+    ['/fixture/zylos/components/dashboard/config.json', { port: 4321 }],
+    ['/fixture/zylos/.zylos/config.json', { session_mode: 'multi' }],
+    ['/managed/components/dashboard/config.json', { port: 5432 }],
+    ['/managed/.zylos/config.json', { session_mode: 'single' }],
+  ]);
+  const readFile = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    return fixtures.has(file) ? JSON.stringify(fixtures.get(file)) : readFile(file, ...args);
+  });
+  assert.equal(getDashboardPort({ home: '/fixture', sandboxed: false }), 4321);
+  assert.equal(readCoreSettings('/fixture').session_mode, 'multi');
+  assert.equal(getDashboardPort({ sandboxed: false }), 5432);
+  assert.equal(readCoreSettings().session_mode, 'single');
 });
 
 test('a denied sandbox Dashboard read never exchanges or provisions credentials', async () => {

@@ -15,6 +15,8 @@ import { test, beforeEach, afterEach, after, mock } from 'node:test';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'token-stale-'));
 process.env.HOME = HOME;
+process.env.ZYLOS_DIR = path.join(HOME, 'zylos');
+process.env.ZYLOS_DATA_DIR = path.join(HOME, 'zylos/components/openmax');
 process.env.COCO_API_KEY = 'cwsk_test';
 process.env.COCO_API_URL = 'http://127.0.0.1:65535';
 process.env.COCO_RPC_LOG = '0';

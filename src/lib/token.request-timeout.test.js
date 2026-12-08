@@ -27,6 +27,8 @@ fs.writeFileSync(path.join(compDir, 'runtime/tokens', `${ORG}.json`), JSON.strin
   refresh_token_expires_at: Date.now() + 86_400_000,
 }));
 process.env.HOME = home;
+process.env.ZYLOS_DIR = path.join(home, 'zylos');
+process.env.ZYLOS_DATA_DIR = path.join(home, 'zylos/components/openmax');
 process.env.COCO_RPC_LOG = '0';
 delete process.env.COCO_API_KEY;
 

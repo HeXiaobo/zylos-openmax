@@ -14,6 +14,8 @@ const configPath = path.join(compDir, 'config.json');
 fs.mkdirSync(compDir, { recursive: true });
 fs.writeFileSync(configPath, JSON.stringify({ agent: { api_key: 'cwsk_test' }, orgs: {} }));
 process.env.HOME = home;
+process.env.ZYLOS_DIR = path.join(home, 'zylos');
+process.env.ZYLOS_DATA_DIR = path.join(home, 'zylos/components/openmax');
 
 const { watchConfig, updateConfig } = await import('./config.js');
 

@@ -15,7 +15,7 @@ const cli = fileURLToPath(new URL('./as.js', import.meta.url));
 
 function setupHome() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'as-download-'));
-  const compDir = path.join(home, 'zylos/components/openmax');
+  const compDir = path.join(home, 'component-data');
   fs.mkdirSync(path.join(compDir, 'runtime/connect'), { recursive: true });
   fs.writeFileSync(path.join(compDir, 'config.json'), JSON.stringify({
     orgs: { 'org-1': { enabled: true, org_id: 'org-1', org_name: 'Alpha', self: { member_id: 'm-1' } } },
@@ -91,6 +91,8 @@ function run(home, command, params, apiUrl) {
       env: {
         ...process.env,
         HOME: home,
+        ZYLOS_DIR: path.join(home, 'zylos'),
+        ZYLOS_DATA_DIR: path.join(home, 'component-data'),
         COCO_API_URL: apiUrl,
         COCO_AUTH_TOKEN: 'test-token',
         COCO_ORG_ID: 'org-1',
@@ -111,7 +113,7 @@ test('as.download follows the platform link redirect and saves the object locall
     assert.equal(r.code, 0, r.stderr);
     const { localPath } = JSON.parse(r.stdout);
     assert.equal(fs.readFileSync(localPath, 'utf8'), 'hello');
-    assert.equal(path.basename(localPath), 'report.txt');
+    assert.equal(localPath, path.join(home, 'component-data/media/report.txt'));
     assert.equal(core.log.resolves, 1);
     assert.deepEqual(core.log.redeems, ['t1']);
   } finally {

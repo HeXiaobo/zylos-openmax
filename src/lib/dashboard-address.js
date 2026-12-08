@@ -6,7 +6,7 @@ import { isSandboxed, zylosDir as resolveZylosDir } from './sandbox.js';
 export const SANDBOX_DASHBOARD_PORT = 18765;
 
 /** The existing Dashboard component config is the shared local address source. */
-export function getDashboardPort({ home, zylosDir = resolveZylosDir(process.env, home), sandboxed = isSandboxed() } = {}) {
+export function getDashboardPort({ home, zylosDir = home === undefined ? resolveZylosDir() : path.join(home, 'zylos'), sandboxed = isSandboxed() } = {}) {
   if (sandboxed) return SANDBOX_DASHBOARD_PORT;
   try {
     const config = JSON.parse(fs.readFileSync(path.join(zylosDir, 'components/dashboard/config.json'), 'utf8'));

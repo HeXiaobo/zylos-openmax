@@ -9,6 +9,8 @@ import path from 'node:path';
 // real component data dir. Must be set before importing the module under test.
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'zom-grouphist-'));
 process.env.HOME = tmpHome;
+process.env.ZYLOS_DIR = path.join(tmpHome, 'zylos');
+process.env.ZYLOS_DATA_DIR = path.join(tmpHome, 'zylos/components/openmax');
 const LOGS_DIR = path.join(tmpHome, 'zylos/components/openmax/runtime/group-logs');
 const { logAndRecord, getHistory, ensureReplay, setLimits } = await import('./group-history.js');
 
