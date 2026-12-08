@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import {
   resolveActionDef,
   validateParams,
+  validateEnums,
   assembleRequest,
   canonicalAuthScheme,
   isTokenRefreshable,
@@ -197,6 +198,81 @@ test('O1 sendDirect: an under-cap streamed body parses to JSON (streaming path)'
   const { impl } = fakeFetch({ status: 200, body: { hello: 'world' } });
   const out = await sendDirect(assembleRequest(GMAIL_GET, { id: '1' }, 'T'), { fetchImpl: impl });
   assert.deepEqual(out.body, { hello: 'world' });
+});
+
+// An action whose catalog input_schema arrives as JSON TEXT and declares an
+// enum (shape of shopee_ads edit_manual_product_ads: stop / delete live in a
+// separate [IRREVERSIBLE] action on the same path).
+const ENUM_EDIT = {
+  toolkit: 'ads-campaign',
+  action: 'edit',
+  method: 'POST',
+  url_template: 'https://ads.example.test/api/edit',
+  input_schema: JSON.stringify({
+    type: 'object',
+    properties: {
+      campaign_id: { type: 'integer' },
+      edit_action: { type: 'string', enum: ['pause', 'resume', 'change_budget'] },
+      tags: { type: 'array', items: { type: 'string', enum: ['a', 'b'] } },
+      mode: { enum: [1, null, { k: 'v' }] },
+    },
+    required: ['campaign_id', 'edit_action'],
+  }),
+};
+
+test('EN validateEnums: refuses a value outside a declared enum (schema text or object)', () => {
+  assert.equal(validateEnums({ campaign_id: 1, edit_action: 'pause' }, ENUM_EDIT.input_schema).ok, true);
+  const bad = validateEnums({ campaign_id: 1, edit_action: 'delete' }, ENUM_EDIT.input_schema);
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors[0], /param "edit_action" must be one of "pause", "resume", "change_budget", got "delete"/);
+  assert.equal(validateEnums({ edit_action: 'delete' }, JSON.parse(ENUM_EDIT.input_schema)).ok, false, 'object schema too');
+  assert.equal(validateEnums({ edit_action: 'Pause' }, ENUM_EDIT.input_schema).ok, false, 'case-sensitive, like JSON Schema');
+});
+
+test('EN validateEnums: array items enum, object / null enum members, absent values', () => {
+  assert.equal(validateEnums({ tags: ['a', 'b'] }, ENUM_EDIT.input_schema).ok, true);
+  const bad = validateEnums({ tags: ['a', 'x'] }, ENUM_EDIT.input_schema);
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors[0], /param "tags\[1\]" must be one of "a", "b", got "x"/);
+  assert.equal(validateEnums({ mode: { k: 'v' } }, ENUM_EDIT.input_schema).ok, true);
+  assert.equal(validateEnums({ mode: 2 }, ENUM_EDIT.input_schema).ok, false);
+  assert.equal(validateEnums({}, ENUM_EDIT.input_schema).ok, true, 'absent: required is validateParams\' job');
+  assert.equal(validateEnums({ edit_action: null }, ENUM_EDIT.input_schema).ok, true, 'null not checked');
+  assert.equal(validateEnums({ other: 'x' }, ENUM_EDIT.input_schema).ok, true, 'undeclared params not checked');
+});
+
+test('EN validateEnums: no / empty / malformed schema or enum-less properties → no check', () => {
+  assert.equal(validateEnums({ edit_action: 'delete' }, '').ok, true);
+  assert.equal(validateEnums({ edit_action: 'delete' }, '{not json').ok, true);
+  assert.equal(validateEnums({ edit_action: 'delete' }, null).ok, true);
+  assert.equal(validateEnums({ raw: 'anything' }, GMAIL_SEND.input_schema).ok, true);
+  assert.equal(validateEnums({ x: 'y' }, JSON.stringify({ properties: { x: { type: 'string', enum: [] } } })).ok, true, 'empty enum ignored');
+});
+
+test('EN invokeDirect: a legacy action (no request_spec, schema text) with an out-of-enum value is refused before any send', async () => {
+  const { impl, calls } = fakeFetch({ status: 200, body: { ok: true } });
+  await assert.rejects(
+    invokeDirect(
+      {
+        orgId: 'o', connection: { id: 'c', applicationId: 'a' }, actionSlug: 'ads-campaign/edit',
+        params: { campaign_id: 1, edit_action: 'delete' }, catalog: [ENUM_EDIT],
+        credential: { credential_mode: 'direct', access_token: 'T' },
+      },
+      { fetchImpl: impl, audit: quietAudit },
+    ),
+    (err) => err.status === 400 && /edit_action" must be one of/.test(err.message),
+  );
+  assert.equal(calls.length, 0, 'nothing sent');
+  // An allowed value still goes out unchanged.
+  await invokeDirect(
+    {
+      orgId: 'o', connection: { id: 'c', applicationId: 'a' }, actionSlug: 'ads-campaign/edit',
+      params: { campaign_id: 1, edit_action: 'pause' }, catalog: [ENUM_EDIT],
+      credential: { credential_mode: 'direct', access_token: 'T' },
+    },
+    { fetchImpl: impl, audit: quietAudit },
+  );
+  assert.equal(calls.length, 1);
 });
 
 test('O1 validateParams: enforces required + declared types, lenient on unknowns', () => {

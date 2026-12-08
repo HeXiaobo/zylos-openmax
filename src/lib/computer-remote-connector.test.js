@@ -37,6 +37,8 @@ const latestRelease = 'https://api.github.com/repos/zylos-ai/zylos-computer-remo
 const release = (tag_name, fields = {}) => Response.json({ tag_name, draft: false, prerelease: false, ...fields });
 const core = `/api/v1/connect/computer-use/connections/${bindingId}`;
 const ids = { connection_id: bindingId, request_id: requestId };
+const unpairReports = `${local}/unpair-reports`;
+const unpairReport = { ...ids, device_id: deviceId };
 const componentMissing = () => Object.assign(new Error('not installed'), {
   stderr: 'Error: Component "computer-remote" is not installed.',
 });
@@ -96,7 +98,7 @@ test('reuses a healthy Remote, verifies the public route, and reports a credenti
   assert.equal(calls.fetch[0][1].redirect, 'error');
   assert.deepEqual(calls.remote, [
     ['GET', '/v1/health'],
-    ['POST', local, { ...ids, public_key: publicKey, device_name: 'Test Mac' }],
+    ['POST', local, { ...ids, org_id: orgId, public_key: publicKey, device_name: 'Test Mac' }],
   ]);
   assert.deepEqual(calls.queue, [{ ...meta, kind: 'computer-connected', status: 'pending' }]);
   assert.deepEqual(calls.post[0].slice(0, 3), [orgId, `${core}/prepare-result`, {
@@ -106,6 +108,93 @@ test('reuses a healthy Remote, verifies the public route, and reports a credenti
   assert.equal(calls.post[0][3].sensitiveBody, true);
   assert.ok(!JSON.stringify(calls.log).includes(ticket));
   assert.ok(!JSON.stringify(calls.queue).includes(ticket));
+});
+
+test('reconciliation quietly skips an older or unavailable Remote', async () => {
+  for (const refusal of [legacy404(), Object.assign(new Error(), { code: 'remote_credentials_missing' })]) {
+    const { connector, calls } = fixture({
+      remote: async (method, route) => {
+        assert.deepEqual([method, route], ['GET', unpairReports]);
+        throw refusal;
+      },
+    });
+    await connector.reconcileUnpairs([org]);
+    assert.deepEqual(calls.post, []);
+    assert.deepEqual(calls.log, []);
+  }
+});
+
+test('an older Workspace leaves the unpair report queued until delivery succeeds', async () => {
+  const activity = [];
+  let deployed = false;
+  const { connector } = fixture({
+    remote: async (method, route, body) => {
+      activity.push([method, route, body]);
+      if (method === 'GET') return { reports: [{ ...unpairReport, org_id: orgId }] };
+      assert.equal(deployed, true);
+      return { ok: true };
+    },
+    postForOrg: async (...args) => {
+      activity.push(args.slice(0, 3));
+      assert.deepEqual(args[3].quietStatuses, [404, 409]);
+      assert.equal(args[3].sensitiveBody, true);
+      if (!deployed) throw Object.assign(new Error('old route'), { status: 404 });
+    },
+  });
+  const read = ['GET', unpairReports, undefined];
+  const report = [orgId, `${core}/device-unpaired`, { request_id: requestId, device_id: deviceId }];
+  await connector.reconcileUnpairs([org]);
+  assert.deepEqual(activity, [read, report]);
+  deployed = true;
+  await connector.reconcileUnpairs([org]);
+  assert.deepEqual(activity, [read, report, read, report, ['POST', `${unpairReports}/ack`, unpairReport]]);
+});
+
+test('unpair delivery respects organization ownership, including reports from older enrollments', async () => {
+  const otherOrg = '66666666-6666-6666-6666-666666666666';
+  const orgWithoutIdentity = '77777777-7777-7777-7777-777777777777';
+  const foreignOrg = '88888888-8888-8888-8888-888888888888';
+  const posts = [];
+  const acks = [];
+  const { connector } = fixture({
+    remote: async (method, route, body) => {
+      if (method === 'GET') return { reports: [{ ...unpairReport, org_id: foreignOrg }, unpairReport] };
+      assert.equal(route, `${unpairReports}/ack`);
+      acks.push(body);
+    },
+    postForOrg: async (id) => {
+      posts.push(id);
+      if (id === otherOrg) throw Object.assign(new Error('not owned'), { status: 404 });
+      throw Object.assign(new Error('superseded'), {
+        status: 409, body: { error: { code: 'COMPUTER_USE_OPERATION_SUPERSEDED' } },
+      });
+    },
+  });
+  await connector.reconcileUnpairs([{ org_id: orgWithoutIdentity }, { ...org, org_id: otherOrg }, org]);
+  assert.deepEqual(posts, [otherOrg, orgId]);
+  assert.deepEqual(acks, [unpairReport]);
+});
+
+test('unclassified conflicts do not discard reports or prevent delivery of later pages', async () => {
+  const nextBinding = '99999999-9999-9999-9999-999999999999';
+  const nextReport = { ...unpairReport, connection_id: nextBinding, org_id: orgId };
+  const acks = [];
+  const routes = [];
+  const { connector } = fixture({
+    remote: async (method, route, body) => {
+      if (method === 'POST') return acks.push(body);
+      if (route === unpairReports) return { reports: [unpairReport], next_cursor: bindingId };
+      assert.equal(route, `${unpairReports}?after_connection_id=${bindingId}`);
+      return { reports: [nextReport] };
+    },
+    postForOrg: async (_id, route) => {
+      routes.push(route);
+      if (route === `${core}/device-unpaired`) throw Object.assign(new Error('unclassified'), { status: 409 });
+    },
+  });
+  await connector.reconcileUnpairs([org]);
+  assert.deepEqual(routes, [`${core}/device-unpaired`, `/api/v1/connect/computer-use/connections/${nextBinding}/device-unpaired`]);
+  assert.deepEqual(acks, [{ ...unpairReport, connection_id: nextBinding }]);
 });
 
 test('a matching Remote online response wakes the persisted receipt before the periodic retry', async () => {

@@ -18,6 +18,8 @@ const SERVICE = 'zylos-computer-remote';
 const RELEASE_REPO = 'zylos-ai/zylos-computer-remote';
 const AGENT_PATH = '/v1/workspace-enrollment';
 const CORE_PATH = '/connect/computer-use/connections';
+const UNPAIR_REPORTS_PATH = `${AGENT_PATH}/unpair-reports`;
+const UNPAIR_REPORT_PAGE_SIZE = 50;
 const TIMEOUT = 15_000;
 const WAIT_ONLINE_TIMEOUT = 80_000;
 const HIDE_RPC_BODY = { sensitiveBody: true };
@@ -407,7 +409,7 @@ export function createComputerRemoteConnector({
     let result;
     try {
       result = await remote('POST', AGENT_PATH, {
-        ...localPayload(meta), public_key: prepared.public_key, device_name: prepared.device_name,
+        ...localPayload(meta), org_id: meta.orgId, public_key: prepared.public_key, device_name: prepared.device_name,
       });
     } catch (error) {
       // Transport failures leave the issuance outcome unknown. Keep the same
@@ -528,6 +530,51 @@ export function createComputerRemoteConnector({
     }
   }
 
+  async function reportUnpair(report, activeOrgIds) {
+    const { connection_id, request_id, device_id, org_id } = report ?? {};
+    if (![connection_id, request_id, device_id].every(validId)) return;
+    const orgIds = org_id === undefined ? activeOrgIds : activeOrgIds.filter(id => id === org_id);
+    for (const orgId of orgIds) {
+      try {
+        await postForOrg(orgId, coreRoute({ bindingId: connection_id }, 'device-unpaired'),
+          { request_id, device_id }, {
+            timeoutMs: TIMEOUT, quietOnSuccess: true, quietStatuses: [404, 409], ...HIDE_RPC_BODY,
+          });
+      } catch (error) {
+        const code = error?.body?.error?.code ?? error?.body?.code;
+        // Older Workspace versions return 404. Only an ownership-checked
+        // response can establish that Workspace no longer needs this report.
+        if (error?.status !== 409 || code !== 'COMPUTER_USE_OPERATION_SUPERSEDED') continue;
+      }
+      await remote('POST', `${UNPAIR_REPORTS_PATH}/ack`, { connection_id, request_id, device_id })
+        .catch(() => warn('computer-remote unpair report acknowledgement pending'));
+      return;
+    }
+  }
+
+  async function reconcileUnpairs(orgConfigs) {
+    const orgIds = [...new Set(orgConfigs
+      .filter(org => validId(org?.org_id) && validId(org?.self?.member_id))
+      .map(org => org.org_id))];
+    if (!orgIds.length) return;
+    let cursor;
+    do {
+      const query = cursor ? `?${new URLSearchParams({ after_connection_id: cursor })}` : '';
+      let batch;
+      try { batch = await remote('GET', `${UNPAIR_REPORTS_PATH}${query}`); }
+      catch (error) {
+        if (error?.status === 404 || ['remote_credentials_missing', 'ECONNREFUSED'].includes(error?.code)) return;
+        throw new Error('Computer Remote unpair reports unavailable');
+      }
+      if (!Array.isArray(batch?.reports) || batch.reports.length > UNPAIR_REPORT_PAGE_SIZE ||
+          (batch.next_cursor && (!validId(batch.next_cursor) || (cursor && batch.next_cursor <= cursor)))) {
+        throw new Error('Invalid Computer Remote unpair report page');
+      }
+      for (const report of batch.reports) await reportUnpair(report, orgIds);
+      cursor = batch.next_cursor;
+    } while (cursor);
+  }
+
   async function handleCommand(orgConfig, frame) {
     const data = frame?.payload?.data;
     if (!isComputerRemoteCommand(data) || !['prepare', 'revoke'].includes(data.action)) return;
@@ -552,5 +599,5 @@ export function createComputerRemoteConnector({
     return promise;
   }
 
-  return { handleCommand, verifyConnected };
+  return { handleCommand, verifyConnected, reconcileUnpairs };
 }
