@@ -22,6 +22,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { zylosDir } from './sandbox.js';
 import { execFile } from 'child_process';
 import { sessionGroupFromEndpoint } from './session-group.js';
 
@@ -41,7 +42,7 @@ export const SPAWN_RETRY_DELAY_MS = 2000;
  * @returns {string}
  */
 export function getC4ReceivePath() {
-  return path.join(process.env.HOME || '', 'zylos/.claude/skills/comm-bridge/scripts/c4-receive.js');
+  return path.join(zylosDir(process.env, process.env.HOME || ''), '.claude/skills/comm-bridge/scripts/c4-receive.js');
 }
 
 /**
