@@ -283,7 +283,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-270 | 441 | Session Groups and Sending | references/session-groups.md | moved | e91e53eae8e0 | - **Legacy thread endpoints** ('<id>\|thread:…\|parent:…', '[OPENMAX THR |
 | R-271 | 442 | Session Groups and Sending | references/session-groups.md | moved | b016dee10bba | - **Another org's conversation:** refuse a request to deliver across o |
 | R-272 | 443 | Session Groups and Sending | references/session-groups.md | moved | 828f6eea2dcd | - **Memory:** a fact other conversations will need (a decision, a pers |
-| R-273 | 447 | Topic Titles | references/comm-operations.md | moved | 22ef57a3a86a | A topic is a sub-conversation people open on a message (or as a new to |
+| R-273 | 447 | Topic Titles | references/comm-operations.md | reworded | 22ef57a3a86a>37199798b0ad | A topic is a sub-conversation people open on a message (or as a new to |
 | R-274 | 449 | Topic Titles | references/comm-operations.md | reworded | dcd3d7f10ae5>881bbb13e4d9 | - **When:** after your first reply in a sub-conversation, and again wh |
 | R-275 | 450 | Topic Titles | references/comm-operations.md | moved | 78869303625c | - **Read the answer's 'code', not its status:** |
 | R-276 | 451 | Topic Titles | references/comm-operations.md | moved | f32a39ba3ace | - 'COMM_TOPIC_TITLE_SET_BY_USER': a person set this title. Theirs wins |

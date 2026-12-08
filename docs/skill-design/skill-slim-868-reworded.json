@@ -1,5 +1,12 @@
 [
   {
+    "rule": "R-273",
+    "old": "22ef57a3a86a",
+    "file": "references/comm-operations.md",
+    "text": "A topic is a sub-conversation people open on a message (or as a new topic in a DM with you); the topic list shows its title, and until someone sets one, the start of the root message. A message carrying `<subconversation-context>` is a sub-conversation: a topic, or an app's own conversation, which has no title for you to set. On a multi-session Core the `reply via` endpoint tells them apart (`|type:group-topic` / `|type:dm-topic` is a topic, `|type:sub` an app's conversation); otherwise `comm.get_conversation` (the first step below) does.",
+    "why": "Without a reply-via type, the comm.get_conversation read that now comes first tells a topic from an app's conversation, so it is no longer unknowable beforehand."
+  },
+  {
     "rule": "R-274",
     "old": "dcd3d7f10ae5",
     "file": "references/comm-operations.md",
