@@ -37,11 +37,12 @@ export const SUPERVISED_ENV = 'OPENMAX_MARKET_SUPERVISED';
 const ENV_DENY_RE = /COCO_|API_KEY|TOKEN|SECRET|PASSWORD/i;
 
 // True when some enabled org (the ones the market module reads: enabled !==
-// false and an org_id) has a non-empty self.member_id, i.e. the module's
-// configuration requirement may now be met.
+// false and an org id, which is org_id or else the entry's key, as in
+// src/market/openmax-config.js) has a non-empty self.member_id, i.e. the
+// module's configuration requirement may now be met.
 export function hasSelfMemberId(config) {
-  return Object.values(config?.orgs || {}).some(o =>
-    o?.enabled !== false && o?.org_id
+  return Object.entries(config?.orgs || {}).some(([key, o]) =>
+    o?.enabled !== false && (o?.org_id || key)
     && typeof o?.self?.member_id === 'string' && o.self.member_id.trim() !== '');
 }
 

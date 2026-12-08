@@ -268,9 +268,11 @@ test('hasSelfMemberId: true only when an enabled org has a non-empty self.member
   assert.equal(hasSelfMemberId({ orgs: { a: org() } }), false);
   assert.equal(hasSelfMemberId({ orgs: { a: org({ self: { member_id: '' } }) } }), false);
   assert.equal(hasSelfMemberId({ orgs: { a: org({ self: { member_id: '  ' } }) } }), false);
-  // Disabled or org_id-less orgs are not read by the module, so they do not count (#359 R3 P3-3).
+  // Disabled orgs are not read by the module, so they do not count (#359 R3 P3-3).
   assert.equal(hasSelfMemberId({ orgs: { a: org({ enabled: false, self: { member_id: 'm-1' } }) } }), false);
-  assert.equal(hasSelfMemberId({ orgs: { a: { self: { member_id: 'm-1' } } } }), false);
+  // An entry without org_id uses its key as the org id in the module (openmax-config.js), so it counts (#359 R4 P3-1).
+  assert.equal(hasSelfMemberId({ orgs: { 'o-1': { self: { member_id: 'm-1' } } } }), true);
+  assert.equal(hasSelfMemberId({ orgs: { 'o-1': { self: { member_id: '' } } } }), false);
   assert.equal(hasSelfMemberId({ orgs: { a: org({ self: { member_id: '' } }), b: org({ self: { member_id: 'm-1' } }) } }), true);
 });
 

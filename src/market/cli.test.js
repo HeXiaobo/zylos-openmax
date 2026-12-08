@@ -216,6 +216,12 @@ test('a signal during a local command lets it finish, releases the lock and exit
     await new Promise((r) => setTimeout(r, 10));
   }
   child.kill('SIGINT');
+  // Send the second signal only once the first one was handled; sent back to back,
+  // their delivery order is not guaranteed and a SIGTERM-first run exits 143.
+  for (const end = Date.now() + 5000; !/finishing the current step/.test(stdout);) {
+    assert.ok(Date.now() < end, 'cli acknowledged the first signal');
+    await new Promise((r) => setTimeout(r, 10));
+  }
   child.kill('SIGTERM');
   assert.equal(await exited, 130);
   assert.match(stdout, /finishing the current step/);
