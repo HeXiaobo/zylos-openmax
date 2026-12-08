@@ -9,6 +9,7 @@ import { skillMd, skillPackage } from './test-support/fake/package.js';
 import { buildZip } from './test-support/fake/zip.js';
 import { B, C02, MARKET, SKILL, VID, problem, skillHarness } from './test-support/fake/skills.js';
 import { createRevocationPuller } from './revocations.js';
+import { dropUninstalledRecords } from './hooks/lib/uninstall.js';
 import { inspectInWorker } from './inspect.js';
 import { MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES } from './pkg/zip.js';
 import { alerts, c02s, downloads, f503, failure, installed, qdir, queueOf, quarantined, v2, v3 } from './test-support/fake/skill-cases.js';
@@ -335,4 +336,18 @@ test('a second quarantined copy of the same version gets its own subdirectory', 
   assert.equal(s.enforceRevocations(), 1);
   assert.deepEqual(quarantined(h), { [`1-${VID(1)}`]: 1, [`1-${VID(1)}.2`]: 1 });
   assert.deepEqual([fs.existsSync(h.target), fs.existsSync(disabledDir(h))], [false, false]);
+});
+
+test('#155: after an uninstall moved the skill away, the same version installs again', async (t) => {
+  const { h, s } = await installed(t);
+  const away = path.join(h.dataDir, 'moved-away');
+  fs.renameSync(h.target, away);
+  await h.queue(['install', 1]);
+  assert.deepEqual(await s.runRound(), ['failed'], 'a stale record refuses the same version');
+  assert.deepEqual(h.results().at(-1).json, failure('INSTALL_TARGET_CONFLICT', 'not_higher'));
+  assert.equal(dropUninstalledRecords(h.state, { skillsDir: h.skillsDir, dataDir: h.dataDir, log: () => {} }), 1);
+  await h.queue(['install', 1]);
+  assert.deepEqual(await s.runRound(), ['succeeded']);
+  assert.equal(h.marker().version_no, 1);
+  assert.equal(h.state.read('installs', {})[SKILL].version_no, 1);
 });

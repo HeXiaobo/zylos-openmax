@@ -11,7 +11,7 @@ import { AGENT, ORG, U } from './test-support/fake/pull.js';
 import { loadConfig, writeConfig } from './config.js';
 import { StateLockedError, openState, processStartId, setLockHooks, writeJsonAtomic } from './state.js';
 import { declaration, ensureDeclarations, readSlots, shardName, shardsDir, writeSlots } from './shards.js';
-import { preUninstall, whenUnlocked } from './hooks/lib/uninstall.js';
+import { dropUninstalledRecords, preUninstall, whenUnlocked } from './hooks/lib/uninstall.js';
 import { apiKeyScript } from './hooks/lib/dashboard-key.js';
 import { keyFile, writeKey } from './dashboard.js';
 
@@ -301,4 +301,53 @@ test('pre-uninstall with keepContent stops, revokes and drops only the declarati
   assert.ok(fs.existsSync(path.join(s.skillsDir, 'market--demo')), 'skills stay with the standalone client');
   assert.ok(fs.existsSync(path.join(s.dataDir, 'templates', ADOPTION, 'inject.md')), 'templates stay');
   assert.equal(s.fake.requests?.filter?.((r) => r.path === C10)?.length ?? 0, 0);
+});
+
+test('#155: pre-uninstall drops the install records of moved skills (also disabled ones) and keeps them aside', async (t) => {
+  const s = await setup(t, recordAll);
+  const rec = (slug, vid, extra = {}) => ({ org_id: ORG, slug, skill_version_id: vid, version_no: 1, package_sha256: 'a'.repeat(64), state: 'enabled', ...extra });
+  markedSkill(path.join(s.skillsDir, 'market--two'), U(5));
+  markedSkill(path.join(s.skillsDir, 'market--kept'), U(6));
+  markedSkill(path.join(s.dataDir, 'disabled', 'market--off'), U(8));
+  // market--kept cannot be moved (its quarantine path is taken by a file), so it stays installed with its record.
+  fs.mkdirSync(path.join(s.dataDir, 'quarantine'), { recursive: true });
+  fs.writeFileSync(path.join(s.dataDir, 'quarantine', 'market--kept'), 'x');
+  const installs = {
+    [U(1)]: s.state.read('installs', {})[U(1)], [U(5)]: rec('two', U(15)), [U(6)]: rec('kept', U(16)),
+    [U(8)]: rec('off', U(18), { state: 'disabled' }),
+  };
+  s.state.write('installs', installs);
+  s.state.close();
+  assert.equal(await preUninstall(opts(s)), true);
+  assert.ok(fs.existsSync(path.join(s.skillsDir, 'market--kept', '.market-managed')));
+  assert.ok(fs.existsSync(path.join(s.dataDir, 'quarantine', 'market--two', `1-${U(15)}`, '.market-managed')));
+  assert.ok(fs.existsSync(path.join(s.dataDir, 'quarantine', 'market--off', `1-${U(18)}`, '.market-managed')));
+  assert.ok(!fs.existsSync(path.join(s.dataDir, 'disabled', 'market--off')));
+  const st = openState(s.dataDir, { bffUrl: loadConfig(s.dataDir).bff_url, orgId: ORG, memberId: AGENT });
+  assert.deepEqual(st.read('installs', {}), { [U(6)]: installs[U(6)] }, 'only the record of the skill left in place stays');
+  st.close();
+  const archived = fs.readdirSync(path.join(s.dataDir, 'uninstalled'));
+  assert.equal(archived.length, 1);
+  assert.match(archived[0], /^installs-.*\.json$/);
+  const { [U(6)]: _kept, ...dropped } = installs;
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.dataDir, 'uninstalled', archived[0]), 'utf8')), dropped);
+  assert.deepEqual(fs.readdirSync(path.join(s.dataDir, 'quarantine')).filter((n) => n.endsWith('.json')), [], 'nothing beside the quarantined copies');
+});
+
+test('#155: dropUninstalledRecords keeps every record whose copy is in place and writes nothing', async (t) => {
+  const s = await setup(t, recordAll);
+  const before = s.state.read('installs', {});
+  const lines = [];
+  assert.equal(dropUninstalledRecords(s.state, { skillsDir: s.skillsDir, dataDir: s.dataDir, log: (l) => lines.push(l) }), 0);
+  assert.deepEqual(s.state.read('installs', {}), before);
+  assert.ok(!fs.existsSync(path.join(s.dataDir, 'uninstalled')));
+  fs.rmSync(path.join(s.skillsDir, 'market--demo'), { recursive: true });
+  const now = () => Date.UTC(2026, 11, 8);
+  assert.equal(dropUninstalledRecords(s.state, { skillsDir: s.skillsDir, dataDir: s.dataDir, now, log: (l) => lines.push(l) }), 1);
+  s.state.write('installs', before);
+  assert.equal(dropUninstalledRecords(s.state, { skillsDir: s.skillsDir, dataDir: s.dataDir, now, log: (l) => lines.push(l) }), 1);
+  assert.deepEqual(fs.readdirSync(path.join(s.dataDir, 'uninstalled')).sort(),
+    ['installs-2026-12-08T00-00-00-000Z.2.json', 'installs-2026-12-08T00-00-00-000Z.json'], 'an earlier archive is not replaced');
+  assert.deepEqual(s.state.read('installs', {}), {});
+  s.state.close();
 });
