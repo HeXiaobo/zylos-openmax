@@ -3,6 +3,7 @@ import { enqueueUrgent } from './reconcile.js';
 import { credentialUnavailable, requestBlocker } from './dashboard.js';
 import { readGroupMarker, readGroupMarkers } from './shard-emitter.js';
 import { agyNoted, noteRuntimes } from './shards.js';
+import { StateError } from './state.js';
 
 // Template activation on zylos-core 1.x. Every session start loads the current templates, so writing the template is
 // the only step that must succeed; the rest is best effort. A template write (hire or update), or a removal that took a
@@ -410,19 +411,27 @@ export function createGroupActivation({
   }
 
   // The events kept in STATE_DOC by an earlier run: groups not done are targets again (a retry keeps its next_at),
-  // an event not fully listed is listed at the next tick, and accepted restarts count as pending again so no group is
-  // restarted twice. Unreadable entries are left out.
+  // an event not fully listed is listed at the next tick, and accepted restarts count as pending again (CONFIRM_WAIT_MS)
+  // so they are not repeated. Unreadable entries are left out; an unreadable document is moved to corrupt/ with an alert.
   function resume() {
     if (!dashboard) return;
     let doc;
     try {
       doc = state.read(STATE_DOC, { events: [] });
+      if (!doc || typeof doc !== 'object' || !Array.isArray(doc.events)) throw new StateError(`${STATE_DOC}.json has no events list`);
     } catch (err) {
-      logger.warn(`activation: saved session group restarts not read (${err.message}); not resumed`);
+      if (!(err instanceof StateError)) {
+        logger.warn(`activation: saved session group restarts not read (${err.message}); not resumed`);
+        return;
+      }
+      state.moveAside(STATE_DOC);
+      const msg = `${STATE_DOC}.json is unreadable (${err.message}); it was moved aside and its session group restarts are not resumed`;
+      state.setAlert(`corrupt:${STATE_DOC}`, msg);
+      logger.error(`activation: ${msg}`);
       return;
     }
     const time = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
-    for (const raw of Array.isArray(doc?.events) ? doc.events.slice(-MAX_EVENTS) : []) {
+    for (const raw of doc.events.slice(-MAX_EVENTS)) {
       const at = time(raw?.at);
       const startedAt = time(raw?.started_at);
       const removed = raw?.removed === true;

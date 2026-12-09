@@ -848,19 +848,27 @@ test('#139: no group is restarted twice: an accepted restart saved before a rest
   assert.equal(g.restarted().length, 3);
 });
 
-test('#139: an unreadable saved state or entry is left out; the module starts without it', async (t) => {
+test('#139: an unreadable saved entry is left out; an unreadable saved state is moved to corrupt/ with an alert; the module starts without it', async (t) => {
   const f = await harness(t);
   const now = new Date(f.clock.t).toISOString();
   f.state.write(STATE_DOC, { events: [{ at: 'x', adoption_id: A1 }, { at: now, started_at: now, adoption_id: 'nope' }, { at: now, started_at: now, adoption_id: A1 }, 7] });
   const a = f.make();
   await a.tick();
   assert.deepEqual(f.saved(), []);
-  fs.writeFileSync(path.join(f.state.dir, `${STATE_DOC}.json`), '{oops');
-  const b = f.make();
-  assert.match(f.lines.join('\n'), /saved session group restarts not read .*; not resumed/);
-  f.dash.groups.set(OTHER, idle(OTHER));
-  await f.write(b);
-  assert.deepEqual(f.restarted(), [OTHER]);
+  for (const [i, text] of ['{oops', '{"events":7}'].entries()) {
+    fs.writeFileSync(path.join(f.state.dir, `${STATE_DOC}.json`), text);
+    const b = f.make();
+    assert.match(f.lines.join('\n'), new RegExp(`\\[error\\] activation: ${STATE_DOC}\\.json is unreadable .*; it was moved aside`));
+    assert.match(f.alerts()[`corrupt:${STATE_DOC}`].message, /moved aside/);
+    const aside = fs.readdirSync(path.join(f.state.dir, 'corrupt')).filter((n) => n.startsWith(`${STATE_DOC}-`));
+    assert.equal(aside.length, i + 1, 'kept in corrupt/ for inspection');
+    assert.ok(aside.some((n) => fs.readFileSync(path.join(f.state.dir, 'corrupt', n), 'utf8') === text));
+    assert.equal(fs.existsSync(path.join(f.state.dir, `${STATE_DOC}.json`)), false);
+    f.dash.groups.set(OTHER, idle(OTHER));
+    await f.write(b);
+    assert.equal(f.restarted().length, i + 1);
+    fs.rmSync(path.join(f.state.dir, `${STATE_DOC}.json`), { force: true });
+  }
 });
 
 test('starter message: a tick between the write and the welcome does not lose an event already handled', async (t) => {
