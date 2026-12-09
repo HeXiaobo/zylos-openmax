@@ -520,7 +520,7 @@ export function createDefaultReadinessGate({
 
   return createReadinessGate({
     readCoreVersion: () => sandboxed ? null : installedCoreVersion({ env }),
-    readUnknownReadiness: readSandboxReadiness,
+    readUnknownReadiness: sandboxed ? readSandboxReadiness : unknownCoreReadiness,
     readDashboardReadiness: version => evaluateDashboardReadiness({
       runtime: readZylosRuntime(zylosDir, { defaultRuntime: 'claude' }),
       readProbe: () => readDashboardProbe({ fetch, port: getDashboardPort({ zylosDir }), path: readinessProbePath(version) }),

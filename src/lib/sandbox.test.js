@@ -201,39 +201,37 @@ function tSpy() {
 
 test('sandbox readiness uses gateway instance metadata and preserves ready and unavailable probe results', async () => {
   const runtime = 'runtime-from-dashboard';
-  for (const sandboxed of [true, false]) {
-    const paths = [];
-    let ready = true;
-    const gate = createDefaultReadinessGate({
-      options: () => ({ max_wait_ms: 25, poll_ms: 5 }),
-      sandboxed,
-      env: { ZYLOS_PACKAGE_ROOT: '/dev/null' },
-      async fetch(url) {
-        paths.push(url);
-        if (url.endsWith('/api/instance')) {
-          return Response.json({ versions: { zylos: { installed: '1.1.0-beta.5' } }, default_runtime: runtime });
-        }
-        return Response.json({ ready, reason: ready ? null : 'supervisor_unavailable' }, { status: ready ? 200 : 503 });
-      },
-    });
+  const paths = [];
+  let ready = true;
+  const gate = createDefaultReadinessGate({
+    options: () => ({ max_wait_ms: 25, poll_ms: 5 }),
+    sandboxed: true,
+    env: { ZYLOS_PACKAGE_ROOT: '/dev/null' },
+    async fetch(url) {
+      paths.push(url);
+      if (url.endsWith('/api/instance')) {
+        return Response.json({ versions: { zylos: { installed: '1.1.0-beta.5' } }, default_runtime: runtime });
+      }
+      return Response.json({ ready, reason: ready ? null : 'supervisor_unavailable' }, { status: ready ? 200 : 503 });
+    },
+  });
 
-    const first = await gate.waitUntilReady();
-    assert.equal(first.ready, true);
-    assert.equal(first.polls, 0);
-    assert.equal(first.detail.runtime, runtime);
+  const first = await gate.waitUntilReady();
+  assert.equal(first.ready, true);
+  assert.equal(first.polls, 0);
+  assert.equal(first.detail.runtime, runtime);
 
-    ready = false;
-    const unavailable = await gate.evaluate();
-    assert.equal(unavailable.ready, false);
-    assert.equal(unavailable.reason, 'supervisor_unavailable');
-    const cycle = ['http://127.0.0.1:18765/api/instance', 'http://127.0.0.1:18765/api/health/ready'];
-    assert.deepEqual(paths, [...cycle, ...cycle]);
-  }
+  ready = false;
+  const unavailable = await gate.evaluate();
+  assert.equal(unavailable.ready, false);
+  assert.equal(unavailable.reason, 'supervisor_unavailable');
+  const cycle = ['http://127.0.0.1:18765/api/instance', 'http://127.0.0.1:18765/api/health/ready'];
+  assert.deepEqual(paths, [...cycle, ...cycle]);
 });
 
-test('unreadable local Core and unavailable sandbox gateway keep readiness unknown', async () => {
+test('sandbox readiness stays unknown when the gateway is unavailable', async () => {
   const gate = createDefaultReadinessGate({
-    sandboxed: false,
+    sandboxed: true,
     env: { ZYLOS_PACKAGE_ROOT: '/dev/null' },
     fetch: async () => { throw new Error('offline'); },
   });
