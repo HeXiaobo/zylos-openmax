@@ -722,6 +722,69 @@ test('handleImOwnerNotice: default retry timer is unref\'d (does not keep the pr
   assert.equal(timers[0].hasRef(), false);
 });
 
+test('sandbox owner notices send only the original text and reuse event dedup', async () => {
+  const dedup = createDedup({ file: path.join(tmp(), 'sandbox.json') });
+  const notice = { ...SE, text: '  credits out  ' };
+  const calls = [];
+  const deps = {
+    dedup,
+    sandboxed: true,
+    postHost: async (...args) => { calls.push(args); return { status: 200 }; },
+    resolveEndpoint: () => assert.fail('host address lookup'),
+    send: () => assert.fail('direct channel send'),
+    setTimer: () => assert.fail('unexpected retry'),
+  };
+  assert.equal(await handleImOwnerNotice(notice, deps), 'sent');
+  assert.equal(await handleImOwnerNotice(notice, deps), 'duplicate');
+  assert.deepEqual(calls, [['/c4/owner-notice', { text: notice.text }]]);
+});
+
+test('sandbox owner notices persist terminal failures and retry transient failures', async (t) => {
+  for (const [httpStatus, expected, retry] of [
+    [404, 'unsupported', false],
+    [403, 'forbidden', false],
+    [400, 'invalid', false],
+    [413, 'invalid', false],
+    [502, 'failed', true],
+    [null, 'failed', true],
+  ]) {
+    await t.test(String(httpStatus ?? 'network error'), async () => {
+      const notice = { ...SE, event_id: `sandbox-${httpStatus}` };
+      const dedup = createDedup({ file: path.join(tmp(), 'sandbox.json') });
+      const timers = [];
+      const warnings = [];
+      let calls = 0;
+      const deps = {
+        sandboxed: true,
+        dedup,
+        warn: message => warnings.push(message),
+        setTimer: (fn, delay) => timers.push({ fn, delay }),
+        postHost: async () => {
+          calls++;
+          if (httpStatus === null) throw new Error('socket unavailable');
+          return { status: httpStatus };
+        },
+      };
+      assert.equal(await handleImOwnerNotice(notice, deps), expected);
+      if (retry) {
+        assert.equal(await handleImOwnerNotice(notice, deps), 'in_flight');
+        assert.deepEqual(timers.map(timer => timer.delay), [30_000]);
+        assert.equal(await timers.shift().fn(), expected);
+        assert.deepEqual(timers.map(timer => timer.delay), [120_000]);
+        assert.equal(await timers.shift().fn(), expected);
+        assert.equal(calls, 3);
+      } else {
+        assert.equal(calls, 1);
+      }
+      assert.equal(timers.length, 0);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], httpStatus === 404 ? /upgrade Core/ : new RegExp(expected));
+      assert.equal(dedup.has(notice.event_id), true);
+      assert.equal(await handleImOwnerNotice(notice, deps), 'duplicate');
+    });
+  }
+});
+
 test('readViaCommBridgeBetterSqlite: opens read-only and requires the db file to exist', async (t) => {
   const dir = DEFAULT_COMM_BRIDGE_DIR;
   if (!fs.existsSync(path.join(dir, 'node_modules', 'better-sqlite3'))) { t.skip(`comm-bridge better-sqlite3 not installed at ${dir}`); return; }

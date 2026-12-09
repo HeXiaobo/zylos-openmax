@@ -58,7 +58,7 @@ import {
   NO_PUBLIC_DOMAIN_NOTICE, createRelayUrlResolver,
 } from './lib/browser-remote-connector.js';
 import { enqueueControl } from './lib/session-control.js';
-import { zylosDir } from './lib/sandbox.js';
+import { isSandboxed, zylosDir } from './lib/sandbox.js';
 import { createComputerRemoteConnector, isComputerRemoteCommand } from './lib/computer-remote-connector.js';
 import { logSystemFrame } from './lib/system-events.js';
 import { createReceiptWatcher, CARD_RECORDED_EVENT } from './lib/receipt-watch.js';
@@ -75,7 +75,10 @@ import { getAccessToken, getWsTicket, invalidate as invalidateToken } from './li
 import fs from 'fs';
 import { loadOrgSession, saveOrgSession, RUNTIME_DIR } from './lib/session.js';
 import { decideOpenPath, canCatchUp, isBootstrappedFor, beginRebindReplay, markBootstrappedIfCompleted, recordSeqOrReleaseId, routeSync } from './lib/sync-bootstrap.js';
-import { handleConnectionEventSerialized, sendOwnerReauthDm, buildConnectionAuthorizedNotice } from './lib/connection-events.js';
+import {
+  handleConnectionEventSerialized, sendOwnerReauthDm, buildConnectionAuthorizedNotice,
+  enqueueOwnerSessionNotice, browserNoticeOrg,
+} from './lib/connection-events.js';
 import { createInboxLedger } from './lib/inbox-ledger.js';
 import { seedSessionFromLedger, commitIdentityRebind } from './lib/inbox-rebind.js';
 import { deliverWithInSweepRetry } from './lib/sync-head-retry.js';
@@ -173,8 +176,17 @@ const C4_CONTROL = path.join(
 function log(...a)  { console.log(LOG_PREFIX, ...a); }
 function warn(...a) { console.warn(LOG_PREFIX, ...a); }
 
-function enqueueSessionNotice(content, group, label) {
-  return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, label, log, warn });
+function enqueueSessionNotice(content, group, label, warnNotice = warn) {
+  return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, label, log, warn: warnNotice });
+}
+
+function notifyOwnerSession(orgConfig, content, label) {
+  const sandboxed = isSandboxed();
+  return enqueueOwnerSessionNotice(orgConfig, content, label, {
+    enqueue: (text, group, noticeLabel) =>
+      enqueueSessionNotice(text, group, noticeLabel, sandboxed ? () => {} : warn),
+    sandboxed, warn,
+  });
 }
 
 let config = loadConfig();
@@ -1777,8 +1789,9 @@ async function notifyReauthNeeded(orgConfig, info = {}) {
 // A browser connection could not be prepared because this Agent has no public URL
 // → tell the bot session so it sets AGENT_PUBLIC_BASE_URL itself. The connector
 // rate-limits on the returned enqueue result.
-function notifyNoPublicDomain() {
-  return enqueueSessionNotice(NO_PUBLIC_DOMAIN_NOTICE, 'origin', 'no-public-domain');
+function notifyNoPublicDomain(meta) {
+  const orgConfig = browserNoticeOrg(meta, enabledOrgs());
+  return notifyOwnerSession(orgConfig, NO_PUBLIC_DOMAIN_NOTICE, 'no-public-domain');
 }
 
 // A connection was authorized to this agent → tell the bot session so it can act
@@ -1786,7 +1799,7 @@ function notifyNoPublicDomain() {
 // to run conn.list. This notice has no conversation context.
 function notifyConnectionAuthorized(orgConfig, info = {}) {
   const content = buildConnectionAuthorizedNotice(orgConfig, info);
-  void enqueueSessionNotice(content, 'origin', `[${orgConfig.slug}] connection-authorized conn=${info.connectionId || '?'}`);
+  void notifyOwnerSession(orgConfig, content, `[${orgConfig.slug}] connection-authorized conn=${info.connectionId || '?'}`);
 }
 
 // =============================================================================
@@ -1861,7 +1874,7 @@ const browserRemote = createBrowserRemoteConnector({
   postForOrg,
   apiPath,
   dedupe,
-  onNoPublicDomain: () => notifyNoPublicDomain(),
+  onNoPublicDomain: notifyNoPublicDomain,
   // Platform domain, else AGENT_PUBLIC_BASE_URL re-read from ~/zylos/.env (no restart).
   resolveRelayUrl: createRelayUrlResolver({ getForOrg, apiPath }),
   persistUndeliveredResult: async (r) => { connectResultQueue.queue(r); },

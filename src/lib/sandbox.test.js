@@ -181,16 +181,19 @@ test('sandbox control posts to the host only for plain OpenMax group notices', a
   });
 });
 
-test('sandbox owner notices skip host attribution and retry work', async () => {
-  const logs = [];
+test('sandbox owner notices use the host socket without host address lookup', async () => {
+  const calls = [];
   const probe = tSpy();
   assert.equal(await refreshOwnerEndpoint({ sandboxed: true, readRows: probe, loadConfig: probe }), null);
   assert.equal(await handleImOwnerNotice({ event_id: 'example', text: 'Notice' }, {
     sandboxed: true, resolveEndpoint: probe, send: probe, setTimer: probe,
-    log: (message) => logs.push(message),
-  }), 'no_address');
+    postHost: mockHost(200, { ok: true }, calls),
+  }), 'sent');
   assert.equal(probe.calls, 0);
-  assert.equal(logs.length, 1);
+  assert.deepEqual(calls, [{
+    socket: '/zylos/sock/host.sock', route: '/c4/owner-notice', method: 'POST',
+    body: { text: 'Notice' },
+  }]);
 });
 
 function tSpy() {

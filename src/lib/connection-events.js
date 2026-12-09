@@ -11,6 +11,9 @@
  */
 
 import { getForOrg, postForOrg, apiPath } from './client.js';
+import { formatEndpoint } from './message.js';
+import { isSandboxed } from './sandbox.js';
+import { sessionGroupFromEndpoint } from './session-group.js';
 import { capabilityHeaders, CAPABILITIES_HEADER_VALUE, acquireCapabilityHeaders } from './request-spec/capabilities.js';
 import {
   SIGNING_ERROR_CODES, SIGN_LOG_REDACT_KEYS, SIGN_TIMEOUT_MS, clientUpgradeError, errorCodeOf, signPath,
@@ -580,4 +583,33 @@ export async function sendOwnerReauthDm(orgConfig, info = {}, { post = postForOr
     content: { content_type: 'text', body: { text }, attachments: [] },
   });
   return { sent: true, conversationId };
+}
+
+export async function enqueueOwnerSessionNotice(orgConfig, content, label, {
+  enqueue, post = postForOrg, sandboxed = isSandboxed(), warn = () => {},
+} = {}) {
+  let reason = 'owner unavailable';
+  try {
+    const ownerId = orgConfig?.owner?.member_id;
+    if (orgConfig?.org_id && ownerId) {
+      reason = 'owner DM unavailable';
+      const conv = await post(orgConfig.org_id, apiPath('/conversations/dm'), { peer_member_id: ownerId });
+      const conversationId = conv?.id || conv?.conversation_id;
+      if (conversationId) {
+        const endpoint = formatEndpoint({ conversationId, endpointType: 'dm' });
+        const group = `openmax:${sessionGroupFromEndpoint(endpoint)}`;
+        reason = 'enqueue rejected';
+        if (await enqueue(content, group, label)) return true;
+      }
+    }
+  } catch {
+    // The lookup or enqueue can fail while the organization is disconnected.
+  }
+  if (!sandboxed) return enqueue(content, 'origin', label);
+  warn(`failed to enqueue ${label} control: ${reason}`);
+  return false;
+}
+
+export function browserNoticeOrg(meta, orgs) {
+  return orgs.find(org => org.slug === meta?.slug && org.org_id === meta?.orgId);
 }
