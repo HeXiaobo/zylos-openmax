@@ -393,6 +393,15 @@ export function openState(dataDir, { bffUrl, orgId, memberId, now = Date.now }) 
     update,
     journal: collection(path.join(dir, 'requests')),
     outbox: collection(path.join(dir, 'outbox')),
+    // Moves an unreadable document to corrupt/ (as status.json) so it stops being read; it is kept for inspection.
+    moveAside(name) {
+      const from = docPath(name);
+      const aside = path.join(dir, 'corrupt');
+      ensureDir(aside);
+      try { fs.renameSync(from, path.join(aside, `${name}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.json`)); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+      fsyncDir(dir);
+      fsyncDir(aside);
+    },
     // Alerts persist in status.json until cleared; returns true when the alert is new, or could not be stored (so the
     // caller logs it).
     setAlert(key, message) {
