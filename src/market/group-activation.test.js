@@ -998,6 +998,35 @@ test('starter message: sent at once with the alert when its DM cannot be named, 
   assert.equal(c.welcomeHold(A1), 'degraded', 'a key refused while held releases the message without the note');
 });
 
+test('#139 starter message: held again once the Dashboard is back, whether found by a group check or by the running list', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(DM, idle(DM, { stateKind: 'working' }));
+  const a = f.make();
+  await f.write(a);
+  f.dash.failure = new DashboardError('dashboard GET /api/groups: not reachable', { kind: 'unreachable' });
+  f.advance(ACTIVATION_CHECK_MS);
+  await a.tick();
+  assert.equal(await a.welcome(A1, { conversationId: 'cv-1' }), null, 'sent at once while the Dashboard cannot be used');
+  f.dash.failure = null;
+  f.advance(ACTIVATION_CHECK_MS);
+  await a.tick();
+  assert.ok(await a.welcome(A1, { conversationId: 'cv-1' }), 'the group check reached the Dashboard: held');
+  assert.equal(a.welcomeHold(A1), 'held');
+
+  const g = await harness(t);
+  g.dash.groups.set(DM, idle(DM, { stateKind: 'working' }));
+  g.dash.failure = new DashboardError('dashboard POST /api/auth/token: not reachable', { kind: 'unreachable' });
+  const b = g.make();
+  await g.write(b);
+  assert.equal(await b.welcome(A1, { conversationId: 'cv-1' }), null);
+  g.dash.failure = null;
+  // Only the list works: the group detail fails, not for the key.
+  g.dash.group = async () => { throw new DashboardError('dashboard GET: HTTP 502', { kind: 'unavailable', status: 502 }); };
+  g.advance(ACTIVATION_CHECK_MS);
+  await b.tick();
+  assert.ok(await b.welcome(A1, { conversationId: 'cv-1' }), 'the running list reached the Dashboard: held');
+});
+
 test('alerts are pushed as a warning at most once a day per type', () => {
   const set = new Map();
   const lines = [];
