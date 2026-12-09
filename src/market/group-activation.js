@@ -27,6 +27,8 @@ const HOLD_FORGET_MS = 60 * 1000;
 // Alerts are logged as a warning at most once per this period per type.
 export const ALERT_PUSH_MS = 24 * 60 * 60 * 1000;
 export const WELCOME_ALERT = 'welcome_released_unconfirmed';
+// Raised when a group's restart, or an event's running list, is given up; cleared once no saved event holds one.
+export const GIVEN_UP_ALERT = 'group_restart_given_up';
 const MAX_EVENTS = 50;
 // A restart answered other than accepted or already_stopped, or that failed, is tried again after these delays (the
 // next check after them), at most RETRY_MAX_ATTEMPTS restarts per group and event and none later than RETRY_WINDOW_MS
@@ -64,6 +66,12 @@ export function createGroupActivation({
   state, dataDir, zylosDir, logger, dashboard, mode, credential, flush = async () => null, now = Date.now,
 }) {
   const alerts = createDailyAlerts({ state, logger, now });
+  // Whether GIVEN_UP_ALERT may be set (it may be left from an earlier run).
+  let givenUpAlert = true;
+  const giveUpAlert = (message) => {
+    givenUpAlert = true;
+    alerts.raise(GIVEN_UP_ALERT, message);
+  };
   let events = [];
   let saved = null;
   // Group -> when this component's last accepted restart of it was sent; dropped once a session started after it, or
@@ -150,7 +158,7 @@ export function createGroupActivation({
     tr.nextAt = null;
     tr.givenUpAt = now();
     ev.outcomes.set(id, 'given_up');
-    logger.warn(`activation: restart of ${subj} given up after ${tr.attempts} attempt(s) (last: ${tr.last}); ${next}`);
+    giveUpAlert(`restart of ${subj} given up after ${tr.attempts} attempt(s) (last: ${tr.last}); ${next}`);
   }
 
   // A restart that was not accepted: the group is checked again once the backoff of its attempt has passed, unless
@@ -299,7 +307,7 @@ export function createGroupActivation({
         }
         ev.listedAll = true;
         ev.listGivenUpAt = now();
-        logger.warn(`activation: running session groups of the ${what(ev)} not listed within ${RETRY_WINDOW_MS / 3600000} h (last: ${err.message});`
+        giveUpAlert(`running session groups of the ${what(ev)} not listed within ${RETRY_WINDOW_MS / 3600000} h (last: ${err.message});`
           + ` given up, ${ev.targets.size} group(s) found earlier still restarted`);
         return null;
       }
@@ -578,10 +586,13 @@ export function createGroupActivation({
       }
       // A handled event is kept CONFIRM_WAIT_MS after it started so the starter message of its write still finds it,
       // and RETRY_WINDOW_MS after a group's restart or its list was given up, so that outcome stays in STATE_DOC.
-      const keep = (e) => e.targets.size > 0 || !e.listedAll || now() - e.startedAt < CONFIRM_WAIT_MS || now() - e.listGivenUpAt < RETRY_WINDOW_MS
-        || [...e.tries.values()].some((tr) => now() - tr.givenUpAt < RETRY_WINDOW_MS);
-      events = events.filter(keep);
+      const givenUp = (e) => now() - e.listGivenUpAt < RETRY_WINDOW_MS || [...e.tries.values()].some((tr) => now() - tr.givenUpAt < RETRY_WINDOW_MS);
+      events = events.filter((e) => e.targets.size > 0 || !e.listedAll || now() - e.startedAt < CONFIRM_WAIT_MS || givenUp(e));
       save();
+      if (givenUpAlert && !events.some(givenUp)) {
+        state.clearAlert(GIVEN_UP_ALERT);
+        givenUpAlert = false;
+      }
       try {
         await passive();
       } catch (err) {

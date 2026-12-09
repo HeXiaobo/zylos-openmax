@@ -8,7 +8,7 @@ import { tmpHome } from './test-support/helpers.js';
 import { ACTIVATION_CHECK_MS, createActivation } from './activation.js';
 import { CREDENTIAL_ALERT, DashboardError } from './dashboard.js';
 import {
-  ALERT_PUSH_MS, CONFIRM_WAIT_MS, DM_RESTART_CHECK_MS, RELIST_MS, RETRY_BACKOFF_MS, RETRY_MAX_ATTEMPTS, RETRY_WINDOW_MS, STATE_DOC, WELCOME_ALERT,
+  ALERT_PUSH_MS, CONFIRM_WAIT_MS, DM_RESTART_CHECK_MS, GIVEN_UP_ALERT, RELIST_MS, RETRY_BACKOFF_MS, RETRY_MAX_ATTEMPTS, RETRY_WINDOW_MS, STATE_DOC, WELCOME_ALERT,
   WELCOME_LIST_WAIT_MS, createDailyAlerts, dmGroupId,
 } from './group-activation.js';
 import { createReconciler } from './reconcile.js';
@@ -421,6 +421,38 @@ test(`#139: restarts are tried with backoff 1/2/5/10/30 min and given up after $
   assert.deepEqual(f.saved(), [], 'dropped RETRY_WINDOW_MS after it was given up');
 });
 
+test('#139: a given-up restart raises the alert, pushed as a warning once a day; cleared once no saved event holds one', async (t) => {
+  const f = await harness(t);
+  f.state.setAlert(GIVEN_UP_ALERT, 'left from an earlier run');
+  const a = f.make();
+  await a.tick();
+  assert.equal(f.alerts()[GIVEN_UP_ALERT], undefined, 'nothing given up: an alert left from an earlier run is cleared');
+  f.dash.groups.set(OTHER, idle(OTHER));
+  f.dash.groups.set(DM, idle(DM));
+  f.dash.answer = () => ({ outcome: 'not_submitted', reason: null, requestId: null });
+  const giveUpAll = async (id, s) => {
+    await f.write(a, id, s);
+    for (const delay of RETRY_BACKOFF_MS) {
+      f.advance(delay);
+      await a.tick();
+    }
+  };
+  const pushed = () => f.lines.filter((l) => / given up after /.test(l)).map((l) => l.match(/\[(\w+)\]/)[1]);
+  await giveUpAll(A1, S1);
+  assert.deepEqual(pushed(), ['warn', 'info'], 'two groups given up: one warning');
+  assert.match(f.alerts()[GIVEN_UP_ALERT].message, /restart of group .* given up after 6 attempt\(s\) \(last: not_submitted\)/);
+  f.advance(RETRY_WINDOW_MS - 1);
+  await a.tick();
+  assert.ok(f.alerts()[GIVEN_UP_ALERT], 'kept while the given-up outcome is saved');
+  f.advance(1);
+  await a.tick();
+  assert.deepEqual(f.saved(), []);
+  assert.equal(f.alerts()[GIVEN_UP_ALERT], undefined, 'cleared with it');
+  await giveUpAll(A2, S2);
+  assert.deepEqual(pushed(), ['warn', 'info', 'warn', 'info'], 'a day later: pushed again');
+  assert.ok(f.alerts()[GIVEN_UP_ALERT]);
+});
+
 test('#139: no restart is tried later than 24 h after the first, however few were made', async (t) => {
   const f = await harness(t);
   f.dash.groups.set(OTHER, idle(OTHER));
@@ -501,7 +533,8 @@ test(`#139: a running list that fails for ${RETRY_WINDOW_MS / 3600000} h after t
   f.advance(1);
   await a.tick();
   assert.deepEqual(f.saved().map((e) => [e.listed_all, e.list_given_up_at]), [[true, new Date(t0 + RETRY_WINDOW_MS).toISOString()]]);
-  assert.match(f.lines.join('\n'), /running session groups of the write of adoption .* not listed within 24 h \(last: dashboard GET \/api\/groups: HTTP 500\); given up/);
+  assert.match(f.lines.join('\n'), /\[warn\] running session groups of the write of adoption .* not listed within 24 h \(last: dashboard GET \/api\/groups: HTTP 500\); given up/);
+  assert.match(f.alerts()[GIVEN_UP_ALERT].message, /not listed within 24 h/);
   const lists = f.dash.calls.filter((c) => c[0] === 'list').length;
   f.dash.listFailure = null;
   const b = f.make();
@@ -513,6 +546,7 @@ test(`#139: a running list that fails for ${RETRY_WINDOW_MS / 3600000} h after t
   f.advance(1);
   await b.tick();
   assert.deepEqual(f.saved(), []);
+  assert.equal(f.alerts()[GIVEN_UP_ALERT], undefined);
 });
 
 test('starter message: a DM group missing from a partial list is looked up by its detail', async (t) => {
