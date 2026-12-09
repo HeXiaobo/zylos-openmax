@@ -91,6 +91,8 @@ function run(home, command, params, apiUrl) {
       env: {
         ...process.env,
         HOME: home,
+        ZYLOS_DIR: path.join(home, 'other-root'),
+        ZYLOS_DATA_DIR: path.join(home, 'component-data'),
         COCO_API_URL: apiUrl,
         COCO_AUTH_TOKEN: 'test-token',
         COCO_ORG_ID: 'org-1',
@@ -111,7 +113,7 @@ test('as.download follows the platform link redirect and saves the object locall
     assert.equal(r.code, 0, r.stderr);
     const { localPath } = JSON.parse(r.stdout);
     assert.equal(fs.readFileSync(localPath, 'utf8'), 'hello');
-    assert.equal(path.basename(localPath), 'report.txt');
+    assert.equal(localPath, path.join(home, 'zylos/components/openmax/media/report.txt'));
     assert.equal(core.log.resolves, 1);
     assert.deepEqual(core.log.redeems, ['t1']);
   } finally {

@@ -72,6 +72,8 @@
 
 import { putForOrg as realPutForOrg, apiPath as realApiPath } from './client.js';
 import { selectPrimaryOrg, REPORT_REQUEST_TIMEOUT_MS } from './metrics-reporter.js';
+import { createDashboardClient } from './dashboard-client.js';
+import { isSandboxed } from './sandbox.js';
 import {
   CHANNEL_COMPONENT,
   readPm2Statuses as realReadPm2Statuses,
@@ -137,6 +139,8 @@ export function createChannelLivenessReporter(activeOrgConfigs, {
   putForOrg = realPutForOrg,
   apiPath = realApiPath,
   readPm2Statuses = realReadPm2Statuses,
+  sandboxed = isSandboxed(),
+  dashboardClient = sandboxed ? createDashboardClient({ sandboxed }) : null,
   // Endpoint-absent backoff (issue #72). A 404 on the channel-liveness endpoint
   // is NOT transient — it means cws-core hasn't deployed the route on this host.
   // After this many consecutive 404s, stop issuing the PUT entirely so the
@@ -157,11 +161,26 @@ export function createChannelLivenessReporter(activeOrgConfigs, {
   // Deadline for the PUT; a timeout is reported like any other failure.
   requestTimeoutMs = REPORT_REQUEST_TIMEOUT_MS,
 } = {}) {
-  let warnedPm2Unavailable = false; // pm2 jlist failing/empty — re-armed on success
+  let warnedStatusUnavailable = false; // re-armed when a valid status snapshot returns
   let consecutive404 = 0;           // consecutive 404s seen (reset by any non-404 outcome)
   let disabledFor404 = false;       // endpoint declared absent → PUT suppressed
   let ticksSinceDisabled = 0;       // re-probe counter while disabled
   const qrState = new Map();        // channel_type → { online, pendingSince, reason }
+
+  async function readSandboxStatuses() {
+    try {
+      const response = await dashboardClient.get(undefined, '/api/instance', { readBody: true });
+      if (!response?.ok) return null;
+      const { services } = await response.json();
+      if (!(services?.total > 0) || !Array.isArray(services.channels)) return null;
+      if (services.channels.some(({ service, status }) => typeof service !== 'string' || !service || typeof status !== 'string')) {
+        return null;
+      }
+      return new Map(services.channels.map(({ service, status }) => [service, status === 'online']));
+    } catch {
+      return null;
+    }
+  }
 
   // Liveness of one channel. QR-login channels additionally require the
   // component to report it is logged in; the probe is only read when pm2 says
@@ -201,18 +220,17 @@ export function createChannelLivenessReporter(activeOrgConfigs, {
         ticksSinceDisabled = 0; // this tick is a re-probe attempt
       }
 
-      // Safety guard: null = pm2 unavailable / unparseable, empty = pm2 online
-      // but reporting no processes. Either way, skip this tick — never report
-      // "all offline" on a pm2 error.
-      const byName = await readPm2Statuses();
+      // An unavailable or empty snapshot cannot establish that all channels are offline.
+      const byName = await (sandboxed ? readSandboxStatuses() : readPm2Statuses());
       if (!byName || byName.size === 0) {
-        if (!warnedPm2Unavailable) {
-          warnedPm2Unavailable = true;
-          warn('pm2 jlist unavailable/empty — channel-liveness not reported this tick');
+        if (!warnedStatusUnavailable) {
+          warnedStatusUnavailable = true;
+          const source = sandboxed ? 'sandbox Dashboard channel statuses' : 'pm2 jlist';
+          warn(`${source} unavailable/empty — channel-liveness not reported this tick`);
         }
         return;
       }
-      warnedPm2Unavailable = false; // recovered — re-arm the once-guard
+      warnedStatusUnavailable = false;
 
       const t = now();
       const channels = CHANNEL_TYPES.map((channel_type) => ({

@@ -33,9 +33,11 @@
  */
 
 import fs from 'fs';
+import https from 'node:https';
 import path from 'path';
 import WebSocket from 'ws';
 import { cfAccessHeaders } from './cf-access.js';
+import { isSandboxed } from './sandbox.js';
 
 const RECONNECT_BASE_MS = 1000;
 const FRAME_GRACE_MS = 5000;
@@ -82,6 +84,7 @@ export class WsClient {
     // Optional factory for the underlying WebSocket, for testability. Defaults
     // to the real `ws` implementation.
     wsFactory,
+    agent,                  // optional socket agent override
   }) {
     this.url = url;
     this.urlProvider = urlProvider || null;
@@ -98,6 +101,7 @@ export class WsClient {
     this.onMessage = onMessage || (() => {});
     this.onClose   = onClose   || (() => {});
     this.onFatal   = onFatal   || (() => {});
+    this.agent = agent;
     this.wsFactory = wsFactory || ((u, opts) => new WebSocket(u, opts));
 
     this.ws = null;
@@ -285,7 +289,14 @@ export class WsClient {
       console.log(`[ws] connecting${urlAgeMs === null ? '' : ` (url age ${urlAgeMs}ms)`}`);
 
       this._setState('connecting');
-      this.ws = this.wsFactory(url, { headers, handshakeTimeout: this.handshakeTimeoutMs });
+      const options = { headers, handshakeTimeout: this.handshakeTimeoutMs };
+      if (this.agent !== undefined) {
+        options.agent = this.agent;
+      } else if (isSandboxed() && /^(wss|https):/i.test(url)) {
+        // ws supplies its own createConnection, so Node needs an explicit agent.
+        options.agent = https.globalAgent;
+      }
+      this.ws = this.wsFactory(url, options);
       this.lastFrameAt = Date.now();
 
       // Absolute deadline for reaching `open`. Without this, a dial that never

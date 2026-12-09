@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile as defaultExecFile } from 'node:child_process';
+import { isSandboxed, postSandboxHost, zylosDir } from './sandbox.js';
 
-export function readCoreSettings(home = process.env.HOME || '') {
+export function readCoreSettings(home) {
+  const root = home === undefined ? zylosDir(process.env, process.env.HOME || '') : path.join(home, 'zylos');
   try {
-    return JSON.parse(fs.readFileSync(path.join(home, 'zylos/.zylos/config.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(path.join(root, '.zylos/config.json'), 'utf8'));
   } catch {
     return null;
   }
@@ -16,8 +18,28 @@ const TARGET_REQUIRED = /^(?:Error[: ]\s*)?(?:\[CONTROL_TARGET_REQUIRED\]|CONTRO
 // group. Migrated single-session Core accepts only origin.
 export async function enqueueControl(content, {
   execFile = defaultExecFile, nodeBin = process.execPath, controlPath, group,
+  sandboxed = isSandboxed(), postHost = postSandboxHost,
   readSettings = readCoreSettings, label = 'control', log = () => {}, warn = () => {},
 }) {
+  if (sandboxed) {
+    if (typeof group !== 'string' || !group.startsWith('openmax:') ||
+        typeof content !== 'string' || !content.trim() || content.trimStart().startsWith('[KEYSTROKE]')) {
+      warn(`skipping ${label} control in sandbox: only plain OpenMax group notices are allowed`);
+      return false;
+    }
+    try {
+      const { status, body } = await postHost('/c4/control', { action: 'enqueue', group, content });
+      if (status === 200 && JSON.parse(body).exitCode === 0) {
+        log(`${label} control enqueued (delivery unconfirmed)`);
+        return true;
+      }
+      warn(`failed to enqueue ${label} control: sandbox gateway HTTP ${status}`);
+    } catch {
+      warn(`failed to enqueue ${label} control: invalid or unavailable sandbox gateway response`);
+    }
+    return false;
+  }
+
   const run = (target) => new Promise((resolve) => {
     const args = [controlPath, 'enqueue', '--content', content, '--priority', '2', '--no-ack-suffix'];
     if (target) args.push('--group', target);

@@ -4,7 +4,9 @@ import test from 'node:test';
 import {
   KB_NOT_FOUND, KB_PAGE_CONTENT_TOO_LARGE, KB_HTML_DISABLED, KB_PAGE_BODY_LIMIT_BYTES,
   KB_COMMENTS_DISABLED, KB_COMMENTS_UNSUPPORTED,
-  kbErrorDetails, kbGoneHint, pageTooLargeError, commentsRouteMissing,
+  KB_COMMENT_NOT_FOUND, KB_COMMENT_NOT_AUTHOR, KB_COMMENT_AGENT_FORBIDDEN,
+  KB_COMMENT_REPLIES_UNSUPPORTED, KB_COMMENT_DELETE_UNCONFIRMED, COMMENT_WRITES,
+  kbErrorDetails, kbGoneHint, pageTooLargeError, commentsRouteMissing, deleteUnconfirmedError,
 } from './kb-errors.js';
 
 const KB = '55555555-5555-5555-5555-555555555555';
@@ -170,4 +172,77 @@ test('KB_COMMENTS_DISABLED gets the switched-off hint; another 403 does not', ()
   assert.match(out.hint, /ask them to paste the comments you should look at into the chat/);
   assert.deepEqual(kbErrorDetails('kb.page_comments', { pageId: 'p1' }, httpError(403, { status: 403, code: 'KB_FORBIDDEN', detail: 'no' })), { code: 'KB_FORBIDDEN' });
   assert.deepEqual(kbErrorDetails('kb.page_comments', { pageId: 'p1' }, httpError(403)), {});
+});
+
+// OPENM-1798: replying to, editing and deleting page comments.
+const WRITES = ['kb.page_comment_reply', 'kb.page_comment_edit', 'kb.page_comment_delete'];
+
+test('comment writes: the set names exactly the three commands', () => {
+  assert.deepEqual([...COMMENT_WRITES].sort(), [...WRITES].sort());
+});
+
+test('comment writes: a 404 without a code is a server without these routes, not a missing page', () => {
+  const text = Object.assign(new Error('404 page not found'), { status: 404, body: '404 page not found\n' });
+  for (const command of WRITES) {
+    for (const err of [text, httpError(404), httpError(404, { status: 404, title: 'Not Found' })]) {
+      const out = kbErrorDetails(command, { pageId: 'p1', commentId: 'c1' }, err);
+      assert.equal(out.code, KB_COMMENT_REPLIES_UNSUPPORTED, command);
+      assert.match(out.hint, /^This server does not support replying to, editing or deleting page comments yet/);
+      assert.match(out.hint, /The page and the comment are not missing/);
+    }
+  }
+  // kb.page_comments keeps its own code for the same answer.
+  assert.equal(kbErrorDetails('kb.page_comments', { pageId: 'p1' }, text).code, KB_COMMENTS_UNSUPPORTED);
+});
+
+test('comment writes: KB_COMMENT_NOT_FOUND gets a hint per command', () => {
+  const err = httpError(404, { status: 404, code: KB_COMMENT_NOT_FOUND, detail: 'This comment does not exist or was deleted.' });
+  const reply = kbErrorDetails('kb.page_comment_reply', {}, err);
+  assert.equal(reply.code, KB_COMMENT_NOT_FOUND);
+  assert.match(reply.hint, /no such top-level comment, so nothing was posted/);
+  assert.match(reply.hint, /Replies are one level deep/);
+  assert.match(kbErrorDetails('kb.page_comment_edit', {}, err).hint, /no such comment or reply any more .*nothing was changed/);
+  assert.match(kbErrorDetails('kb.page_comment_delete', {}, err).hint, /already deleted.*nothing was deleted/);
+  // A command that does not write comments gets no comment hint.
+  assert.deepEqual(kbErrorDetails('kb.page_get', {}, err), { code: KB_COMMENT_NOT_FOUND });
+});
+
+test('comment writes: KB_COMMENT_NOT_AUTHOR and KB_COMMENT_AGENT_FORBIDDEN', () => {
+  const notAuthor = kbErrorDetails('kb.page_comment_delete', {}, httpError(403, { status: 403, code: KB_COMMENT_NOT_AUTHOR, detail: 'Only the author can edit or delete this comment.' }));
+  assert.equal(notAuthor.code, KB_COMMENT_NOT_AUTHOR);
+  assert.match(notAuthor.hint, /^Only its author can edit or delete a comment or reply: you can edit or delete only your own replies/);
+  const forbidden = kbErrorDetails('kb.page_comment_reply', {}, httpError(403, { status: 403, code: KB_COMMENT_AGENT_FORBIDDEN, detail: 'Agents cannot post page comments.' }));
+  assert.equal(forbidden.code, KB_COMMENT_AGENT_FORBIDDEN);
+  assert.match(forbidden.hint, /^Agents cannot start a top-level page comment, so nothing was posted/);
+});
+
+test('comment writes: KB_COMMENTS_DISABLED says nothing was posted; the read keeps its wording', () => {
+  const err = httpError(403, { status: 403, code: KB_COMMENTS_DISABLED, detail: 'Page comments are not enabled.' });
+  for (const command of WRITES) {
+    const out = kbErrorDetails(command, {}, err);
+    assert.equal(out.code, KB_COMMENTS_DISABLED);
+    assert.match(out.hint, /^Page comments are not switched on in this workspace yet, so nothing was posted or changed/);
+  }
+  assert.match(kbErrorDetails('kb.page_comments', {}, err).hint, /so no comments were read/);
+});
+
+test('comment writes: a 422 gets the input hint; a 422 elsewhere does not', () => {
+  const err = httpError(422, { status: 422, title: 'Unprocessable Entity', detail: 'validation failed', errors: [{ location: 'body.body', message: 'x' }] });
+  for (const command of WRITES) assert.match(kbErrorDetails(command, {}, err).hint, /^The server refused the input \(see errors\)/);
+  assert.deepEqual(kbErrorDetails('kb.page_create', { kbId: KB }, err), {});
+});
+
+test('comment writes: another 403 or a 404 with another code keeps the server answer only', () => {
+  assert.deepEqual(kbErrorDetails('kb.page_comment_edit', {}, httpError(403, { status: 403, code: 'KB_FORBIDDEN', detail: 'no' })), { code: 'KB_FORBIDDEN' });
+  assert.deepEqual(kbErrorDetails('kb.page_comment_reply', {}, httpError(404, { status: 404, code: 'KB_ERROR', detail: 'page not found' })), { code: 'KB_ERROR' });
+});
+
+test('deleteUnconfirmedError: a local 400 with the CLI code and the ask-first hint', () => {
+  const err = deleteUnconfirmedError();
+  assert.equal(err.status, 400);
+  assert.match(err.message, /Nothing was sent\.$/);
+  const out = kbErrorDetails('kb.page_comment_delete', {}, err);
+  assert.equal(out.code, KB_COMMENT_DELETE_UNCONFIRMED);
+  assert.match(out.hint, /^Ask the person who asked you first, even when they asked for the delete themselves/);
+  assert.match(out.hint, /If they do not confirm, delete nothing/);
 });

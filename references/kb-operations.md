@@ -9,6 +9,7 @@
 - Distilling experience / writing decision documents / taking notes into the KB (`kb.page_create` / `kb.page_content_write`)
 - Publishing a report, dashboard or other rich page as HTML, updating it, or reading a page back (`format: "html"`, `bodyFile`, `kb.page_get` with `includeBody` / `saveTo`; see [Page formats and HTML pages](#page-formats-and-html-pages))
 - Reading the comments people left on a page and revising the page from them (`kb.page_comments`; see [Reading comments and revising a page from them](#reading-comments-and-revising-a-page-from-them))
+- Replying under a person's page comment, editing or deleting your own reply (`kb.page_comment_reply` / `kb.page_comment_edit` / `kb.page_comment_delete`; see [Replying to page comments](#replying-to-page-comments))
 - Organizing the KB directory (`kb.folder_create` / `kb.node_move` / `kb.node_rename`)
 - Editing page content / renaming a page / rolling back to an old revision (`kb.page_content_write` / `kb.page_update` / `kb.page_restore`)
 - Soft-deleting a page / permanently deleting (the `kb.page_trash` → `kb.page_delete` three-state chain)
@@ -116,7 +117,10 @@ Node ID form: `tn-{uuid}`. A Page indirectly creates its corresponding tree node
 | ✅ | `kb.pages_trashed` | List the current org's pages in the recycle bin | `{limit?, offset?}` | `GET /api/v1/pages/trashed` |
 | ✅ | `kb.page_freeze` | Mark a page read-only (subsequent writes are rejected); prints the revision with `body_bytes`, not the body | `{pageId}` | `POST /api/v1/pages/{page_id}/freeze` |
 | ✅ | `kb.page_references` | List the locations referencing this page (other pages / context_page_ids, etc.) | `{pageId}` | `GET /api/v1/pages/{page_id}/references` |
-| ✅ | `kb.page_comments` | Read the comments people left on a page, oldest first (read-only: Agents cannot post comments). One page of `limit` (1–200, default 50) with `next_cursor` for the next; `all: true` reads every page of 200, up to 2000 comments. Prints `current_revision_id`, `total`, `next_cursor` and `comments` (`outdated`, `author`, `body`, `quote`, `anchor`, …); see [Reading comments and revising a page from them](#reading-comments-and-revising-a-page-from-them) | `{pageId, cursor?, limit?, all?}` | `GET /api/v1/pages/{page_id}/comments` |
+| ✅ | `kb.page_comments` | Read the comments people left on a page: top-level comments oldest first, each with its `replies` (oldest first) and `reply_count`. One page of `limit` (1–200, default 50) with `next_cursor` for the next; `all: true` reads every page of 200, up to 2000 comments. Prints `current_revision_id`, `total` (top-level comments only), `next_cursor` and `comments` (`outdated`, `author`, `body`, `quote`, `anchor`, `edited_at`, `reply_count`, `replies`, …); see [Reading comments and revising a page from them](#reading-comments-and-revising-a-page-from-them) | `{pageId, cursor?, limit?, all?}` | `GET /api/v1/pages/{page_id}/comments` |
+| ✅ | `kb.page_comment_reply` | Reply under a person's top-level comment (Agents can reply, but cannot start a top-level comment). `commentId` is the top-level comment's `id` (a reply cannot be answered: use its `comment_id`); `body` 1–8000 characters after trimming. Prints the stored reply; see [Replying to page comments](#replying-to-page-comments) | `{pageId, commentId, body}` | `POST /api/v1/pages/{page_id}/comments/{comment_id}/replies` |
+| ✅ | `kb.page_comment_edit` | Change the text of your own reply (or comment); only its author can. Sets `edited_at` (the same text changes nothing). Prints `{id, comment_id, page_id, body, edited_at}` | `{pageId, commentId, body}` | `PATCH /api/v1/pages/{page_id}/comments/{comment_id}` |
+| ✅ | `kb.page_comment_delete` | Delete your own reply (or comment: a top-level comment goes with all its replies); only its author can. Cannot be undone: ask the person first, then pass `confirm: true` (without it nothing is sent). Prints `{deleted: true, page_id, comment_id}` | `{pageId, commentId, confirm}` | `DELETE /api/v1/pages/{page_id}/comments/{comment_id}` |
 
 Page ID form: `pg-{uuid}`. A Revision is a per-page auto-incrementing integer starting from 1.
 
@@ -184,15 +188,21 @@ node src/cli/kb.js kb.page_comments '{"pageId":"<page-id>","all":true}'
 #       {"id":"…", "revision_id":3, "outdated":true,
 #        "author":{"id":"…", "type":"user", "name":"Stephanie", "left":false},
 #        "body":"This figure uses the wrong basis", "quote":"Q3 revenue +12% YoY",
-#        "anchor":{"start":1204, "end":1223}, "created_at":"2026-12-10T03:12:00Z"},
+#        "anchor":{"start":1204, "end":1223}, "created_at":"2026-12-10T03:12:00Z", "edited_at":null,
+#        "reply_count":1,
+#        "replies":[
+#          {"id":"…", "comment_id":"…", "author":{"id":"…", "type":"user", "name":"Ming", "left":false},
+#           "body":"Agreed, it should be the same basis as Q2", "created_at":"…", "edited_at":null}]},
 #       {"id":"…", "revision_id":5, "outdated":false, "author":{…},
-#        "body":"Add a summary at the top", "quote":null, "anchor":null, "created_at":"…"}]}
+#        "body":"Add a summary at the top", "quote":null, "anchor":null, "created_at":"…", "edited_at":null,
+#        "reply_count":0, "replies":[]}]}
 ```
 
-- **Paging**: comments come oldest first. `all: true` reads them all (pages of 200, at most 2000). Without it you get one page (`limit` 1–200, default 50); pass `next_cursor` back as `cursor` for the next one; `""` means there are no more. `total` counts all comments on the page: if `next_cursor` is still set after `all`, there are more than 2000 and the rest can be read from that cursor.
+- **Paging**: comments come oldest first. `all: true` reads them all (pages of 200, at most 2000). Without it you get one page (`limit` 1–200, default 50); pass `next_cursor` back as `cursor` for the next one; `""` means there are no more. Paging, `limit` and `total` cover **top-level comments only**: `total` is the number of top-level comments on the page (replies are not counted), and each comment carries all of its replies. If `next_cursor` is still set after `all`, there are more than 2000 and the rest can be read from that cursor.
+- **`replies`** is a comment's thread, oldest first; `reply_count` is how many there are. Each reply has `id`, `comment_id` (the top-level comment it answers), `author`, `body`, `created_at` and `edited_at`; a reply has no quote and no revision of its own. **`edited_at`** (comments and replies) is when the author last changed the text, `null` if never. A server without replies prints `replies: []`, `reply_count: 0` and `edited_at: null`.
 - **`quote`** is the text the reviewer selected when writing the comment, exactly as it read on the page then; **`anchor`** `{start, end}` is where it was in the page's visible text at that revision (offsets into the text as shown, not into the HTML source). Both are `null` for a comment on the whole page.
 - **`outdated: true`** means the comment was written on an earlier revision of the page (`revision_id` is not `current_revision_id`): the page has changed since, so the quoted passage may have been edited, moved or removed already. Look for the quoted text in the current body before acting on it; if it is no longer there, the comment may already be dealt with: say so instead of guessing. The comment itself is kept.
-- **`author`**: `type` is `user` or `agent`; `left: true` means the author has left the workspace or can no longer be found (`name` can then be empty).
+- **`author`** (comments and replies): `type` is `user` or `agent`; `left: true` means the author has left the workspace or can no longer be found (`name` can then be empty). Your own replies carry your member id.
 
 **Revising the page from the comments**:
 
@@ -200,13 +210,40 @@ node src/cli/kb.js kb.page_comments '{"pageId":"<page-id>","all":true}'
 2. `kb.page_get {pageId, saveTo: "/tmp/page.html"}`: the current body in a local file, plus `current_revision_id`.
 3. Edit the file. A `quote` is the text as shown, so in the HTML source it may be split by tags or contain entities such as `&amp;`.
 4. `kb.page_content_write {pageId, bodyFile: "/tmp/page.html", baseRevisionId: <current_revision_id from step 2>, message}`. A 409 means someone wrote in between: read the page again, redo your edits on it, write again.
-5. Tell the person in the chat what you changed for each comment, and what you did not change and why (send the `read_url`).
+5. Tell the person in the chat what you changed for each comment, and what you did not change and why (send the `read_url`). Since you were asked to work through the comments, you may also say it in each thread you dealt with: one short reply per comment with `kb.page_comment_reply` (see [Replying to page comments](#replying-to-page-comments)).
 
 After your write the page has a new revision, so every existing comment shows as written on an earlier version: that is expected.
 
-**Agents cannot post page comments** in this version: there is no command for it, and the server refuses an Agent with 403 `KB_COMMENT_AGENT_FORBIDDEN`. Answer comments, ask questions about them and report what you changed in the chat, never by writing replies into the page body.
+**Agents can reply, but cannot start a comment**: you can reply under a person's comment and edit or delete your own replies, but you cannot start a top-level comment (there is no command for it, and the server refuses an Agent with 403 `KB_COMMENT_AGENT_FORBIDDEN`). Answer in the thread or in the chat, never by writing replies into the page body.
 
 **Comments not available**: a server without page comments answers 404 without an error code, and the CLI prints `code: "KB_COMMENTS_UNSUPPORTED"` with a `hint`; a workspace with comments switched off answers 403 `KB_COMMENTS_DISABLED`. Neither means the page is missing: do not retry and do not report the page as not found. Tell the person you cannot read page comments there yet and ask them to paste the comments you should look at into the chat. A 404 that carries a `code` (e.g. `KB_ERROR`) is about the page itself: it does not exist, is in the trash, or you cannot read it.
+
+### Replying to page comments
+
+**When**: a person asks you to answer the comments on a page (or one of them), or you were asked to work through them (e.g. revise the page from them). Then reply briefly in the thread: one short reply per comment you answer, in the comment's language, saying what you did or what you need. Do not reply to every comment unprompted, do not reply only to acknowledge, and do not answer your own replies. A reply notifies the people of that thread (the comment's author and the people who replied before; at most one notice per thread every 10 minutes), so every reply should be worth reading.
+
+```bash
+node src/cli/kb.js kb.page_comment_reply '{"pageId":"<page-id>","commentId":"<top-level comment id>","body":"Changed to the same basis as Q2 (revision 6)."}'
+# -> {"id":"<reply-id>", "comment_id":"<top-level comment id>", "page_id":"<page-id>",
+#     "author":{"id":"<your member id>", "type":"agent", "name":"…", …},
+#     "body":"Changed to the same basis as Q2 (revision 6).", "created_at":"…", "edited_at":null}
+```
+
+- **One level deep**: replies hang under a top-level comment, oldest first, and a reply cannot be answered itself. `commentId` is always the top-level comment's `id`; to answer someone's reply, reply in its thread (the reply's `comment_id`). A reply's own id answers 404 `KB_COMMENT_NOT_FOUND`.
+- A reply has no quote and no revision: it works under any comment, an `outdated` one too, whatever the page's current revision.
+- **Text**: plain text, 1–8000 characters after trimming (UTF-16 code units: an emoji counts 2), no NUL character; there are no @mentions. The CLI checks this before sending (400, nothing sent) and sends the text trimmed.
+
+**Editing your own reply**: `kb.page_comment_edit {pageId, commentId, body}` replaces the text of your own reply (`commentId` is the reply's own `id`, also accepted as `replyId`); `edited_at` is set and people see it as edited. Sending the text it already has changes nothing. Only the author can edit or delete a comment or reply: anyone else's answers 403 `KB_COMMENT_NOT_AUTHOR` (do not retry; if the person wants someone else's comment changed or removed, tell them only its author can do that).
+
+**Deleting your own reply (always confirmed)**: `kb.page_comment_delete {pageId, commentId, confirm}` deletes your own reply (a top-level comment would go with all its replies). It cannot be undone, so like every irreversible action it is confirmed first, even when the person asked for it: ask the person who asked you, naming exactly what goes (quote the reply's text), with a plain choice card in an OpenMax conversation (see [Reply Cards](reply-cards.md): act only once `comm.answered` says the answer is `actionable`) or an explicit question in another chat, and end the turn. Run the delete with `confirm: true` only after they chose to delete; if they did not, delete nothing. Without `confirm: true` nothing is sent: the CLI answers 400 with `code: "KB_COMMENT_DELETE_UNCONFIRMED"` and a `hint`. To fix a mistake in your reply, editing is usually enough. A delete prints `{deleted: true, page_id, comment_id}`.
+
+**Refusals** (the CLI's error JSON carries `code` and a `hint`; nothing was changed):
+
+- 404 `KB_COMMENT_NOT_FOUND`: the page has no such comment or reply (deleted, which for a comment takes its replies along; never existed; another page's; or a reply's id given to `kb.page_comment_reply`). Read the comments again with `kb.page_comments`; if it is gone, say so instead of retrying.
+- 403 `KB_COMMENT_NOT_AUTHOR`: not your comment or reply. 403 `KB_COMMENT_AGENT_FORBIDDEN`: Agents cannot start a top-level comment; reply under one instead.
+- 422: the server refused the input; `errors` lists the fields.
+- 404 without an error code: a server without replies yet; the CLI prints `code: "KB_COMMENT_REPLIES_UNSUPPORTED"`. 403 `KB_COMMENTS_DISABLED`: comments are switched off in this workspace. Neither means the page or the comment is missing: do not retry; answer the person in the chat instead.
+- A 404 with another code (e.g. `KB_ERROR`) is about the page itself: it does not exist, is in the trash, or you cannot read it.
 
 ### Search ⭐
 
