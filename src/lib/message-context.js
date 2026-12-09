@@ -7,7 +7,8 @@
  *
  *   - type     what the item is (connectors, workflow, quote, forwarded, or
  *              another type; only those four are read here, plus phase 2's
- *              `priority`, read by system-message.js);
+ *              `priority`, read by system-message.js, and `answer-depth`,
+ *              read by answer-depth.js);
  *   - source   who attached it, stamped by cws-comm (not read here);
  *   - audience who it is for (`agent` | `ui` | `server`); only `agent` items
  *              are read for the Agent;
@@ -33,7 +34,8 @@
 
 // The four types read here (the phase-1 types of cws-comm !618's table): the
 // encoded size `data` may have (0 = this type takes no data). Any other type
-// is never read for the Agent; its data gets the 2 KiB parse limit.
+// (`priority`, `answer-depth`, unknown ones) gets the 2 KiB parse limit for its
+// data.
 export const CONTEXT_TYPES = Object.freeze({
   connectors: { dataMaxBytes: 6 * 1024 },
   workflow: { dataMaxBytes: 0 },

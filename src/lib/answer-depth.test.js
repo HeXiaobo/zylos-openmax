@@ -92,9 +92,11 @@ test('comm-bridge passes the answer depth into formatInboundForC4', () => {
 
 // --- the fast-level retry marker goes out unchanged ---------------------------
 
-test('[STRUCTURED] sends the answer_depth_retry metadata key unchanged', async () => {
+test('[STRUCTURED] sends the answer_depth_retry metadata key unchanged', async (t) => {
   const metadata = { answer_depth_retry: { level: 'deep', source_message_id: '7300000000000000199' } };
-  const store = createRunStore({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'om-answer-depth-runs-')) });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-answer-depth-runs-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createRunStore({ dir });
   const posts = [];
   await sendStructuredMessage('conv-1', parseStructuredMessage(`[STRUCTURED]${JSON.stringify({ content: '这个要查数据，快速档答不了。', metadata })}`), {
     post: async (p, body) => { posts.push(body); return { id: '7300000000000000201' }; },
@@ -119,9 +121,11 @@ test('message-context.md describes the three levels; SKILL.md routes <answer-dep
     /If you cannot answer without looking something up or asking someone, do not look it up: say so plainly in one sentence, and send that reply as `\[STRUCTURED\]` with an `answer_depth_retry` metadata key/,
     /`\[STRUCTURED\]\{"content":"<that sentence>","metadata":\{"answer_depth_retry":\{"level":"deep","source_message_id":"<id>"\}\}\}`, where `<id>` is the `source-message-id` of `<message-context>`/,
     /The key goes at the top level of `metadata` \(never under `metadata\.context`/,
+    /Fast limits only lookups made to find an answer\. It never lifts a rule that requires a check, a CLI or a skill before you answer \(product FAQ, usage or billing numbers, owner or permission checks, connector guardrails, New-Issue Intake\)\. When such a rule applies, you cannot answer at fast: send the one-sentence reply with `answer_depth_retry`\./,
     /- medium \(no element\): answer as you do today; nothing changes\./,
     /- `deep`: treat it as a long task\. First reply right away that you are working on it and when it will be ready/,
+    /Take that clock time in your configured timezone, `TZ` in `~\/zylos\/\.env` \(e\.g\. `TZ=<that zone> date \+%H:%M`\), never the host's zone, which is usually UTC\./,
     /send the result as a new reply in the same conversation when it is done/,
-  ]) assert.match(ref, pattern);
+  ]) assert.ok(pattern.test(ref), `message-context.md lacks ${pattern}`);
   assert.match(flat('../../SKILL.md'), /`<answer-depth>` \(from the bridge\), read \[Message Context\]\(references\/message-context\.md\) first/);
 });
