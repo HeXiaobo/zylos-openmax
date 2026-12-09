@@ -458,7 +458,8 @@ export const getForOrgWithHeaders = (orgId, path, extraHeaders, query) =>
 // connect catalog's X-Connect-Client-Capabilities.
 export const getForOrgPage = (orgId, path, query, { timeoutMs, extraHeaders } = {}) =>
   request('GET', path, { query, orgId, timeoutMs, extraHeaders, keepCursor: true });
-export const patchForOrg = (orgId, path, body)  => request('PATCH',  path, { body,  orgId });
+// `logRedactKeys` as for getForOrg (a KB page comment edit hides its `body`).
+export const patchForOrg = (orgId, path, body, { logRedactKeys } = {}) => request('PATCH', path, { body, orgId, logRedactKeys });
 // `quietStatuses` / `sensitiveBody` / `logRedactKeys` as for getForOrg (the
 // task inventory PUT keeps its up-to-2 MB snapshot out of the [rpc] log; a KB
 // page content write hides its `body`).

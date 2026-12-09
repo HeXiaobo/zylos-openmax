@@ -337,6 +337,6 @@ All files are under `references/`, loaded on demand; each binds like this file.
 | `common-mistakes.md` | CLI errors, API degradation, deleted KB |
 | `access-control.md` | DM / group policy, System Member events, mentions |
 | `tm-operations.md` · `as-operations.md` · `comm-operations.md` · `core-operations.md` · `conn-operations.md` · `channel-operations.md` · `usage-operations.md` · `billing-operations.md` | that CLI's commands |
-| `kb-operations.md` | KB commands; publish an HTML report or dashboard (format, 10 MB limit, sandbox); read or act on KB page comments (read-only) |
+| `kb-operations.md` | KB commands; publish an HTML report or dashboard (format, 10 MB limit, sandbox); read, reply to or act on KB page comments |
 | `onboarding-lead.md` | onboarding |
 | `automation-creation.md` · `automation-update.md` · `automation-operate.md` · `automation-delivery.md` | routes above; they load `automation-common.md` · `automation-schedule.md` · `automation-webhook.md` · `automation-recovery.md` |
