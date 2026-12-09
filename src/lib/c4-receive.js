@@ -12,7 +12,7 @@
  *   `openmax` group): the user gets TRY_LATER.
  * - Core's error text is written for the agent, never for the OpenMax user:
  *   users only ever see TRY_LATER or MAYBE_LOST; the raw text stays in the logs.
- * - c4-receive is killed after C4_RECEIVE_TIMEOUT_MS (30s, as before). A
+ * - c4-receive is killed after C4_RECEIVE_TIMEOUT_MS (45s). A
  *   timeout is an unknown outcome: MAYBE_LOST, nothing resent. Only a call that
  *   never started (spawn failure) is retried, once; a stored or unknown outcome
  *   is never resent, and a rejected group is never resent without the group.
