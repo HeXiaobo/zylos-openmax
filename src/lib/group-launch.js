@@ -30,7 +30,12 @@
  * runs. After that refusal the group stays queued and a later message (at most
  * one try per IDLE_RETRY_MS, for up to IDLE_REPAIR_WINDOW_MS) tries again;
  * it succeeds once Core has released the idle group, which closes the gap
- * between the model cws-core shows and the one the session runs.
+ * between the model cws-core shows and the one the session runs. When the
+ * group config already reports the group running, the PUT is skipped. A
+ * passing failure (cws-core timeout / 5xx, Dashboard 5xx or error, a
+ * RESULT_UNKNOWN write) keeps the group queued the same way. Giving up after
+ * the window logs a warning. The queue lives in memory: a plugin restart
+ * drops it, and the group keeps the default model until someone switches it.
  *
  * Never throws and never decides whether a message is delivered: every
  * failure is logged and the message goes on to c4-receive as before. Every
@@ -196,7 +201,11 @@ export function createGroupLauncher({
   async function heal(group, conversationId, endpoint) {
     const entry = repair.get(group);
     if (typeof entry === 'object') {
-      if (now() > entry.until) { repair.delete(group); return; }
+      if (now() > entry.until) {
+        repair.delete(group);
+        warn(`repair ${group}: gave up after ${Math.round(idleRepairWindowMs / 3600000)}h; the group still runs the default model while cws-core shows its launch model`);
+        return;
+      }
       if (now() < entry.next) return;
     } else if (now() - entry > repairWindowMs) { repair.delete(group); return; }
     repair.delete(group);
@@ -204,13 +213,24 @@ export function createGroupLauncher({
       until: typeof entry === 'object' ? entry.until : now() + idleRepairWindowMs,
       next: now() + idleRetryMs,
     });
+    // A passing failure (cws-core timeout or 5xx, Dashboard error, unknown
+    // result) keeps the group queued like a running group does.
+    const retryLater = (why) => {
+      warn(`repair ${group}: ${why}; trying again on a later message`);
+      waitForStop();
+    };
     const launch = await readLaunch(conversationId, endpoint);
-    if (!launch.ok) { warn(`repair ${group}: launch model still unavailable (${launch.error?.message || launch.error}); giving up`); return; }
+    if (!launch.ok) { retryLater(`launch model unavailable (${launch.error?.message || launch.error})`); return; }
     if (!launch.pair?.effort) return;
     const { model, effort } = launch.pair;
     try {
       const res = await dashboard.request(dashboardPort(), 'GET', `${groupApiPath(group)}?include=config`, { readBody: true });
-      if (!res || res.status !== 200) { warn(`repair ${group}: group config unreadable (${res ? `HTTP ${res.status}` : 'no token'})`); return; }
+      if (!res) { warn(`repair ${group}: no Dashboard token`); return; }
+      if (res.status !== 200) {
+        if (res.status >= 500) retryLater(`group config unreadable (HTTP ${res.status})`);
+        else warn(`repair ${group}: group config unreadable (HTTP ${res.status})`);
+        return;
+      }
       const data = (await bodyOf(res))?.config?.model?.data;
       const runtime = typeof data?.runtime === 'string' ? data.runtime : '';
       if (!runtime) { warn(`repair ${group}: no runtime in group config`); return; }
@@ -219,6 +239,13 @@ export function createGroupLauncher({
       // Workspace switch cws-core has not confirmed yet, or this very pair) wins:
       // the repair only fills a group that still runs the default.
       if (desired?.mode === 'override') return;
+      // Core reports a running group with the config: skip the write it would refuse.
+      const runningStatus = data.running?.status;
+      if (runningStatus === 'applied' || runningStatus === 'pending') {
+        if (typeof entry !== 'object') log(`repair ${group}: group is running, ${model}/${effort} will be saved once it has stopped`);
+        waitForStop();
+        return;
+      }
       const put = await dashboard.request(dashboardPort(), 'PUT', groupApiPath(group, '/config'),
         { body: { kind: 'model', runtime, model, effort, confirmed: false }, readBody: true });
       if (!put) { warn(`repair ${group}: no Dashboard token`); return; }
@@ -231,9 +258,10 @@ export function createGroupLauncher({
         return;
       }
       if (put.ok && answer?.ok !== false) log(`repaired ${group}: model ${model}/${effort} saved for ${runtime}`);
+      else if (put.status >= 500 || answer?.error?.code === 'RESULT_UNKNOWN') retryLater(`config write not confirmed (${answer?.error?.code || `HTTP ${put.status}`})`);
       else warn(`repair ${group}: config write refused (${answer?.error?.code || `HTTP ${put.status}`})`);
     } catch (err) {
-      warn(`repair ${group} failed (${err?.message || err})`);
+      retryLater(`failed (${err?.message || err})`);
     }
   }
 
@@ -248,15 +276,16 @@ export function createGroupLauncher({
       if (disabled || typeof group !== 'string' || !group || group.startsWith('sub-')) return;
       let conversationId;
       try { conversationId = parseEndpoint(endpoint).conversationId; } catch { return; }
+      // A check or repair in progress for this group: wait for it, whatever the
+      // queues say (heal drops the repair entry before its first await).
+      if (inflight.has(group)) { await inflight.get(group); return; }
       if (repair.has(group)) {
-        if (inflight.has(group)) { await inflight.get(group); return; }
         const p = heal(group, conversationId, endpoint).finally(() => inflight.delete(group));
         inflight.set(group, p);
         await p;
         return;
       }
       if (known.has(group)) return;
-      if (inflight.has(group)) { await inflight.get(group); return; }
       if (!coreReady()) return;
       const p = check(group, conversationId, endpoint).finally(() => inflight.delete(group));
       inflight.set(group, p);

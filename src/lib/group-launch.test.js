@@ -231,6 +231,76 @@ test('repair on a running group gives up after the idle window', async () => {
   await h.launcher.prepare(GROUP, EP);
   assert.equal(h.calls.length, n);
   assert.ok(!h.launcher._state().repair.has(GROUP));
+  assert.match(h.warns.join('\n'), /gave up after 24h/);
+});
+
+test('repair skips the PUT when the group config reports the group running', async () => {
+  const h = harness({ routes: {
+    [GET]: res(404),
+    [START]: res(200, { ok: true, result: 'no_capacity', submission: 'accepted' }),
+    [CONFIG]: res(200, { config: { model: { ok: true, data: { runtime: 'claude', desired: { mode: 'default' }, running: { status: 'applied' } } } } }),
+  } });
+  await h.launcher.prepare(GROUP, EP);
+  await h.launcher.prepare(GROUP, EP);
+  assert.ok(!h.calls.some((c) => c.method === 'PUT'));
+  assert.ok(h.launcher._state().repair.has(GROUP), 'still queued');
+});
+
+test('repair: a passing failure keeps the group queued instead of giving up', async () => {
+  let fail = true;
+  const h = harness({ routes: {
+    [GET]: res(404),
+    [START]: res(200, { ok: true, result: 'no_capacity', submission: 'accepted' }),
+    [CONFIG]: res(200, { config: { model: { ok: true, data: { runtime: 'claude', desired: { mode: 'default' } } } } }),
+    [PUT]: () => (fail ? res(502, { ok: false, error: { code: 'RESULT_UNKNOWN' } }) : res(200, { ok: true })),
+  } });
+  await h.launcher.prepare(GROUP, EP);
+  await h.launcher.prepare(GROUP, EP);
+  assert.ok(h.launcher._state().repair.has(GROUP), 'queued after RESULT_UNKNOWN');
+  fail = false;
+  h.clock.t += IDLE_RETRY_MS + 1;
+  await h.launcher.prepare(GROUP, EP);
+  assert.equal(h.calls.filter((c) => c.method === 'PUT').length, 2);
+  assert.ok(!h.launcher._state().repair.has(GROUP));
+});
+
+test('repair: a cws-core timeout during the retry window keeps the group queued', async () => {
+  let n = 0;
+  const h = harness({
+    routes: {
+      [GET]: res(404),
+      [START]: res(200, { ok: true, result: 'no_capacity', submission: 'accepted' }),
+      [CONFIG]: res(200, { config: { model: { ok: true, data: { runtime: 'claude', desired: { mode: 'default' } } } } }),
+      [PUT]: res(409, { ok: false, error: { code: 'CONFIRMATION_REQUIRED' } }),
+    },
+    launch: () => (++n === 3 ? Object.assign(new Error('timeout'), { code: 'REQUEST_TIMEOUT' }) : LAUNCH),
+  });
+  await h.launcher.prepare(GROUP, EP);
+  await h.launcher.prepare(GROUP, EP);
+  h.clock.t += IDLE_RETRY_MS + 1;
+  await h.launcher.prepare(GROUP, EP);
+  assert.ok(h.launcher._state().repair.has(GROUP), 'still queued after the timeout');
+});
+
+test('concurrent message during a repair waits for it', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const h = harness({ routes: {
+    [GET]: res(404),
+    [START]: res(200, { ok: true, result: 'no_capacity', submission: 'accepted' }),
+    [CONFIG]: res(200, { config: { model: { ok: true, data: { runtime: 'claude', desired: { mode: 'default' } } } } }),
+    [PUT]: async () => { await gate; return res(200, { ok: true }); },
+  } });
+  await h.launcher.prepare(GROUP, EP);
+  const first = h.launcher.prepare(GROUP, EP);
+  await new Promise((r) => setImmediate(r));
+  let secondDone = false;
+  const second = h.launcher.prepare(GROUP, EP).then(() => { secondDone = true; });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(secondDone, false, 'second message waits for the PUT');
+  release();
+  await Promise.all([first, second]);
+  assert.equal(secondDone, true);
 });
 
 test('repair window: a fallback older than 10 minutes is dropped', async () => {
