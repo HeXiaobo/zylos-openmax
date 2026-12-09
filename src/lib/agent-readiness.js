@@ -56,6 +56,8 @@ import { createCodexSessionReader, readZylosRuntime } from './codex-session.js';
 import { readCoreVersion as installedCoreVersion } from './core-version.js';
 import { evaluateDashboardReadiness, readDashboardProbe, readinessProbePath } from './dashboard-readiness.js';
 import { getDashboardPort } from './dashboard-address.js';
+import { createDashboardClient } from './dashboard-client.js';
+import { isSandboxed } from './sandbox.js';
 
 /**
  * Blockers on which the fail-open cap must NOT release the report.
@@ -215,6 +217,10 @@ export function normalizeNumericOptions(raw, defaults, aliases = {}, { allowZero
   return out;
 }
 
+function unknownCoreReadiness() {
+  return { ready: false, reason: 'core_version_unknown', detail: { core_version: 'unknown' } };
+}
+
 /**
  * @param {object} deps
  * @param {() => ({data: object, mtimeMs: number}|null)} deps.readStatus     agent-status.json
@@ -231,7 +237,7 @@ export function normalizeNumericOptions(raw, defaults, aliases = {}, { allowZero
 export function createReadinessGate({
   readStatus, readForeground, readProc, sleep, now, options = () => ({}),
   readRuntime = () => null, readCodexSession = () => null,
-  readCoreVersion = () => '0.0.0', readDashboardReadiness,
+  readCoreVersion = () => '0.0.0', readDashboardReadiness, readUnknownReadiness = unknownCoreReadiness,
 }) {
   function settings() {
     return { ...READINESS_DEFAULTS, ...normalizeReadinessOptions(options()) };
@@ -248,7 +254,7 @@ export function createReadinessGate({
     const version = readCoreVersion();
     const major = typeof version === 'string' && /^(\d+)\./.exec(version);
     if (major && Number(major[1]) >= 1) return readDashboardReadiness(version);
-    if (!major) return { ready: false, reason: 'core_version_unknown', detail: { core_version: 'unknown' } };
+    if (!major) return readUnknownReadiness();
     const cfg = settings();
 
     const status = readStatus();
@@ -466,7 +472,33 @@ export function createGatedOnlineReporter({ reportAgentOnline, gate, isDisabled 
 }
 
 /** Core 1.x reads Dashboard; Core 0.x retains the activity monitor file wiring. */
-export function createDefaultReadinessGate({ options, env = process.env, fetch = globalThis.fetch } = {}) {
+export function createDefaultReadinessGate({
+  options, env = process.env, fetch = globalThis.fetch, sandboxed = isSandboxed(),
+} = {}) {
+  const gateway = createDashboardClient({ sandboxed: true, fetch });
+  async function readSandboxReadiness() {
+    try {
+      const instanceResponse = await gateway.get(undefined, '/api/instance', { readBody: true });
+      if (!instanceResponse.ok) return unknownCoreReadiness();
+      const instance = await instanceResponse.json();
+      const version = instance?.versions?.zylos?.installed;
+      if (typeof version !== 'string' || !/^v?[1-9]\d*\./.test(version)) return unknownCoreReadiness();
+      return evaluateDashboardReadiness({
+        runtime: instance.default_runtime ?? null,
+        readProbe: async () => {
+          try {
+            const response = await gateway.get(undefined, '/api/health/ready', { readBody: true });
+            return { status: response.status, body: await response.json() };
+          } catch {
+            return null;
+          }
+        },
+      });
+    } catch {
+      return unknownCoreReadiness();
+    }
+  }
+
   const zylosDir = env.ZYLOS_DIR || path.join(env.HOME || os.homedir(), 'zylos');
   const monitorDir = path.join(zylosDir, 'activity-monitor');
   const statusFile = path.join(monitorDir, 'agent-status.json');
@@ -487,7 +519,8 @@ export function createDefaultReadinessGate({ options, env = process.env, fetch =
   };
 
   return createReadinessGate({
-    readCoreVersion: () => installedCoreVersion({ env }),
+    readCoreVersion: () => sandboxed ? null : installedCoreVersion({ env }),
+    readUnknownReadiness: readSandboxReadiness,
     readDashboardReadiness: version => evaluateDashboardReadiness({
       runtime: readZylosRuntime(zylosDir, { defaultRuntime: 'claude' }),
       readProbe: () => readDashboardProbe({ fetch, port: getDashboardPort({ zylosDir }), path: readinessProbePath(version) }),

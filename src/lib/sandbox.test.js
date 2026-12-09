@@ -6,6 +6,8 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
+import { createDefaultReadinessGate } from './agent-readiness.js';
+import { createChannelLivenessReporter } from './channel-liveness-reporter.js';
 import { checkForUpdates } from './auto-upgrade.js';
 import { getDashboardPort } from './dashboard-address.js';
 import { createDashboardClient } from './dashboard-client.js';
@@ -196,3 +198,92 @@ function tSpy() {
   spy.calls = 0;
   return spy;
 }
+
+test('sandbox readiness uses gateway instance metadata and preserves ready and unavailable probe results', async () => {
+  const runtime = 'runtime-from-dashboard';
+  for (const sandboxed of [true, false]) {
+    const paths = [];
+    let ready = true;
+    const gate = createDefaultReadinessGate({
+      options: () => ({ max_wait_ms: 25, poll_ms: 5 }),
+      sandboxed,
+      env: { ZYLOS_PACKAGE_ROOT: '/dev/null' },
+      async fetch(url) {
+        paths.push(url);
+        if (url.endsWith('/api/instance')) {
+          return Response.json({ versions: { zylos: { installed: '1.1.0-beta.5' } }, default_runtime: runtime });
+        }
+        return Response.json({ ready, reason: ready ? null : 'supervisor_unavailable' }, { status: ready ? 200 : 503 });
+      },
+    });
+
+    const first = await gate.waitUntilReady();
+    assert.equal(first.ready, true);
+    assert.equal(first.polls, 0);
+    assert.equal(first.detail.runtime, runtime);
+
+    ready = false;
+    const unavailable = await gate.evaluate();
+    assert.equal(unavailable.ready, false);
+    assert.equal(unavailable.reason, 'supervisor_unavailable');
+    const cycle = ['http://127.0.0.1:18765/api/instance', 'http://127.0.0.1:18765/api/health/ready'];
+    assert.deepEqual(paths, [...cycle, ...cycle]);
+  }
+});
+
+test('unreadable local Core and unavailable sandbox gateway keep readiness unknown', async () => {
+  const gate = createDefaultReadinessGate({
+    sandboxed: false,
+    env: { ZYLOS_PACKAGE_ROOT: '/dev/null' },
+    fetch: async () => { throw new Error('offline'); },
+  });
+  assert.equal((await gate.evaluate()).reason, 'core_version_unknown');
+});
+
+test('sandbox channel liveness maps Dashboard service statuses without running PM2', async () => {
+  const puts = [];
+  const dashboardClient = createDashboardClient({
+    sandboxed: true,
+    async fetch(url) {
+      assert.equal(url, 'http://127.0.0.1:18765/api/instance');
+      return Response.json({
+        services: { online: 1, total: 2, channels: [
+          { service: 'zylos-lark', status: 'online' },
+          { service: 'zylos-telegram', status: 'stopped' },
+        ] },
+      });
+    },
+  });
+  const report = createChannelLivenessReporter(new Map([['org', { org_id: 'org', self: { member_id: 'agent' } }]]), {
+    sandboxed: true, dashboardClient, readPm2Statuses: unexpected, warn: unexpected,
+    apiPath: route => route,
+    putForOrg: async (_org, _route, payload) => puts.push(payload.channels),
+  });
+  await report();
+  assert.equal(puts.length, 1);
+  const byType = new Map(puts[0].map(({ channel_type, online }) => [channel_type, online]));
+  assert.equal(byType.get('lark'), true);
+  assert.equal(byType.get('telegram'), false);
+  assert.equal(byType.get('discord'), false);
+});
+
+test('sandbox channel liveness suppresses all-offline reports when observations are unavailable', async () => {
+  const warnings = [];
+  const replies = [
+    () => Response.json({}),
+    () => Response.json({ services: { total: 2, channels: null } }),
+    () => Response.json({ services: { total: 0, channels: [{ service: 'zylos-lark', status: 'online' }] } }),
+    () => { throw new Error('offline'); },
+  ];
+  const dashboardClient = createDashboardClient({ sandboxed: true, fetch: async () => replies.shift()() });
+  let puts = 0;
+  const report = createChannelLivenessReporter(new Map([['org', { org_id: 'org', self: { member_id: 'agent' } }]]), {
+    sandboxed: true, dashboardClient, readPm2Statuses: unexpected,
+    warn: message => warnings.push(message),
+    putForOrg: async () => { puts++; },
+  });
+  for (let attempt = 0; attempt < 4; attempt++) await report();
+  assert.equal(replies.length, 0);
+  assert.equal(puts, 0);
+  assert.equal(warnings.length, 1);
+});

@@ -163,13 +163,6 @@ test('default wiring follows a Core version that changes between evaluations', a
   assert.deepEqual(f.requests, ['/api/health?probe=ready', '/api/health/ready', '/api/health?probe=ready']);
 });
 
-test('default wiring with an unreadable Core version requests nothing and keeps core_version_unknown', async t => {
-  const f = await fixture(t, () => { throw new Error('an unknown Core must not request HTTP'); });
-  const gate = wireCore(f, 'unreadable');
-  assert.deepEqual(readinessReport(gate.evaluate()), { ready: false, observable: false, stage: 'runtime_down', reason: 'core_version_unknown' });
-  assert.equal(f.requests.length, 0);
-});
-
 test('default Core 0 wiring retains file readiness and never requests Dashboard', async t => {
   const f = await fixture(t, () => { throw new Error('legacy Core must not request HTTP'); });
   const gate = wireCore(f, '0.9.9');
