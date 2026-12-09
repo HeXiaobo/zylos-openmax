@@ -7,7 +7,9 @@ import { agyNoted, noteRuntimes } from './shards.js';
 // Template activation on zylos-core 1.x. Every session start loads the current templates, so writing the template is
 // the only step that must succeed; the rest is best effort. A template write (hire or update), or a removal that took a
 // template out of its slot, is one write event at time T: each session group that was running before T (its marker is older than T, or missing) is restarted through
-// the Dashboard once it is idle, at most once per event. Events, their target groups and the restarts made are kept
+// the Dashboard once it is idle. A restart that is not accepted is tried again (RETRY_BACKOFF_MS, RETRY_MAX_ATTEMPTS),
+// and while the Dashboard cannot be used the event waits for it. Events, with each group's outcome, attempts and next
+// try, are kept in the state document STATE_DOC and resumed when the module starts; the starter message holds are kept
 // in memory only. A starter message whose DM group is running waits for that group's marker to show the template,
 // CONFIRM_WAIT_MS at most. The template loop never waits for a restart: a starter message waits WELCOME_LIST_WAIT_MS at
 // most for the running groups to be listed, and is held when they are not listed by then.
@@ -25,6 +27,15 @@ const HOLD_FORGET_MS = 60 * 1000;
 export const ALERT_PUSH_MS = 24 * 60 * 60 * 1000;
 export const WELCOME_ALERT = 'welcome_released_unconfirmed';
 const MAX_EVENTS = 50;
+// A restart answered other than accepted or already_stopped, or that failed, is tried again after these delays (the
+// next check after them), at most RETRY_MAX_ATTEMPTS restarts per group and event and none later than RETRY_WINDOW_MS
+// after the first; the group's outcome is then given_up. Waiting for an idle group or for the Dashboard is no attempt.
+export const RETRY_BACKOFF_MS = [1, 2, 5, 10, 30].map((m) => m * 60 * 1000);
+export const RETRY_MAX_ATTEMPTS = 6;
+export const RETRY_WINDOW_MS = 24 * 60 * 60 * 1000;
+// Outcomes that end a group's restart: the next session loads the template.
+const RESTARTED = new Set(['accepted', 'already_stopped']);
+export const STATE_DOC = 'group_activation';
 
 // The DM group of an OpenMax conversation: the one Origin group in single mode.
 export const dmGroupId = (mode, conversationId) => (mode === 'single' ? 'origin' : mode === 'multi' && conversationId ? `openmax:dm-${conversationId}` : null);
@@ -51,6 +62,7 @@ export function createGroupActivation({
 }) {
   const alerts = createDailyAlerts({ state, logger, now });
   let events = [];
+  let saved = null;
   // Group -> when this component's last accepted restart of it was sent; dropped once a session started after it, or
   // CONFIRM_WAIT_MS after it was sent (the restart is then taken as not having happened).
   const accepted = new Map();
@@ -61,6 +73,35 @@ export function createGroupActivation({
   let checkedAt = -Infinity;
   const tag = (ev) => `adoption ${ev.adoptionId}`;
   const what = (ev) => `${ev.removed ? 'removal' : 'write'} of ${tag(ev)}`;
+  const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString() : null);
+
+  // The events as kept in STATE_DOC: per group its outcome ('pending' before its first check, 'given_up' past the
+  // retries, at given_up_at), whether it is done, the restarts made (attempts, first_at, last_at, last_outcome) and when
+  // it is tried next (next_at; null when done or not waiting for a retry).
+  function save() {
+    if (!dashboard) return;
+    const doc = {
+      events: events.map((ev) => ({
+        at: iso(ev.at), adoption_id: ev.adoptionId, rendered_sha256: ev.sha, removed: ev.removed, started_at: iso(ev.startedAt), listed_all: ev.listedAll,
+        groups: Object.fromEntries([...new Set([...ev.outcomes.keys(), ...ev.targets.keys()])].map((id) => {
+          const tr = ev.tries.get(id);
+          return [id, {
+            outcome: ev.outcomes.get(id) ?? 'pending', done: !ev.targets.has(id), attempts: tr?.attempts ?? 0,
+            first_at: iso(tr?.firstAt), last_at: iso(tr?.lastAt), last_outcome: tr?.last ?? null, next_at: ev.targets.has(id) ? iso(tr?.nextAt) : null,
+            given_up_at: iso(tr?.givenUpAt),
+          }];
+        })),
+      })),
+    };
+    const text = JSON.stringify(doc);
+    if (text === saved) return;
+    try {
+      state.write(STATE_DOC, doc);
+      saved = text;
+    } catch (err) {
+      logger.warn(`activation: session group restarts not saved (${err.message})`);
+    }
+  }
 
   function drop(ev, id, why) {
     ev.targets.delete(id);
@@ -68,17 +109,55 @@ export function createGroupActivation({
     logger.debug(`activation: group ${id} needs no restart for the ${what(ev)} (${why})`);
   }
 
+  // The Dashboard cannot be used now: the event keeps its targets and is checked again later. degraded tells a starter
+  // message not to wait for a restart.
   function degrade(ev, err) {
     ev.degraded = true;
-    ev.targets.clear();
     if (credentialUnavailable(err)) credential.unavailable(err);
-    else logger.warn(`activation: session groups not restarted for the ${what(ev)} (${err.message})`);
+    else logger.warn(`activation: session groups not restarted yet for the ${what(ev)} (${err.message}); tried again later`);
+  }
+
+  // A restart request of the group was made (sent at sentAt).
+  function attempt(ev, id, sentAt) {
+    const tr = ev.tries.get(id) ?? { attempts: 0, firstAt: sentAt, lastAt: null, nextAt: null };
+    tr.attempts += 1;
+    tr.lastAt = sentAt;
+    tr.nextAt = null;
+    ev.tries.set(id, tr);
+    return tr;
+  }
+
+  function giveUp(ev, id, subj, next) {
+    const tr = ev.tries.get(id);
+    ev.targets.delete(id);
+    tr.nextAt = null;
+    tr.givenUpAt = now();
+    ev.outcomes.set(id, 'given_up');
+    logger.warn(`activation: restart of ${subj} given up after ${tr.attempts} attempt(s) (last: ${tr.last}); ${next}`);
+  }
+
+  // A restart that was not accepted: the group is checked again once the backoff of its attempt has passed, unless
+  // that was the last attempt or the next would come RETRY_WINDOW_MS or later after the first.
+  function retryLater(ev, id, tr, outcome, detail, subj, next) {
+    tr.last = outcome;
+    const delay = RETRY_BACKOFF_MS[Math.min(tr.attempts, RETRY_BACKOFF_MS.length) - 1];
+    if (tr.attempts >= RETRY_MAX_ATTEMPTS || now() + delay - tr.firstAt >= RETRY_WINDOW_MS) return giveUp(ev, id, subj, next);
+    tr.nextAt = now() + delay;
+    ev.outcomes.set(id, outcome);
+    ev.targets.set(id, true);
+    const log = outcome === 'stale_target' || outcome === 'identity_unavailable' ? 'info' : 'warn';
+    logger[log](`activation: restart of ${subj} ${outcome}${detail ? ` (${detail})` : ''}; tried again in ${delay / 60000} min`
+      + ` (attempt ${tr.attempts} of ${RETRY_MAX_ATTEMPTS})`);
+    return undefined;
   }
 
   // One check of a target group: dropped when a session started at or after T, or after an accepted restart of it;
-  // restarted once its detail shows it idle (requestBlocker); otherwise kept for the next check.
+  // restarted once its detail shows it idle (requestBlocker); otherwise kept for the next check. A group waiting for
+  // the retry of a restart is not checked before its next try.
   async function step(ev, id) {
     if (inflight.has(id) || !ev.targets.has(id)) return;
+    const tr = ev.tries.get(id);
+    if (tr?.nextAt && now() < tr.nextAt) return;
     inflight.add(id);
     try {
       const m = readGroupMarker(dataDir, id);
@@ -88,6 +167,9 @@ export function createGroupActivation({
         if ((!m || m.at <= acc) && now() - acc < CONFIRM_WAIT_MS) return drop(ev, id, 'restart_pending');
         accepted.delete(id);
       }
+      const subj = `group ${id} for the ${what(ev)}`;
+      const next = ev.removed ? 'its next session no longer has the template' : 'its next session loads the template';
+      if (tr && now() - tr.firstAt >= RETRY_WINDOW_MS) return giveUp(ev, id, subj, next);
       let g;
       try {
         g = await dashboard.group(id);
@@ -95,6 +177,7 @@ export function createGroupActivation({
         if (err.kind === 'not_found') return drop(ev, id, 'gone');
         throw err;
       }
+      ev.degraded = false;
       if (g.presence === 'not_running') return drop(ev, id, 'not_running');
       const blocker = requestBlocker(g);
       if (blocker) {
@@ -102,28 +185,29 @@ export function createGroupActivation({
         return undefined;
       }
       ev.targets.delete(id);
-      const subj = `group ${id} for the ${what(ev)}`;
-      const next = ev.removed ? 'its next session no longer has the template' : 'its next session loads the template';
       const sentAt = now();
       let res;
       try {
         res = await dashboard.restart(id, { runId: g.runId, sessionId: g.sessionId });
       } catch (err) {
-        if (credentialUnavailable(err)) throw err;
-        ev.outcomes.set(id, 'failed');
-        logger.warn(`activation: restart of ${subj} failed (${err.message}); not tried again, ${next}`);
-        return undefined;
+        // Not sent, or refused for the key: no attempt; the group waits for the Dashboard.
+        if (credentialUnavailable(err)) {
+          ev.targets.set(id, true);
+          throw err;
+        }
+        return retryLater(ev, id, attempt(ev, id, sentAt), 'failed', err.message, subj, next);
       }
+      const done = attempt(ev, id, sentAt);
+      if (!RESTARTED.has(res.outcome)) {
+        return retryLater(ev, id, done, res.outcome, res.reason && res.reason !== res.outcome ? res.reason : null, subj, next);
+      }
+      done.last = res.outcome;
       ev.outcomes.set(id, res.outcome);
       if (res.outcome === 'accepted') {
         accepted.set(id, sentAt);
         logger.info(`activation: restart of ${subj} accepted${res.requestId ? ` (request ${res.requestId})` : ''}`);
-      } else if (res.outcome === 'already_stopped') {
-        logger.info(`activation: ${subj} had already stopped; ${next}`);
       } else {
-        const log = res.outcome === 'stale_target' || res.outcome === 'identity_unavailable' ? 'info' : 'warn';
-        logger[log](`activation: restart of ${subj} ${res.outcome}${res.reason && res.reason !== res.outcome ? ` (${res.reason})` : ''};`
-          + ` not tried again, ${next}`);
+        logger.info(`activation: ${subj} had already stopped; ${next}`);
       }
       return undefined;
     } finally {
@@ -131,16 +215,24 @@ export function createGroupActivation({
     }
   }
 
-  // Checks the event's targets (only one when given); a Dashboard that cannot be used ends the event.
+  // Checks the event's targets (only one when given). Stops at a Dashboard that cannot be used: 'unavailable', the
+  // targets kept for a later check.
   async function checkTargets(ev, only = null) {
-    for (const id of only ? [only] : [...ev.targets.keys()]) {
-      if (ev.degraded) return;
-      try {
-        await step(ev, id);
-      } catch (err) {
-        if (credentialUnavailable(err)) degrade(ev, err);
-        else logger.warn(`activation: group ${id} not checked for a restart (${err.message}); checked again later`);
+    try {
+      for (const id of only ? [only] : [...ev.targets.keys()]) {
+        try {
+          await step(ev, id);
+        } catch (err) {
+          if (credentialUnavailable(err)) {
+            degrade(ev, err);
+            return 'unavailable';
+          }
+          logger.warn(`activation: group ${id} not checked for a restart (${err.message}); checked again later`);
+        }
       }
+      return null;
+    } finally {
+      save();
     }
   }
 
@@ -152,13 +244,13 @@ export function createGroupActivation({
   }
 
   // Lists the running groups and takes those whose session started before the write as targets. A partial list
-  // (listKnown false) is read again at the next ticks, RELIST_MS at most; a failure to read it again is not a
-  // degradation unless the Dashboard cannot be used.
+  // (listKnown false) is read again at the next ticks, RELIST_MS at most. A list that could not be read is read again at
+  // the next tick; 'unavailable' when the Dashboard cannot be used.
   async function list(ev, again = false) {
     if (!dashboard) {
       ev.listedAll = true;
       ev.degraded = true;
-      return;
+      return null;
     }
     let groups;
     let listKnown;
@@ -168,12 +260,12 @@ export function createGroupActivation({
     } catch (err) {
       if (again && !credentialUnavailable(err)) {
         logger.debug(`activation: running session groups not listed again for the ${what(ev)} (${err.message})`);
-        return;
+        return null;
       }
-      ev.listedAll = true;
       degrade(ev, err);
-      return;
+      return credentialUnavailable(err) ? 'unavailable' : null;
     }
+    ev.degraded = false;
     noteRuntimes(zylosDir, groups.map((g) => g.runtime).filter(Boolean), { complete: listKnown !== false });
     for (const g of groups) if (g.id) consider(ev, g.id);
     ev.listedAll = listKnown !== false;
@@ -185,6 +277,7 @@ export function createGroupActivation({
       logger.info(`activation: template ${what(ev)}: ${ev.targets.size} of ${ev.running.size} running session group(s) to restart once idle`
         + `${ev.listedAll ? '' : ' (partial list; read again later)'}`);
     }
+    return null;
   }
 
   // Whether the DM group of a held starter message runs: when the list is partial and does not name it, its detail
@@ -251,14 +344,73 @@ export function createGroupActivation({
     if (fresh.length && queue(fresh) > 0) await flush();
   }
 
+  // tries: group -> its restarts {attempts, firstAt, lastAt, nextAt, last (outcome), givenUpAt}.
+  const blank = (fields) => ({
+    targets: new Map(), outcomes: new Map(), tries: new Map(), running: new Set(), degraded: false, listedAll: false, listDone: false, startedAt: now(),
+    ...fields,
+  });
+
   function start(fields) {
-    const ev = {
-      ...fields, targets: new Map(), outcomes: new Map(), running: new Set(), degraded: false, listedAll: false, listDone: false, startedAt: now(),
-    };
+    const ev = blank(fields);
     events.push(ev);
     if (events.length > MAX_EVENTS) events = events.slice(-MAX_EVENTS);
-    ev.listed = list(ev).catch((err) => { ev.listedAll = true; degrade(ev, err); }).finally(() => { ev.listDone = true; });
+    save();
+    ev.listed = list(ev).catch((err) => { ev.listedAll = true; degrade(ev, err); }).finally(() => { ev.listDone = true; save(); });
     ev.done = ev.listed.then(() => checkTargets(ev)).catch((err) => logger.warn(`activation: write event (${what(ev)}) failed (${err.message})`));
+  }
+
+  // The events kept in STATE_DOC by an earlier run: groups not done are targets again (a retry keeps its next_at),
+  // an event not fully listed is listed at the next tick, and accepted restarts count as pending again so no group is
+  // restarted twice. Unreadable entries are left out.
+  function resume() {
+    if (!dashboard) return;
+    let doc;
+    try {
+      doc = state.read(STATE_DOC, { events: [] });
+    } catch (err) {
+      logger.warn(`activation: saved session group restarts not read (${err.message}); not resumed`);
+      return;
+    }
+    const time = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
+    for (const raw of Array.isArray(doc?.events) ? doc.events.slice(-MAX_EVENTS) : []) {
+      const at = time(raw?.at);
+      const startedAt = time(raw?.started_at);
+      const removed = raw?.removed === true;
+      if (!isCanonicalUuid(raw?.adoption_id) || at === null || startedAt === null || (!removed && !isSha256Hex(raw.rendered_sha256))) continue;
+      const ev = blank({
+        at, adoptionId: raw.adoption_id, sha: removed ? null : raw.rendered_sha256, removed, startedAt, listedAll: raw.listed_all === true, listDone: true,
+      });
+      ev.listed = Promise.resolve();
+      ev.done = Promise.resolve();
+      const groups = raw.groups && typeof raw.groups === 'object' && !Array.isArray(raw.groups) ? raw.groups : {};
+      for (const [id, g] of Object.entries(groups)) {
+        if (!id || !g || typeof g !== 'object') continue;
+        ev.running.add(id);
+        if (typeof g.outcome === 'string' && g.outcome !== 'pending') ev.outcomes.set(id, g.outcome);
+        if (Number.isSafeInteger(g.attempts) && g.attempts > 0 && time(g.first_at) !== null) {
+          ev.tries.set(id, {
+            attempts: g.attempts, firstAt: time(g.first_at), lastAt: time(g.last_at), nextAt: time(g.next_at), givenUpAt: time(g.given_up_at),
+            last: typeof g.last_outcome === 'string' ? g.last_outcome : g.outcome,
+          });
+        }
+        if (g.done !== true) ev.targets.set(id, true);
+        const lastAt = ev.tries.get(id)?.lastAt;
+        if (g.outcome === 'accepted' && lastAt !== null && lastAt !== undefined && !(accepted.get(id) >= lastAt)) accepted.set(id, lastAt);
+      }
+      events.push(ev);
+    }
+    saved = JSON.stringify(doc);
+    const waiting = events.reduce((n, e) => n + e.targets.size, 0);
+    if (events.length) {
+      logger.info(`activation: ${events.length} template write event(s) resumed: ${waiting} session group(s) still to restart`
+        + `${events.some((e) => !e.listedAll) ? ', running groups listed again' : ''}`);
+    }
+  }
+
+  try {
+    resume();
+  } catch (err) {
+    logger.error(`activation: saved session group restarts not resumed: ${err.message}`);
   }
 
   return {
@@ -363,20 +515,25 @@ export function createGroupActivation({
       }
     },
 
-    // Every ACTIVATION_CHECK_MS: the targets still waiting are checked again, and the markers reported.
+    // Every ACTIVATION_CHECK_MS: the events not fully listed are listed again and the targets still waiting checked
+    // again (until the Dashboard is found unavailable: the rest wait for the next tick), and the markers reported.
     async tick() {
       await refreshRuntimes();
       for (const ev of [...events]) {
         try {
           await ev.listed;
-          if (!ev.listedAll && !ev.degraded) await list(ev, true);
-          await checkTargets(ev);
+          if (!ev.listedAll && (await list(ev, true)) === 'unavailable') break;
+          if ((await checkTargets(ev)) === 'unavailable') break;
         } catch (err) {
           logger.warn(`activation: write event (${what(ev)}) not checked (${err.message})`);
         }
       }
-      // A handled event is kept CONFIRM_WAIT_MS after it started so the starter message of its write still finds it.
-      events = events.filter((e) => e.targets.size > 0 || !e.listedAll || now() - e.startedAt < CONFIRM_WAIT_MS);
+      // A handled event is kept CONFIRM_WAIT_MS after it started so the starter message of its write still finds it,
+      // and RETRY_WINDOW_MS after a group's restart was given up, so that outcome stays in STATE_DOC.
+      const keep = (e) => e.targets.size > 0 || !e.listedAll || now() - e.startedAt < CONFIRM_WAIT_MS
+        || [...e.tries.values()].some((tr) => now() - tr.givenUpAt < RETRY_WINDOW_MS);
+      events = events.filter(keep);
+      save();
       try {
         await passive();
       } catch (err) {
