@@ -466,11 +466,25 @@ export function assembleRequest(actionDef, params = {}, token, urlPlaceholders =
       if (!Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) {
         headers['Content-Type'] = encoding === 'form' ? 'application/x-www-form-urlencoded' : 'application/json';
       }
+    } else if (method !== 'DELETE' && encoding === 'json' && declaresJsonContentType(headers)) {
+      // A POST / PUT / PATCH whose action declares Content-Type
+      // application/json but got no body param (every body field optional,
+      // or none at all) sends an empty JSON object, not an empty body:
+      // providers such as Shopee reject the bodyless request ("Invalid param
+      // type") and accept {} — the same body cws-connect's proxy path sends.
+      // Actions without that declared header are unchanged (no body).
+      body = {};
     }
   }
   const out = { method, url, headers, body };
   if (body !== undefined && encoding === 'form') out.encoding = 'form';
   return out;
+}
+
+/** Whether the assembled headers declare a JSON Content-Type (any case, any parameters). */
+function declaresJsonContentType(headers) {
+  return Object.entries(headers || {}).some(([h, v]) => h.toLowerCase() === 'content-type'
+    && /^application\/(?:[\w.+-]*\+)?json\b/i.test(String(v).trim()));
 }
 
 /** '' / absent / unknown legacy value → 'json'; 'form' / 'none' as-is. */

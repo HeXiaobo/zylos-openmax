@@ -30,6 +30,7 @@ import { uploadMedia } from './as.js';
 import {
   kbErrorDetails, pageTooLargeError, KB_PAGE_BODY_LIMIT_BYTES,
   commentsRouteMissing, COMMENTS_UNSUPPORTED_MESSAGE,
+  COMMENT_WRITES_UNSUPPORTED_MESSAGE, deleteUnconfirmedError,
 } from '../lib/kb-errors.js';
 
 const [command, ...rest] = process.argv.slice(2);
@@ -60,7 +61,7 @@ function requireOrgId() {
 // JWT. Resolved lazily per call so `help` / usage never require an org.
 const get   = (path, query, opts) => getForOrg(requireOrgId(), path, query, opts);
 const post  = (path, body, opts)  => postForOrg(requireOrgId(), path, body, opts);
-const patch = (path, body)        => patchForOrg(requireOrgId(), path, body);
+const patch = (path, body, opts)  => patchForOrg(requireOrgId(), path, body, opts);
 const put   = (path, body, opts)  => putForOrg(requireOrgId(), path, body, opts);
 const del   = (path)              => delForOrg(requireOrgId(), path);
 
@@ -181,7 +182,8 @@ async function searchFiles() {
 const pageContent = () => get(apiPath(`/pages/${params.pageId}/content`), undefined, HIDE_BODY_IN_LOG);
 
 // ============================================================================
-//  Page comments (read-only: Agents cannot post comments)
+//  Page comments: read them, reply under one, edit or delete your own.
+//  Agents cannot start a top-level comment (403 KB_COMMENT_AGENT_FORBIDDEN).
 // ============================================================================
 
 const COMMENTS_PAGE_MAX = 200;   // cws-core's largest page (default 50)
@@ -208,27 +210,51 @@ function commentsParams() {
   return { pageId, cursor: cursor || undefined, limit: limit ?? undefined, all: all === true };
 }
 
+// The author of a comment or reply as the Agent sees it: no avatar, no owner.
+function commentAuthor(raw) {
+  const author = raw && typeof raw === 'object' ? raw : {};
+  return { id: author.id ?? null, type: author.type ?? null, name: author.name ?? '', left: author.left === true };
+}
+
+// One reply of a thread: `comment_id` is the top-level comment it answers.
+function replyItem(item, commentId) {
+  return {
+    id: item?.id,
+    comment_id: item?.comment_id ?? commentId ?? null,
+    author: commentAuthor(item?.author),
+    body: item?.body,
+    created_at: item?.created_at,
+    edited_at: item?.edited_at ?? null,
+  };
+}
+
 // One comment as the Agent sees it: the selected text as `quote` and its
 // position as `anchor` (both null for a comment on the whole page); no
 // prefix / suffix / snapshot. `outdated` is the server's, unless the page got
 // a new revision while `all` was paging: then it is recomputed against the
-// revision printed with the result.
+// revision printed with the result. `replies` come oldest first, as the server
+// lists them; a server without replies prints `replies: []`, `reply_count: 0`
+// and `edited_at: null`.
 function commentItem(item, pageRevision, currentRevision) {
-  const author = item?.author && typeof item.author === 'object' ? item.author : {};
   const quote = item?.quote && typeof item.quote === 'object' ? item.quote : null;
   const exact = typeof quote?.exact === 'string' && quote.exact !== '' ? quote.exact : null;
   const outdated = typeof item?.outdated === 'boolean' && pageRevision === currentRevision
     ? item.outdated
     : item?.revision_id !== currentRevision;
+  const replies = Array.isArray(item?.replies) ? item.replies.map(reply => replyItem(reply, item?.id)) : [];
+  const count = Number.isSafeInteger(item?.reply_count) ? item.reply_count : 0;
   return {
     id: item?.id,
     revision_id: item?.revision_id,
     outdated,
-    author: { id: author.id ?? null, type: author.type ?? null, name: author.name ?? '', left: author.left === true },
+    author: commentAuthor(item?.author),
     body: item?.body,
     quote: exact,
     anchor: exact === null ? null : { start: quote.start, end: quote.end },
     created_at: item?.created_at,
+    edited_at: item?.edited_at ?? null,
+    reply_count: Math.max(count, replies.length),
+    replies,
   };
 }
 
@@ -268,6 +294,96 @@ async function pageComments() {
     next_cursor: next,
     comments: pages.flatMap(page => page.data.map(item => commentItem(item, page.current_revision_id ?? null, current))),
   };
+}
+
+// cws-core's rule for a comment or reply body: 1 to 8000 UTF-16 code units
+// (a JS string's length) after trimming like String.prototype.trim, no NUL.
+const COMMENT_BODY_MAX = 8000;
+
+function stringParam(...names) {
+  for (const name of names) {
+    const value = params[name];
+    if (value !== undefined && value !== null) return typeof value === 'string' ? value.trim() : '';
+  }
+  return '';
+}
+
+// The page and the comment a reply / edit / delete is about. For an edit or
+// delete the target is the comment or reply itself (a reply's own id, also
+// accepted as `replyId`); a reply answers a top-level comment only.
+function commentTarget(command) {
+  const pageId = stringParam('pageId', 'page_id');
+  if (pageId === '') throw badParams('pageId is required');
+  if (command === 'kb.page_comment_reply') {
+    if (stringParam('replyId', 'reply_id') !== '') {
+      throw badParams('replies are one level deep: pass the top-level comment\'s id as commentId (for a reply, its comment_id), not replyId');
+    }
+    const commentId = stringParam('commentId', 'comment_id');
+    if (commentId === '') throw badParams('commentId is required: the id of the top-level comment to reply to');
+    return { pageId, commentId };
+  }
+  const commentId = stringParam('replyId', 'reply_id') || stringParam('commentId', 'comment_id');
+  if (commentId === '') throw badParams('commentId is required: the id of your comment or reply (a reply\'s own id)');
+  return { pageId, commentId };
+}
+
+// The text of a reply or an edit, checked like the server does and sent
+// trimmed (the server stores it trimmed).
+function commentBody() {
+  const raw = params.body;
+  if (typeof raw !== 'string') throw badParams('body is required: the text, 1 to 8000 characters');
+  if (raw.includes('\0')) throw badParams('body must not contain a NUL character');
+  const body = raw.trim();
+  if (body === '') throw badParams('body must not be empty or only whitespace');
+  if (body.length > COMMENT_BODY_MAX) {
+    throw badParams(`body is ${body.length} characters after trimming; the limit is ${COMMENT_BODY_MAX} (UTF-16 code units)`);
+  }
+  return body;
+}
+
+function commentUrl({ pageId, commentId }, suffix = '') {
+  return apiPath(`/pages/${encodeURIComponent(pageId)}/comments/${encodeURIComponent(commentId)}${suffix}`);
+}
+
+// A server without these routes answers 404 without an error code; its text
+// ("404 page not found") would read as a missing page.
+async function commentWrite(send) {
+  try {
+    return await send();
+  } catch (err) {
+    if (commentsRouteMissing(err)) err.message = COMMENT_WRITES_UNSUPPORTED_MESSAGE;
+    throw err;
+  }
+}
+
+// POST /api/v1/pages/{page_id}/comments/{comment_id}/replies {body} → 201 the
+// reply. The text stays out of the [rpc] log lines (request and answer).
+function pageCommentReply() {
+  const target = commentTarget('kb.page_comment_reply');
+  const body = commentBody();
+  return commentWrite(() => post(commentUrl(target, '/replies'), { body }, HIDE_BODY_IN_LOG));
+}
+
+// PATCH /api/v1/pages/{page_id}/comments/{comment_id} {body} → the comment or
+// reply as stored now ({id, comment_id, page_id, body, edited_at}).
+function pageCommentEdit() {
+  const target = commentTarget('kb.page_comment_edit');
+  const body = commentBody();
+  return commentWrite(() => patch(commentUrl(target), { body }, HIDE_BODY_IN_LOG));
+}
+
+// DELETE /api/v1/pages/{page_id}/comments/{comment_id} → 204. Irreversible
+// (a top-level comment goes with all its replies), so it is sent only with
+// `confirm: true`, which the Agent passes after the person confirmed.
+async function pageCommentDelete() {
+  const target = commentTarget('kb.page_comment_delete');
+  const { confirm } = params;
+  if (confirm !== undefined && confirm !== null && typeof confirm !== 'boolean') {
+    throw badParams('confirm must be true or false');
+  }
+  if (confirm !== true) throw deleteUnconfirmedError();
+  await commentWrite(() => del(commentUrl(target)));
+  return { deleted: true, page_id: target.pageId, comment_id: target.commentId };
 }
 
 const COMMANDS = {
@@ -504,9 +620,19 @@ const COMMANDS = {
 
   // GET /api/v1/pages/{page_id}/comments   ?cursor=&limit= (1-200, default 50)
   //     → {page_id, current_revision_id, total, next_cursor, comments}
-  //     Read-only: Agents cannot post comments. `all: true` reads every
-  //     page of 200, up to 2000 comments.
+  //     Top-level comments, each with its replies (oldest first); `total`
+  //     counts top-level comments only. `all: true` reads every page of 200,
+  //     up to 2000 comments.
   'kb.page_comments': pageComments,
+
+  // POST   /api/v1/pages/{page_id}/comments/{comment_id}/replies  body {body}
+  // PATCH  /api/v1/pages/{page_id}/comments/{comment_id}          body {body}
+  // DELETE /api/v1/pages/{page_id}/comments/{comment_id}          (needs confirm: true)
+  //     Reply under a top-level comment; edit or delete your own comment or
+  //     reply. Agents cannot start a top-level comment.
+  'kb.page_comment_reply':  pageCommentReply,
+  'kb.page_comment_edit':   pageCommentEdit,
+  'kb.page_comment_delete': pageCommentDelete,
 
   // ============================================================================
   //  Search (KB pages and files)
@@ -593,9 +719,16 @@ Pages (flat)
   kb.page_revision         {pageId, revisionId, saveTo?}
   kb.page_diff             {pageId, fromRevisionId|fromRevision, toRevisionId|toRevision}  # server query: from_revision / to_revision (no _id suffix)
   kb.page_restore          {pageId, revisionId}              # restore a revision
-  kb.page_comments         {pageId, cursor?, limit?, all?}   # GET /pages/{page_id}/comments, read-only, oldest first; limit 1-200 (default 50);
-                           # all=true reads every page of 200, up to 2000 comments; → current_revision_id, total, next_cursor,
-                           # comments [{id, revision_id, outdated, author{id,type,name,left}, body, quote, anchor, created_at}]
+  kb.page_comments         {pageId, cursor?, limit?, all?}   # GET /pages/{page_id}/comments, top-level comments oldest first; limit 1-200 (default 50);
+                           # all=true reads every page of 200, up to 2000 comments; → current_revision_id, total (top-level only), next_cursor,
+                           # comments [{id, revision_id, outdated, author{id,type,name,left}, body, quote, anchor, created_at, edited_at,
+                           #   reply_count, replies [{id, comment_id, author, body, created_at, edited_at}] (oldest first)}]
+  kb.page_comment_reply    {pageId, commentId, body}         # POST /pages/{page_id}/comments/{comment_id}/replies; commentId = a top-level comment's id;
+                           # body 1-8000 characters after trimming; → the reply. Agents cannot start a top-level comment
+  kb.page_comment_edit     {pageId, commentId, body}         # PATCH /pages/{page_id}/comments/{comment_id}; only your own comment or reply (a reply's own id);
+                           # → {id, comment_id, page_id, body, edited_at}
+  kb.page_comment_delete   {pageId, commentId, confirm}      # DELETE /pages/{page_id}/comments/{comment_id}; only your own; cannot be undone (a top-level
+                           # comment goes with its replies): confirm=true only after the person confirmed, else nothing is sent
 
 Search
   kb.search                {query, kbId?, limit?, offset?, sort?}    # GET /search/pages   page full text (Meilisearch)

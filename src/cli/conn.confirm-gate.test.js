@@ -1065,44 +1065,40 @@ test('conn.confirm_config get: shows the stored block and the effective policy',
   assert.match(out.effective.warning, /malformed/);
 });
 
-test('conn.confirm_config set works without any caller identity; date recorded; log line written; no network', async () => {
+test('conn.confirm_config set (turn on) without any caller identity → refused (OPENM-1669), nothing written, denial logged, no network', async () => {
   const home = setupHome({ confirm: { ticket: 'wsb#753' } });
-  // Unroutable API URL (the default): set never makes a request.
+  // Unroutable API URL (the default): a missing source message is refused before any request.
   const r = await runConn(home, 'conn.confirm_config', { action: 'set', enabled: true, scope: { connectors: [{ app: 'shopify-app', connectionId: 'c-sh' }] } });
   assert.equal(r.code, 0, r.stderr);
   const out = JSON.parse(r.stdout);
-  assert.equal(out.effective.enabled, true);
-  assert.equal(out.changed_by, undefined);
-  const cc = configOf(home).orgs[SLUG].connector_confirm;
-  assert.equal(cc.enabled, true);
-  assert.deepEqual(cc.scope, { connectors: [{ app: 'shopify-app', connectionId: 'c-sh' }] });
-  assert.equal(cc.ticket, 'wsb#753', 'other fields kept');
-  assert.equal(cc.requested_by, undefined);
-  assert.equal(cc.requested_by_member_id, undefined);
-  assert.ok(Date.parse(cc.date));
+  assert.equal(out.allowed, false);
+  assert.equal(out.reason, 'missing_initiator');
+  assert.equal(out.loosening, false);
+  assert.match(out.reply, /只有这个 Agent 的主人可以修改连接器写操作确认设置/);
+  assert.equal(out.notice, undefined);
+  assert.deepEqual(configOf(home).orgs[SLUG].connector_confirm, { ticket: 'wsb#753' });
   const [line] = effectLog(home);
   assert.equal(line.event, 'confirm_config');
   assert.equal(line.org_id, ORG);
+  assert.equal(line.decision, 'denied');
+  assert.equal(line.reason, 'missing_initiator');
+  assert.equal(line.loosening, false);
   assert.equal(line.initiator_member_id, null);
   assert.deepEqual(line.change, { enabled: true, scope: { connectors: [{ app: 'shopify-app', connectionId: 'c-sh' }] } });
 });
 
-test('conn.confirm_config set records who asked when given; enabling without scope stores "all"', async () => {
+test('conn.confirm_config set: a self-declared requester (requesterMemberId / requestedBy) is ignored → still refused, nothing recorded', async () => {
   const home = setupHome();
   const r = await runConn(home, 'conn.confirm_config', { action: 'set', enabled: true, requesterMemberId: MEMBER, requestedBy: '林店主' });
   assert.equal(r.code, 0, r.stderr);
-  assert.equal(JSON.parse(r.stdout).changed_by, '林店主');
-  const cc = configOf(home).orgs[SLUG].connector_confirm;
-  assert.equal(cc.scope, 'all');
-  assert.equal(cc.requested_by, '林店主');
-  assert.equal(cc.requested_by_member_id, MEMBER);
-  assert.equal(effectLog(home)[0].initiator_member_id, MEMBER);
-  // A later anonymous (non-loosening) change does not leave the earlier name standing.
-  await runConn(home, 'conn.confirm_config', { action: 'set', enabled: true });
-  const cc2 = configOf(home).orgs[SLUG].connector_confirm;
-  assert.equal(cc2.enabled, true);
-  assert.equal(cc2.requested_by, undefined);
-  assert.equal(effectLog(home).length, 2);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.allowed, false);
+  assert.equal(out.reason, 'missing_initiator');
+  assert.equal(out.changed_by, undefined);
+  assert.equal(configOf(home).orgs[SLUG].connector_confirm, undefined);
+  const [line] = effectLog(home);
+  assert.equal(line.decision, 'denied');
+  assert.equal(line.initiator_member_id, null, 'the declared member id is not taken as the initiator');
 });
 
 test('conn.confirm_config set: loosening without an initiator → denied via the CLI, nothing changed, denial logged, no network', async () => {
@@ -1121,13 +1117,16 @@ test('conn.confirm_config set: loosening without an initiator → denied via the
   assert.equal(line.loosening, true);
 });
 
-test('conn.confirm_config set: tightening via the CLI returns the notice to post', async () => {
+test('conn.confirm_config set: turning it on from an external IM via the CLI → refused with the external reply, no network', async () => {
   const home = setupHome();
-  const r = await runConn(home, 'conn.confirm_config', { action: 'set', enabled: true, requestedBy: '林店主' });
+  const r = await runConn(home, 'conn.confirm_config', { action: 'set', enabled: true, channel: 'lark', endpoint: 'ou_x|type:p2p|msg:om_1' });
+  assert.equal(r.code, 0, r.stderr);
   const out = JSON.parse(r.stdout);
-  assert.equal(out.allowed, true);
-  assert.equal(out.notice, '连接器写操作确认开关已由 林店主 改为：开启，范围：全部连接器\nConnector write confirmation changed by 林店主 to: on, scope: all connectors');
-  assert.match(out.instruction, /verbatim/);
+  assert.equal(out.allowed, false);
+  assert.equal(out.reason, 'external_channel_refused');
+  assert.match(out.reply, /需要这个 Agent 的主人在 Workspace 里提出/);
+  assert.equal(configOf(home).orgs[SLUG].connector_confirm, undefined);
+  assert.equal(effectLog(home)[0].decision, 'denied');
 });
 
 test('conn.confirm_config set with malformed input → 400, nothing stored, nothing logged', async () => {

@@ -73,7 +73,7 @@ test('T3: old Core — endpoint and argv byte-identical to main (with and withou
     assert.equal(r.outcome, 'sent');
     assert.deepEqual(calls[0].args, mainArgv(endpoint, 'body', priority));
     assert.equal(calls[0].file, process.execPath);
-    assert.equal(calls[0].opts.timeout, 30000);
+    assert.equal(calls[0].opts.timeout, 45_000);
   }
   // Old Core never maps the endpoint: an untyped one is forwarded, not refused.
   const { impl } = fakeExec([{ stdout: '{"ok":true}' }]);
@@ -139,7 +139,7 @@ test('T5: timeout or a non-zero exit without JSON → MAYBE_LOST, not resent', a
     assert.equal(r.notice, MAYBE_LOST);
     assert.equal(calls.length, 1);
   }
-  assert.equal(C4_RECEIVE_TIMEOUT_MS, 30000, 'Q5: 30 seconds kept');
+  assert.equal(C4_RECEIVE_TIMEOUT_MS, 45_000);
 });
 
 test('T5: a spawn failure is retried once (same argv, group kept); success after it, or MAYBE_LOST after two', async () => {

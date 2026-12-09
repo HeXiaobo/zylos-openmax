@@ -66,6 +66,7 @@ import { putForOrg as realPutForOrg, apiPath as realApiPath } from './client.js'
 import { selectPrimaryOrg, REPORT_REQUEST_TIMEOUT_MS } from './metrics-reporter.js';
 import { getDashboardPort as realGetDashboardPort } from './dashboard-address.js';
 import { systemTimeZone } from './cron-expr.js';
+import { isSandboxed } from './sandbox.js';
 import { createSchedulerDbReader } from './scheduler-db-read.js';
 import {
   buildSchedulerTask, buildCronTasks, buildSnapshot, snapshotHash, schedulerStatus, toIso,
@@ -115,7 +116,8 @@ export function createTaskInventoryCollector({
   now = Date.now,
   getDashboardPort = realGetDashboardPort,
   readCrontab = () => readUserCrontab(),
-  readSchedulerDb = createSchedulerDbReader(),
+  sandboxed = isSandboxed(),
+  readSchedulerDb = sandboxed ? null : createSchedulerDbReader(),
   cronTimeZone = () => systemTimeZone(),
   home = os.homedir(),
   maxListPages = 10,
@@ -199,6 +201,10 @@ export function createTaskInventoryCollector({
   // (scheduler-db-read.js) — core 0.9.x, whose Dashboard has no
   // /api/schedules, always lands here.
   async function readSchedulerFromDb(nowMs, dashboardError) {
+    if (sandboxed) {
+      warnOnce(scheduler, `task inventory: scheduler tasks unavailable (Dashboard: ${dashboardError})`);
+      return 'failed';
+    }
     let db;
     try {
       db = await readSchedulerDb(nowMs);
@@ -260,7 +266,7 @@ export function createTaskInventoryCollector({
     for (const entry of reported) {
       const hash = rowHash(entry);
       let cached = detailCache.get(entry.id);
-      if (cached?.hash !== hash && !detailsOff && reads < maxDetailReadsPerTick) {
+      if (!sandboxed && cached?.hash !== hash && !detailsOff && reads < maxDetailReadsPerTick) {
         reads += 1;
         try {
           const detail = await readDetail(port, entry.id);

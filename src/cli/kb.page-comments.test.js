@@ -68,7 +68,7 @@ function serverComment(n, extra = {}) {
   };
 }
 
-test('one page: the request carries cursor / limit and every comment comes out in the Agent shape', async t => {
+test('one page: the request carries cursor / limit and every comment comes out in the Agent shape (a server without replies: replies [], reply_count 0, edited_at null)', async t => {
   const quoted = serverComment(1, {
     revision_id: 3, outdated: true, author: author({ id: 'm-2', name: '', avatar_url: null, left: true }),
     body: '这一段数据口径不对',
@@ -87,11 +87,14 @@ test('one page: the request carries cursor / limit and every comment comes out i
     page_id: PAGE, current_revision_id: 5, total: 7, next_cursor: 'cur-2',
     comments: [
       { id: 'c-1', revision_id: 3, outdated: true, author: { id: 'm-2', type: 'user', name: '', left: true },
-        body: '这一段数据口径不对', quote: 'Q3 营收同比 +12% 📈', anchor: { start: 1204, end: 1219 }, created_at: quoted.created_at },
+        body: '这一段数据口径不对', quote: 'Q3 营收同比 +12% 📈', anchor: { start: 1204, end: 1219 }, created_at: quoted.created_at,
+        edited_at: null, reply_count: 0, replies: [] },
       { id: 'c-2', revision_id: 5, outdated: false, author: { id: 'm-1', type: 'user', name: 'Stephanie', left: false },
-        body: 'Please add a summary at the top.', quote: null, anchor: null, created_at: wholePage.created_at },
+        body: 'Please add a summary at the top.', quote: null, anchor: null, created_at: wholePage.created_at,
+        edited_at: null, reply_count: 0, replies: [] },
       { id: 'c-3', revision_id: 5, outdated: false, author: { id: 'm-3', type: 'agent', name: 'Report Bot', left: false },
-        body: 'comment 3', quote: 'churn', anchor: { start: 10, end: 15 }, created_at: byAgent.created_at },
+        body: 'comment 3', quote: 'churn', anchor: { start: 10, end: 15 }, created_at: byAgent.created_at,
+        edited_at: null, reply_count: 0, replies: [] },
     ],
   });
   // No anchor internals for the Agent.
@@ -101,6 +104,58 @@ test('one page: the request carries cursor / limit and every comment comes out i
   assert.equal(rpc.length, 2);
   assert.match(rpc[1], /"data":"\[REDACTED\]"/);
   for (const line of rpc) assert.doesNotMatch(line, /数据口径/);
+});
+
+// cws-core PageCommentReply (OPENM-1798).
+function serverReply(n, commentId, extra = {}) {
+  return {
+    id: `r-${n}`, comment_id: commentId, page_id: PAGE, author: author(),
+    body: `reply ${n}`, created_at: `2026-12-09T04:${String(n % 60).padStart(2, '0')}:00Z`, edited_at: null, ...extra,
+  };
+}
+
+test('replies: each comment prints edited_at, reply_count and its replies oldest first, in the Agent author shape', async t => {
+  const edited = '2026-12-09T05:00:00Z';
+  const thread = serverComment(1, {
+    body: '这一段数据口径不对', edited_at: edited, reply_count: 3,
+    replies: [
+      serverReply(1, 'c-1', { body: '已改为同口径，请看第 2 版', author: author({ id: 'm-9', type: 'agent', name: 'Report Bot', owner_member_id: 'm-1' }) }),
+      serverReply(2, 'c-1', { body: 'Thanks, looks right now.', edited_at: edited }),
+      // A reply without comment_id still names its thread; a left author keeps left true.
+      serverReply(3, undefined, { body: 'late note', author: author({ id: 'm-2', name: '', avatar_url: null, left: true }) }),
+    ],
+  });
+  const quiet = serverComment(2, { replies: [], reply_count: 0, edited_at: null });
+  const { run } = await withServer(t, () => [200, listBody([thread, quiet], { total: 2 })]);
+  const out = await run({ pageId: PAGE }, { rpcLog: true });
+  assert.equal(out.code, 0, out.stderr);
+  const printed = result(out.stdout);
+  assert.equal(printed.total, 2, 'total counts top-level comments only');
+  assert.equal(printed.comments.length, 2);
+  const [first, second] = printed.comments;
+  assert.equal(first.edited_at, edited);
+  assert.equal(first.reply_count, 3);
+  assert.deepEqual(first.replies, [
+    { id: 'r-1', comment_id: 'c-1', author: { id: 'm-9', type: 'agent', name: 'Report Bot', left: false },
+      body: '已改为同口径，请看第 2 版', created_at: '2026-12-09T04:01:00Z', edited_at: null },
+    { id: 'r-2', comment_id: 'c-1', author: { id: 'm-1', type: 'user', name: 'Stephanie', left: false },
+      body: 'Thanks, looks right now.', created_at: '2026-12-09T04:02:00Z', edited_at: edited },
+    { id: 'r-3', comment_id: 'c-1', author: { id: 'm-2', type: 'user', name: '', left: true },
+      body: 'late note', created_at: '2026-12-09T04:03:00Z', edited_at: null },
+  ]);
+  assert.deepEqual([second.edited_at, second.reply_count, second.replies], [null, 0, []]);
+  // No reply internals (page_id, avatar, owner) for the Agent, and no reply text in the [rpc] lines.
+  const printedText = out.stdout.slice(out.stdout.search(/^\{/m));
+  assert.doesNotMatch(printedText, /avatar_url|owner_member_id/);
+  assert.doesNotMatch(JSON.stringify(first.replies), /page_id/);
+  for (const line of out.stdout.split('\n').filter(l => l.startsWith('[rpc]'))) assert.doesNotMatch(line, /同口径|looks right/);
+});
+
+test('replies: reply_count is never below the replies printed', async t => {
+  const { run } = await withServer(t, () => [200, listBody([serverComment(1, { reply_count: 0, replies: [serverReply(1, 'c-1')] })])]);
+  const printed = result((await run({ pageId: PAGE })).stdout);
+  assert.equal(printed.comments[0].reply_count, 1);
+  assert.equal(printed.comments[0].replies.length, 1);
 });
 
 test('without cursor / limit the server defaults apply; the last page has next_cursor ""', async t => {

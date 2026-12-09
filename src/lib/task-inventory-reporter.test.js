@@ -600,3 +600,17 @@ test('collector: the Dashboard is tried first every tick; when it serves the lis
   await h.collector.collect();
   assert.equal(h.warns.filter((w) => /from the scheduler database/.test(w)).length, 2);
 });
+
+test('sandbox scheduler inventory uses the Dashboard list and never falls back to the database', async () => {
+  const state = { list: listBody([row('task-a')]) };
+  const h = collectorWith(state, { sandboxed: true });
+  const first = await h.collector.collect();
+  assert.equal(first.tasks[0].id, 'scheduler-task-a');
+  assert.deepEqual(h.calls, ['/api/schedules?limit=100&include=total']);
+
+  state.list = () => res(403, {});
+  const denied = await h.collector.collect();
+  assert.equal(denied.sources[0].state, 'failed');
+  assert.equal(denied.tasks[0].id, 'scheduler-task-a');
+  assert.equal(h.db.calls, 0);
+});

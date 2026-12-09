@@ -42,9 +42,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_CONFIG } from '../src/lib/config.js';
+import { openmaxDataDir } from '../src/lib/sandbox.js';
 
-const HOME = process.env.HOME;
-const DATA_DIR    = path.join(HOME, 'zylos/components/openmax');
+const DATA_DIR = openmaxDataDir();
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 
 let raw = '';

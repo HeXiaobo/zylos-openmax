@@ -21,10 +21,10 @@
  */
 
 import fs from 'fs';
+import { openmaxDataDir } from './sandbox.js';
 import path from 'path';
 
-const HOME = process.env.HOME || '/tmp';
-const RUNTIME_DIR = path.join(HOME, 'zylos/components/openmax/runtime');
+const RUNTIME_DIR = path.join(openmaxDataDir(process.env, process.env.HOME || '/tmp'), 'runtime');
 const SESSION_PATH = path.join(RUNTIME_DIR, 'session.json');
 
 function readAll() {

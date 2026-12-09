@@ -18,6 +18,8 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'report-timeout-'));
 fs.mkdirSync(path.join(home, 'zylos/components/openmax'), { recursive: true });
 fs.writeFileSync(path.join(home, 'zylos/components/openmax/config.json'), JSON.stringify({ orgs: {} }));
 process.env.HOME = home;
+process.env.ZYLOS_DIR = path.join(home, 'zylos');
+process.env.ZYLOS_DATA_DIR = path.join(home, 'zylos/components/openmax');
 process.env.COCO_AUTH_TOKEN = 'test-bearer';
 process.env.COCO_API_PREFIX = '/api/v1';
 process.env.COCO_RPC_LOG = '0';

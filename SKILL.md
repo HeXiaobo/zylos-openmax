@@ -1,6 +1,6 @@
 ---
 name: openmax
-version: 2.40.202
+version: 2.40.301
 description: >-
   OpenMax Task Agent (Guided Autonomy). For any user message received via openmax,
   you MUST load and follow this skill before handling the task: route explicit automation-create-request and automation-update-request form handoffs to their respective workflows before generic Issue intake; otherwise first sort it: chat/Q&A; work one Agent can finish quickly in this conversation without waiting on anyone (read, summarize, answer, look up, small edits, even a short report or a small fix with its PR — do it directly, no Issue card); or work that needs other teams (including a PR another team must review), several people or Agents, or spans time (a future deadline, several days, later acceptance) — only for that work, or when the human asks to track it, resolve the missing Issue-creation and owning-Project decisions first;
@@ -190,7 +190,7 @@ Any conversation other than your own is sent by its own thread (ask it by `inter
 
 ## Topic Titles
 
-A message carrying `<subconversation-context>` is a topic, or an app's own conversation (no title to set). After your first reply in a topic, set its title silently: [comm operations](references/comm-operations.md) ("Topic titles: when to set one").
+A message carrying `<subconversation-context>` is a topic, or an app's own conversation (no title to set). Title an untitled topic once, silently; retitle only if asked: [comm operations](references/comm-operations.md) ("Topic titles: when to set one").
 
 ## Acting on External Apps / Accounts (Connections) — recognize this first
 
@@ -337,6 +337,6 @@ All files are under `references/`, loaded on demand; each binds like this file.
 | `common-mistakes.md` | CLI errors, API degradation, deleted KB |
 | `access-control.md` | DM / group policy, System Member events, mentions |
 | `tm-operations.md` · `as-operations.md` · `comm-operations.md` · `core-operations.md` · `conn-operations.md` · `channel-operations.md` · `usage-operations.md` · `billing-operations.md` | that CLI's commands |
-| `kb-operations.md` | KB commands; publish an HTML report or dashboard (format, 10 MB limit, sandbox); read or act on KB page comments (read-only) |
+| `kb-operations.md` | KB commands; publish an HTML report or dashboard (format, 10 MB limit, sandbox); read, reply to or act on KB page comments |
 | `onboarding-lead.md` | onboarding |
 | `automation-creation.md` · `automation-update.md` · `automation-operate.md` · `automation-delivery.md` | routes above; they load `automation-common.md` · `automation-schedule.md` · `automation-webhook.md` · `automation-recovery.md` |

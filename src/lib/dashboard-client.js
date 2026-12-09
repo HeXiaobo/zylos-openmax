@@ -38,14 +38,15 @@ import { execFile as execFileCb } from 'child_process';
 import { promisify } from 'util';
 import { updateConfig } from './config.js';
 
-const HOME = process.env.HOME;
+import { isSandboxed, zylosDir } from './sandbox.js';
+import { SANDBOX_DASHBOARD_PORT } from './dashboard-address.js';
 export const DASHBOARD_FETCH_TIMEOUT_MS = 5000;
 const TOKEN_EXPIRY_MARGIN_MS = 30_000;
 
 // Dashboard-local API-key CLI (same machine/user — reads/writes the dashboard
 // store directly, no HTTP auth involved). Overridable via `apiKeyCliPath` for
 // tests / nonstandard layouts.
-const DEFAULT_API_KEY_CLI = path.join(HOME, 'zylos/.claude/skills/dashboard/scripts/api-key.js');
+const DEFAULT_API_KEY_CLI = path.join(zylosDir(), '.claude/skills/dashboard/scripts/api-key.js');
 const PROVISION_KEY_NAME = 'openmax-metrics';
 const KEY_LINE_RE = /^(?:Key|New key): (zylos_ak_\S+)$/m;
 const CLI_TIMEOUT_MS = 15_000;
@@ -77,6 +78,7 @@ export function createDashboardClient({
   log,
   warn,
   dashboardApiKey = '',
+  sandboxed = isSandboxed(),
   fetch = globalThis.fetch,
   now = Date.now,
   execFile = realExecFile,
@@ -216,6 +218,9 @@ export function createDashboardClient({
    * that has already warned). Network errors and timeouts throw.
    */
   async function dashboardGet(port, pathname, { readBody = false } = {}) {
+    if (sandboxed) {
+      return fetchWithTimeout(`http://127.0.0.1:${SANDBOX_DASHBOARD_PORT}${pathname}`, { redirect: 'error' }, { readBody });
+    }
     const get = (token) => fetchWithTimeout(`http://127.0.0.1:${port}${pathname}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     }, { readBody });
