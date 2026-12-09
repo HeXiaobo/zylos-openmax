@@ -23,10 +23,18 @@
  * missing/fails/unparseable, or a provisioned key is still rejected, the
  * client warns once and goes quiet until restart.
  *
- * One client per process: the comm-bridge daemon creates it once and hands it
- * to every reader, so they share one session token and one provision attempt
- * (two clients would each rotate the same `openmax-metrics` key and revoke
- * each other's). A reader created without one gets its own (tests, CLIs).
+ * One client per key name and process: the comm-bridge daemon creates the
+ * metrics client once and hands it to every reader, so they share one session
+ * token and one provision attempt (two clients would each rotate the same
+ * `openmax-metrics` key and revoke each other's). A reader created without
+ * one gets its own (tests, CLIs).
+ *
+ * Session-group starts (group-launch.js) use a second client with their own
+ * key, `openmax-groups`, scoped `groups.read,groups.control,groups.settings`
+ * (`keyName` / `keyScope` / `persistKey`), persisted at
+ * `groupLaunch.dashboardApiKey`. The metrics key keeps its `read` scope: it is
+ * never rotated or widened here. `request` sends a POST / PUT body with the
+ * same token handling as `get`.
  *
  * Moved out of metrics-reporter.js unchanged; deps are injected so the logic
  * is unit-testable without a live dashboard (see metrics-reporter.test.js).
@@ -48,6 +56,8 @@ const TOKEN_EXPIRY_MARGIN_MS = 30_000;
 // tests / nonstandard layouts.
 const DEFAULT_API_KEY_CLI = path.join(zylosDir(), '.claude/skills/dashboard/scripts/api-key.js');
 const PROVISION_KEY_NAME = 'openmax-metrics';
+const PROVISION_KEY_SCOPE = 'read';
+const DEFAULT_PURPOSE = 'runtime-metrics and task inventory';
 const KEY_LINE_RE = /^(?:Key|New key): (zylos_ak_\S+)$/m;
 const CLI_TIMEOUT_MS = 15_000;
 
@@ -57,15 +67,21 @@ const realExecFile = (file, args) => promisifiedExecFile(file, args, { timeout: 
 // Default key persister — writes the provisioned key into openmax's own
 // config.json via updateConfig so the in-memory config cache stays coherent.
 function persistKeyToConfig(key) {
-  updateConfig((cfg) => {
-    cfg.metricsReport = cfg.metricsReport || {};
-    cfg.metricsReport.dashboardApiKey = key;
+  persistKeyToConfigSection('metricsReport')(key);
+}
+
+/** A persister writing the key to `config[section].dashboardApiKey`. */
+export function persistKeyToConfigSection(section) {
+  return (key) => updateConfig((cfg) => {
+    cfg[section] = cfg[section] || {};
+    cfg[section].dashboardApiKey = key;
   });
 }
 
 /**
  * @returns {{
  *   get: (port: number, pathname: string, opts?: {readBody?: boolean}) => Promise<object|null>,
+ *   request: (port: number, method: string, pathname: string, opts?: {body?: object, readBody?: boolean}) => Promise<object|null>,
  *   isQuiet: () => boolean,
  * }}
  *   `get` resolves to the Response (or, with `readBody`, a Response-like
@@ -86,6 +102,10 @@ export function createDashboardClient({
   persistKey = persistKeyToConfig,
   apiKeyCliPath = DEFAULT_API_KEY_CLI,
   fetchTimeoutMs = DASHBOARD_FETCH_TIMEOUT_MS,
+  keyName = PROVISION_KEY_NAME,
+  keyScope = PROVISION_KEY_SCOPE,
+  purpose = DEFAULT_PURPOSE,
+  configKey = 'metricsReport.dashboardApiKey',
 } = {}) {
   let apiKey = dashboardApiKey;       // may be replaced by an auto-provisioned key
   let provisionAttempted = false;     // auto-provision runs at most once per client
@@ -142,11 +162,11 @@ export function createDashboardClient({
     }
     let stdout;
     try {
-      stdout = await runApiKeyCli(['generate', PROVISION_KEY_NAME, 'read']);
+      stdout = await runApiKeyCli(['generate', keyName, keyScope]);
     } catch (err) {
       const errText = `${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`;
       if (!/already exists/i.test(errText)) throw err;
-      stdout = await runApiKeyCli(['rotate', PROVISION_KEY_NAME]);
+      stdout = await runApiKeyCli(['rotate', keyName]);
     }
     const m = KEY_LINE_RE.exec(stdout);
     if (!m) throw new Error('could not parse api key from CLI output');
@@ -161,8 +181,8 @@ export function createDashboardClient({
     if (provisionPromise) return provisionPromise;
     if (provisionAttempted) {
       authQuiet = true;
-      warn('dashboard api key rejected (401) after auto-provision — '
-        + 'runtime-metrics and task inventory not reported until restart');
+      warn(`dashboard api key "${keyName}" rejected (401) after auto-provision — `
+        + `${purpose} unavailable until restart`);
       return false;
     }
     provisionAttempted = true;
@@ -170,7 +190,7 @@ export function createDashboardClient({
       const key = await provisionKey();
       apiKey = key;
       persistKey(key);
-      log?.(`dashboard api key auto-provisioned ("${PROVISION_KEY_NAME}") and saved to config`);
+      log?.(`dashboard api key auto-provisioned ("${keyName}") and saved to config`);
       return true;
     })();
     try {
@@ -178,9 +198,8 @@ export function createDashboardClient({
     } catch (err) {
       authQuiet = true;
       warn(`dashboard api key auto-provision failed (${err?.message || err}) — `
-        + 'metrics reporting needs the dashboard component, or set '
-        + 'metricsReport.dashboardApiKey manually; runtime-metrics and task inventory '
-        + 'not reported until restart');
+        + `${purpose} needs the dashboard component, or set ${configKey} manually; `
+        + `${purpose} unavailable until restart`);
       return false;
     } finally {
       provisionPromise = null;
@@ -218,11 +237,27 @@ export function createDashboardClient({
    * that has already warned). Network errors and timeouts throw.
    */
   async function dashboardGet(port, pathname, { readBody = false } = {}) {
+    return dashboardRequest(port, 'GET', pathname, { readBody });
+  }
+
+  /**
+   * `get` for any method; `body` is sent as JSON. Same token handling: a 401
+   * re-exchanges (or provisions) once and retries once.
+   */
+  async function dashboardRequest(port, method, pathname, { body, readBody = false } = {}) {
+    const init = method === 'GET' ? {} : {
+      method,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    };
+    const jsonHeaders = body === undefined ? {} : { 'Content-Type': 'application/json' };
     if (sandboxed) {
-      return fetchWithTimeout(`http://127.0.0.1:${SANDBOX_DASHBOARD_PORT}${pathname}`, { redirect: 'error' }, { readBody });
+      return fetchWithTimeout(`http://127.0.0.1:${SANDBOX_DASHBOARD_PORT}${pathname}`, {
+        ...init, redirect: 'error', ...(body === undefined ? {} : { headers: jsonHeaders }),
+      }, { readBody });
     }
     const get = (token) => fetchWithTimeout(`http://127.0.0.1:${port}${pathname}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      ...init,
+      headers: { ...jsonHeaders, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     }, { readBody });
     let token = null;
     if (apiKey) {
@@ -242,5 +277,5 @@ export function createDashboardClient({
     return res;
   }
 
-  return { get: dashboardGet, isQuiet: () => authQuiet };
+  return { get: dashboardGet, request: dashboardRequest, isQuiet: () => authQuiet };
 }

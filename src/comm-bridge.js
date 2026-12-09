@@ -92,7 +92,10 @@ import { gatherRecentContext } from './lib/conversation-context.js';
 import { checkForUpdates, notifyUpgradeComplete, resolveAutoUpgradeSchedule } from './lib/auto-upgrade.js';
 import { createMetricsReporter, createMetricsReadinessEvaluator } from './lib/metrics-reporter.js';
 import { createChannelLivenessReporter } from './lib/channel-liveness-reporter.js';
-import { createDashboardClient } from './lib/dashboard-client.js';
+import { createDashboardClient, persistKeyToConfigSection } from './lib/dashboard-client.js';
+import { createGroupLauncher, LAUNCH_TIMEOUT_MS } from './lib/group-launch.js';
+import { readCoreVersion } from './lib/core-version.js';
+import { getDashboardPort } from './lib/dashboard-address.js';
 import { createTaskInventoryCollector, createTaskInventoryReporter } from './lib/task-inventory-reporter.js';
 import TaskRegistry from './lib/task-registry.js';
 import { startLogRotation } from './lib/log-rotate.js';
@@ -419,8 +422,49 @@ function conversationEndpointOf(conv, conversationId) {
   return conv ? endpointOfRecord(conv) : endpointOf(lookupConvRecord(conversationId));
 }
 
+// Conversation model at creation (plan conv-model-at-creation v0.4 §5.2): a
+// new session group starts with the model cws-core chose for the conversation.
+// Created on first use; its Dashboard client has its own key (openmax-groups,
+// groups.read / groups.control / groups.settings), separate from the read-only
+// metrics key.
+let groupLauncher = null;
+function getGroupLauncher() {
+  if (groupLauncher) return groupLauncher;
+  const dashboard = createDashboardClient({
+    log, warn,
+    dashboardApiKey: config.groupLaunch?.dashboardApiKey || '',
+    keyName: 'openmax-groups',
+    keyScope: 'groups.read,groups.control,groups.settings',
+    persistKey: persistKeyToConfigSection('groupLaunch'),
+    configKey: 'groupLaunch.dashboardApiKey',
+    purpose: 'starting new session groups with their conversation model',
+  });
+  groupLauncher = createGroupLauncher({
+    dashboard,
+    dashboardPort: () => getDashboardPort(),
+    readCoreVersion: () => readCoreVersion(),
+    log, warn,
+    // The Agent's own read of the conversation's model (cws-core
+    // get-agent-conversation-model-config); `launch` is only for the Agent itself.
+    fetchLaunch: async ({ conversationId, timeoutMs = LAUNCH_TIMEOUT_MS }) => {
+      const orgId = lookupConvOrg(conversationId);
+      const orgConfig = [...activeOrgConfigs.values()].find((o) => o.org_id === orgId)
+        || (activeOrgConfigs.size === 1 ? [...activeOrgConfigs.values()][0] : null);
+      const memberId = orgConfig?.self?.member_id;
+      if (!orgConfig || !memberId) return null;
+      return getForOrg(orgConfig.org_id,
+        apiPath(`/agents/${encodeURIComponent(memberId)}/conversations/${encodeURIComponent(conversationId)}/model-config`),
+        undefined, { timeoutMs, quietOnSuccess: true });
+    },
+  });
+  return groupLauncher;
+}
+
 function forwardInbound(endpoint, body, priority, caps, deliveryGroup) {
-  return forwardToC4({ channel: CHANNEL, endpoint, content: body, priority, caps, deliveryGroup }, { log, warn });
+  return forwardToC4({ channel: CHANNEL, endpoint, content: body, priority, caps, deliveryGroup }, {
+    log, warn,
+    prepareGroup: (sessionGroup, ep) => getGroupLauncher().prepare(sessionGroup, ep),
+  });
 }
 
 // =============================================================================

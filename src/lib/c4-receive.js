@@ -39,6 +39,11 @@ export const CARD_RETRY = '这次卡片操作暂时没能处理，请稍后重�
 
 export const C4_RECEIVE_TIMEOUT_MS = 45_000;
 export const SPAWN_RETRY_DELAY_MS = 2000;
+/**
+ * Upper bound on preparing a new session group (group-launch.js) before the
+ * message is handed to c4-receive anyway. Its own requests are bounded too.
+ */
+export const PREPARE_GROUP_TIMEOUT_MS = 20_000;
 
 /**
  * c4-receive.js of the deployment this component runs in.
@@ -160,6 +165,21 @@ export function conversationKindPending(caps, record, stored) {
   return !!caps?.sessionGroup && !record && !(stored && stored.type);
 }
 
+/** Run `fn` for at most `ms`; a throw or the deadline only calls `onSkip`. */
+async function runBounded(fn, ms, onSkip) {
+  let timer;
+  try {
+    await Promise.race([
+      Promise.resolve().then(fn),
+      new Promise((resolve) => { timer = setTimeout(() => { onSkip(`timed out after ${ms}ms`); resolve(); }, ms); }),
+    ]);
+  } catch (err) {
+    onSkip(err?.message || String(err));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Hand one inbound message to Core.
  *
@@ -180,6 +200,11 @@ export function conversationKindPending(caps, record, stored) {
  * @param {string} [opts.receivePath]
  * @param {number} [opts.timeoutMs]
  * @param {number} [opts.retryDelayMs]
+ * @param {(sessionGroup: string, endpoint: string) => Promise<void>} [opts.prepareGroup]
+ *   multi-session only: runs after the session group is known and before
+ *   c4-receive (group-launch.js: start a new group with its launch model).
+ *   Its outcome never changes delivery; it is cut off after prepareTimeoutMs.
+ * @param {number} [opts.prepareTimeoutMs]
  * @returns {Promise<{outcome:'sent'|'stored'|'not_stored'|'uncertain'|'unknown'|'failed'|'no_group',
  *   notice:string|null, stdout?:string, sessionGroup?:string, neverStarted?:true}>}
  *   `neverStarted` (only on 'failed'): neither attempt started c4-receive, so
@@ -192,6 +217,7 @@ export function conversationKindPending(caps, record, stored) {
 export async function forwardToC4({ channel, endpoint, content, priority, caps, deliveryGroup }, {
   log = () => {}, warn = () => {}, execFileImpl = execFile, receivePath = getC4ReceivePath(),
   timeoutMs = C4_RECEIVE_TIMEOUT_MS, retryDelayMs = SPAWN_RETRY_DELAY_MS,
+  prepareGroup, prepareTimeoutMs = PREPARE_GROUP_TIMEOUT_MS,
 } = {}) {
   let sessionGroup;
   if (caps?.sessionGroup) {
@@ -202,9 +228,16 @@ export async function forwardToC4({ channel, endpoint, content, priority, caps, 
       warn(`No session group for endpoint, not sending to C4: ${err.message}`);
       return { outcome: 'no_group', notice: TRY_LATER };
     }
+    let declared = false;
     if (deliveryGroup) {
-      if (isValidSessionGroup(deliveryGroup)) sessionGroup = deliveryGroup;
+      if (isValidSessionGroup(deliveryGroup)) { sessionGroup = deliveryGroup; declared = true; }
       else warn(`Invalid delivery session group ${JSON.stringify(String(deliveryGroup).slice(0, 64))}, using ${sessionGroup}`);
+    }
+    // A declared delivery group (#372, e.g. svc-wf-butler) is shared by many
+    // conversations, so it never takes this conversation's launch model.
+    if (sessionGroup && !declared && typeof prepareGroup === 'function') {
+      await runBounded(() => prepareGroup(sessionGroup, endpoint), prepareTimeoutMs,
+        (why) => warn(`session group ${sessionGroup} not prepared (${why}), delivering as before`));
     }
   }
   const args = [receivePath, ...buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup })];
