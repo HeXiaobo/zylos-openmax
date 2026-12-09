@@ -24,8 +24,9 @@
  * through its existing element with its existing wording, so the same data
  * renders byte-identically whichever key carried it; the envelope is
  * unchanged. A `forwarded` item, like the old `forwarded_from` key, is not
- * rendered: a one-by-one forwarded copy reads as an ordinary message. Other
- * types (including subconversation) are ignored.
+ * rendered: a one-by-one forwarded copy reads as an ordinary message. An
+ * `answer-depth` item is read by answer-depth.js (no old key). Other types
+ * (including subconversation) are ignored.
  * There is no trust logic here: cws-comm drops client-supplied platform-only
  * items (such as forwarded) and stamps `source`.
  */
