@@ -34,7 +34,7 @@ export const MAYBE_LOST = '这条消息可能没有送达。如果几分钟内�
 export const CARD_RETRY = '这次卡片操作暂时没能处理，请稍后重新提交。\n'
   + "Sorry, I couldn't process this card response right now. Please submit it again later.";
 
-export const C4_RECEIVE_TIMEOUT_MS = 30000;
+export const C4_RECEIVE_TIMEOUT_MS = 45_000;
 export const SPAWN_RETRY_DELAY_MS = 2000;
 
 /**

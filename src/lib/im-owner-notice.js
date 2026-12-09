@@ -638,7 +638,10 @@ export async function handleImOwnerNotice(se, {
   retryDelaysMs = RETRY_DELAYS_MS,
   setTimer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
 } = {}) {
-  if (sandboxed) return 'no_address';
+  if (sandboxed) {
+    log('[im-owner-notice] cross-channel owner notices are disabled in sandbox');
+    return 'no_address';
+  }
   const eventId = se?.event_id ? String(se.event_id) : '';
   const text = typeof se?.text === 'string' ? se.text.trim() : '';
   if (!eventId) {

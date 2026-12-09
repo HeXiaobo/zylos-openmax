@@ -24,6 +24,7 @@ export async function enqueueControl(content, {
   if (sandboxed) {
     if (typeof group !== 'string' || !group.startsWith('openmax:') ||
         typeof content !== 'string' || !content.trim() || content.trimStart().startsWith('[KEYSTROKE]')) {
+      warn(`skipping ${label} control in sandbox: only plain OpenMax group notices are allowed`);
       return false;
     }
     try {

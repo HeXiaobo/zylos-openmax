@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
@@ -31,17 +33,21 @@ test('component paths prefer the sandbox mounts and Dashboard uses its fixed por
   const sandboxed = isSandboxed((file) => file === '/zylos/sock/host.sock');
   assert.equal(sandboxed, true);
   const env = { HOME: '/home/component', ZYLOS_DIR: '/zylos', ZYLOS_DATA_DIR: '/zylos/data' };
-  assert.equal(zylosDir(env), '/zylos');
-  assert.equal(openmaxDataDir(env), '/zylos/data');
-  assert.equal(openmaxDataDir({ HOME: '/home/agent' }), '/home/agent/zylos/components/openmax');
+  assert.equal(zylosDir(env, undefined, sandboxed), '/zylos');
+  assert.equal(openmaxDataDir(env, undefined, sandboxed), '/zylos/data');
+  assert.equal(zylosDir(env, undefined, false), '/home/component/zylos');
+  assert.equal(openmaxDataDir(env, undefined, false), '/home/component/zylos/components/openmax');
   assert.equal(getDashboardPort({ sandboxed, zylosDir: '/path/that/need/not/exist' }), 18765);
   assert.equal(getDashboardPort({ sandboxed: false, zylosDir: '/path/that/need/not/exist' }), 3470);
 });
 
 test('explicit home overrides the environment for Dashboard and Core settings', (t) => {
-  const originalRoot = process.env.ZYLOS_DIR;
+  const { HOME: originalHome, ZYLOS_DIR: originalRoot } = process.env;
+  process.env.HOME = '/default-home';
   process.env.ZYLOS_DIR = '/managed';
   t.after(() => {
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
     if (originalRoot === undefined) delete process.env.ZYLOS_DIR;
     else process.env.ZYLOS_DIR = originalRoot;
   });
@@ -49,8 +55,8 @@ test('explicit home overrides the environment for Dashboard and Core settings', 
   const fixtures = new Map([
     ['/fixture/zylos/components/dashboard/config.json', { port: 4321 }],
     ['/fixture/zylos/.zylos/config.json', { session_mode: 'multi' }],
-    ['/managed/components/dashboard/config.json', { port: 5432 }],
-    ['/managed/.zylos/config.json', { session_mode: 'single' }],
+    ['/default-home/zylos/components/dashboard/config.json', { port: 5432 }],
+    ['/default-home/zylos/.zylos/config.json', { session_mode: 'single' }],
   ]);
   const readFile = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', (file, ...args) => {
@@ -111,29 +117,41 @@ test('sandbox metrics use scoped object APIs without requesting Origin', async (
   assert.equal(payload.runtime.model_id, null);
 });
 
-test('sandbox auto-upgrade delegates each discovered update and handles host denial', async (t) => {
+test('sandbox auto-upgrade only remembers versions accepted by the host until upgraded', async (t) => {
   const calls = [];
-  const warnings = t.mock.method(console, 'warn', () => {});
-  const logs = t.mock.method(console, 'log', () => {});
-  // Keep this unit test independent of any PM2 executable even on regression.
   const originalPath = process.env.PATH;
   process.env.PATH = '';
-  try {
-    for (const status of [403, 202]) {
-      await checkForUpdates(new Map(), unexpected, unexpected, {
-        sandboxed: true,
-        fetchFn: async () => Response.json({ tag_name: 'v9999.0.0' }),
-        postHost: mockHost(status, {}, calls),
-      });
-    }
-  } finally {
+  t.after(() => {
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
-  }
-  assert.equal(warnings.mock.callCount(), 0);
-  assert.ok(logs.mock.calls.some(({ arguments: args }) => args.join(' ').includes('9999.0.0 available')));
-  assert.ok(logs.mock.calls.some(({ arguments: args }) => args.join(' ').includes('handed to the host')));
+  });
+  const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openmax-upgrade-'));
+  t.after(() => fs.rmSync(runtimeDir, { recursive: true, force: true }));
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const notifiedVersionPath = path.join(runtimeDir, 'upgrade-notified-version');
+  const check = (tag, postHost) => checkForUpdates(new Map(), unexpected, unexpected, {
+    sandboxed: true,
+    runtimeDir,
+    fetchFn: async () => Response.json({ tag_name: tag }),
+    postHost,
+  });
+
+  await check('v9999.0.0', mockHost(403, {}, calls));
+  assert.equal(fs.existsSync(notifiedVersionPath), false);
+  await check('v9999.0.0', mockHost(202, {}, calls));
+  assert.equal(fs.readFileSync(notifiedVersionPath, 'utf8'), '9999.0.0');
+  await check('v9999.0.0', mockHost(202, {}, calls));
   assert.equal(calls.length, 2);
+
+  await check('v9999.0.1', mockHost(503, {}, calls));
+  assert.equal(fs.readFileSync(notifiedVersionPath, 'utf8'), '9999.0.0');
+  await check('v9999.0.1', mockHost(200, {}, calls));
+  assert.equal(fs.readFileSync(notifiedVersionPath, 'utf8'), '9999.0.1');
+
+  await check('v0.0.0', mockHost(202, {}, calls));
+  assert.equal(fs.existsSync(notifiedVersionPath), false);
+  assert.equal(calls.length, 4);
   for (const call of calls) {
     assert.deepEqual(call, { socket: '/zylos/sock/host.sock', method: 'POST', route: '/component/upgrade-request', body: {} });
   }
@@ -141,16 +159,19 @@ test('sandbox auto-upgrade delegates each discovered update and handles host den
 
 test('sandbox control posts to the host only for plain OpenMax group notices', async () => {
   const calls = [];
+  const warnings = [];
   const group = 'openmax:dm-example';
   const options = {
     sandboxed: true,
     postHost: mockHost(200, { ok: true, exitCode: 0 }, calls),
     execFile: unexpected,
     readSettings: unexpected,
+    warn: (message) => warnings.push(message),
   };
   assert.equal(await enqueueControl('Notice', { ...options, group }), true);
   assert.equal(await enqueueControl(' [KEYSTROKE]Enter', { ...options, group }), false);
   assert.equal(await enqueueControl('Notice', { ...options, group: 'telegram:other' }), false);
+  assert.equal(warnings.length, 2);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], {
     socket: '/zylos/sock/host.sock', method: 'POST', route: '/c4/control',
@@ -159,12 +180,15 @@ test('sandbox control posts to the host only for plain OpenMax group notices', a
 });
 
 test('sandbox owner notices skip host attribution and retry work', async () => {
+  const logs = [];
   const probe = tSpy();
   assert.equal(await refreshOwnerEndpoint({ sandboxed: true, readRows: probe, loadConfig: probe }), null);
   assert.equal(await handleImOwnerNotice({ event_id: 'example', text: 'Notice' }, {
     sandboxed: true, resolveEndpoint: probe, send: probe, setTimer: probe,
+    log: (message) => logs.push(message),
   }), 'no_address');
   assert.equal(probe.calls, 0);
+  assert.equal(logs.length, 1);
 });
 
 function tSpy() {

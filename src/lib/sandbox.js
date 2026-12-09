@@ -9,12 +9,12 @@ export function isSandboxed(exists = fs.existsSync) {
   return exists(HOST_SOCKET);
 }
 
-export function zylosDir(env = process.env, home = env.HOME || os.homedir()) {
-  return env.ZYLOS_DIR || path.join(home, 'zylos');
+export function zylosDir(env = process.env, home = env.HOME || os.homedir(), sandboxed = isSandboxed()) {
+  return (sandboxed && env.ZYLOS_DIR) || path.join(home, 'zylos');
 }
 
-export function openmaxDataDir(env = process.env, home) {
-  return env.ZYLOS_DATA_DIR || path.join(zylosDir(env, home), 'components/openmax');
+export function openmaxDataDir(env = process.env, home, sandboxed = isSandboxed()) {
+  return (sandboxed && env.ZYLOS_DATA_DIR) || path.join(zylosDir(env, home, sandboxed), 'components/openmax');
 }
 
 export async function postSandboxHost(route, payload, { request = http.request } = {}) {
@@ -26,7 +26,7 @@ export async function postSandboxHost(route, payload, { request = http.request }
       method: 'POST',
       agent: false,
       headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(45_000),
     }, resolve);
     req.once('error', reject);
     req.end(body);

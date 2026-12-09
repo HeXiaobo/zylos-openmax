@@ -65,9 +65,9 @@ import crypto from 'crypto';
 import readline from 'readline';
 import { DEFAULT_CONFIG } from '../src/lib/config.js';
 import { ensureOpenmaxKb } from './lib/ensure-openmax-kb.js';
+import { openmaxDataDir } from '../src/lib/sandbox.js';
 
-const HOME = process.env.HOME;
-const DATA_DIR    = path.join(HOME, 'zylos/components/openmax');
+const DATA_DIR = openmaxDataDir();
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 
 // CF-Access headers for install-time calls (e.g. /auth/register/agent). Read

@@ -788,7 +788,7 @@ export async function startUpgraderApp(fromVersion, toVersion, notes, releaseUrl
 }
 
 export async function checkForUpdates(enabledOrgConfigs, postForOrgFn, apiPathFn, {
-  sandboxed = isSandboxed(), fetchFn = fetch, postHost = postSandboxHost,
+  sandboxed = isSandboxed(), fetchFn = fetch, postHost = postSandboxHost, runtimeDir = RUNTIME_DIR,
 } = {}) {
   // Guard against concurrent upgrades and clear any zombie upgrader left behind
   // by a crashed previous run (which also converts a stuck marker to failed).
@@ -809,14 +809,22 @@ export async function checkForUpdates(enabledOrgConfigs, postForOrgFn, apiPathFn
       warn('no release tag found');
       return;
     }
+    const notifiedVersionPath = path.join(runtimeDir, 'upgrade-notified-version');
     if (compareSemver(current, latest.tag) >= 0) {
+      if (sandboxed) fs.rmSync(notifiedVersionPath, { force: true });
       log(`up to date (latest: v${latest.tag})`);
       return;
     }
 
     if (sandboxed) {
+      if (fs.existsSync(notifiedVersionPath) && fs.readFileSync(notifiedVersionPath, 'utf8').trim() === latest.tag) {
+        log(`v${latest.tag}: host already notified, skipping upgrade request`);
+        return;
+      }
       const { status } = await postHost('/component/upgrade-request', {});
       if (status === 200 || status === 202) {
+        fs.mkdirSync(runtimeDir, { recursive: true });
+        fs.writeFileSync(notifiedVersionPath, latest.tag);
         log(`v${latest.tag}: upgrade request handed to the host`);
       } else if (status === 403) {
         log(`v${latest.tag} available (host auto-upgrade is unavailable)`);
