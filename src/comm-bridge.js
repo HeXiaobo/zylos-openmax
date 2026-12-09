@@ -58,6 +58,7 @@ import {
   NO_PUBLIC_DOMAIN_NOTICE, createRelayUrlResolver,
 } from './lib/browser-remote-connector.js';
 import { enqueueControl } from './lib/session-control.js';
+import { zylosDir } from './lib/sandbox.js';
 import { createComputerRemoteConnector, isComputerRemoteCommand } from './lib/computer-remote-connector.js';
 import { logSystemFrame } from './lib/system-events.js';
 import { createReceiptWatcher, CARD_RECORDED_EVENT } from './lib/receipt-watch.js';
@@ -165,8 +166,8 @@ const handleAgentDiagnostics = createDiagnosticsHandler({
 });
 
 const C4_CONTROL = path.join(
-  process.env.HOME || '',
-  'zylos/.claude/skills/comm-bridge/scripts/c4-control.js',
+  zylosDir(process.env, process.env.HOME || ''),
+  '.claude/skills/comm-bridge/scripts/c4-control.js',
 );
 
 function log(...a)  { console.log(LOG_PREFIX, ...a); }
@@ -2780,7 +2781,7 @@ if (orgs.length === 0) {
         runOnStart: upgradeSchedule.runOnStart,
       });
       tasks.start('auto-upgrade');
-      log(`auto-upgrade scheduled (on-demand pm2 upgrader): first check in ${Math.round(upgradeSchedule.intervalMs / 3600_000)}h, then every ${Math.round(upgradeSchedule.intervalMs / 3600_000)}h`);
+      log(`auto-upgrade scheduled: first check in ${Math.round(upgradeSchedule.intervalMs / 3600_000)}h, then every ${Math.round(upgradeSchedule.intervalMs / 3600_000)}h`);
     } else {
       log('auto-upgrade disabled in config');
     }
@@ -2925,7 +2926,7 @@ if (config.metricsReport?.enabled !== false) {
 }
 if (config.channelLiveness?.enabled !== false) {
   const reportChannelLiveness = createChannelLivenessReporter(activeOrgConfigs, {
-    log, warn,
+    log, warn, dashboardClient,
     // 404-backoff knobs (issue #72). Omitted → reporter defaults (disable on
     // the first 404, re-probe every 180 ticks ≈ 3h at the 60s cadence).
     ...(config.channelLiveness?.disable404Threshold != null

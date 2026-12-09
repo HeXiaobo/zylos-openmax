@@ -47,6 +47,7 @@
  *        - as.resolve    {uris, inline?}
  */
 
+import { openmaxDataDir } from '../lib/sandbox.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -77,8 +78,7 @@ function requireOrgIdFrom(params = {}) {
   return orgId;
 }
 
-const HOME = process.env.HOME || '/tmp';
-const TMP_DIR = path.join(HOME, 'zylos/components/openmax/media');
+const TMP_DIR = path.join(openmaxDataDir(process.env, process.env.HOME || '/tmp'), 'media');
 
 const MIME_BY_KIND = {
   image:   'image/png',

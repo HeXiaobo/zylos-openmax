@@ -48,7 +48,7 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
+import { isSandboxed, openmaxDataDir, zylosDir } from './sandbox.js';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -59,10 +59,11 @@ export const IM_OWNER_NOTICE_TYPE = 'im_owner_notice';
 /** Internal / non-IM C4 channels that must never be chosen as an owner DM. */
 export const EXCLUDED_CHANNELS = new Set(['openmax', 'scheduler', 'system', 'web-console', 'shell']);
 
-const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
+const ZYLOS_DIR = zylosDir();
+const DATA_DIR = openmaxDataDir();
 export const DEFAULT_COMPONENTS_DIR = path.join(ZYLOS_DIR, 'components');
-export const DEFAULT_CACHE_FILE = path.join(ZYLOS_DIR, 'components', 'openmax', 'im-owner-endpoint.json');
-export const DEFAULT_DEDUP_FILE = path.join(ZYLOS_DIR, 'components', 'openmax', 'im-owner-notice-seen.json');
+export const DEFAULT_CACHE_FILE = path.join(DATA_DIR, 'im-owner-endpoint.json');
+export const DEFAULT_DEDUP_FILE = path.join(DATA_DIR, 'im-owner-notice-seen.json');
 export const DEFAULT_C4_DB = path.join(ZYLOS_DIR, 'comm-bridge', 'c4.db');
 export const DEFAULT_C4_SEND = path.join(ZYLOS_DIR, '.claude', 'skills', 'comm-bridge', 'scripts', 'c4-send.js');
 export const DEDUP_MAX = 200;
@@ -530,7 +531,9 @@ export async function refreshOwnerEndpoint({
   readRows = readC4InboundRows,
   loadConfig = loadChannelConfig,
   componentsDir = DEFAULT_COMPONENTS_DIR,
+  sandboxed = isSandboxed(),
 } = {}) {
+  if (sandboxed) return null;
   const fresh = selectOwnerDm(await readRows(dbPath), loadConfig, { componentsDir });
   if (fresh) {
     const entry = { channel: fresh.channel, endpoint: fresh.endpoint, source: fresh.source, at: fresh.at };
@@ -626,6 +629,7 @@ export function _resetInFlight() { inFlight.clear(); }
  */
 export async function handleImOwnerNotice(se, {
   dedup,
+  sandboxed = isSandboxed(),
   resolveEndpoint = () => refreshOwnerEndpoint(),
   send = c4Send,
   log = () => {},
@@ -634,6 +638,10 @@ export async function handleImOwnerNotice(se, {
   retryDelaysMs = RETRY_DELAYS_MS,
   setTimer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
 } = {}) {
+  if (sandboxed) {
+    log('[im-owner-notice] cross-channel owner notices are disabled in sandbox');
+    return 'no_address';
+  }
   const eventId = se?.event_id ? String(se.event_id) : '';
   const text = typeof se?.text === 'string' ? se.text.trim() : '';
   if (!eventId) {

@@ -39,11 +39,11 @@
  */
 
 import fs from 'fs';
+import { openmaxDataDir } from './sandbox.js';
 import path from 'path';
 import { withFileLock } from './file-lock.js';
 
-const HOME = process.env.HOME;
-const CONFIG_PATH = path.join(HOME, 'zylos/components/openmax/config.json');
+const CONFIG_PATH = path.join(openmaxDataDir(), 'config.json');
 
 export const DEFAULT_CONFIG = {
   enabled: true,

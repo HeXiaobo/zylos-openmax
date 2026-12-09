@@ -10,10 +10,19 @@ fs.mkdirSync(runtimeDir, { recursive: true });
 const MARKER_PATH = path.join(runtimeDir, 'upgrade-marker.json');
 const FAILED_VERSION_PATH = path.join(runtimeDir, 'upgrade-failed-version');
 
-const originalHome = process.env.HOME;
-process.env.HOME = tmpDir;
-const mod = await import(`./auto-upgrade.js?test=${process.pid}`);
-process.env.HOME = originalHome;
+const isolatedEnv = {
+  HOME: tmpDir,
+  ZYLOS_DIR: path.join(tmpDir, 'zylos'),
+  ZYLOS_DATA_DIR: path.join(tmpDir, 'zylos/components/openmax'),
+};
+const previousEnv = Object.fromEntries(Object.keys(isolatedEnv).map(key => [key, process.env[key]]));
+Object.assign(process.env, isolatedEnv);
+const mod = await import('./auto-upgrade.js').finally(() => {
+  for (const [key, value] of Object.entries(previousEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
 
 const {
   readAndClearMarker,

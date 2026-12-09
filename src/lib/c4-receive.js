@@ -22,6 +22,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { zylosDir } from './sandbox.js';
 import { execFile } from 'child_process';
 import { sessionGroupFromEndpoint } from './session-group.js';
 
@@ -33,7 +34,7 @@ export const MAYBE_LOST = '这条消息可能没有送达。如果几分钟内�
 export const CARD_RETRY = '这次卡片操作暂时没能处理，请稍后重新提交。\n'
   + "Sorry, I couldn't process this card response right now. Please submit it again later.";
 
-export const C4_RECEIVE_TIMEOUT_MS = 30000;
+export const C4_RECEIVE_TIMEOUT_MS = 45_000;
 export const SPAWN_RETRY_DELAY_MS = 2000;
 
 /**
@@ -41,7 +42,7 @@ export const SPAWN_RETRY_DELAY_MS = 2000;
  * @returns {string}
  */
 export function getC4ReceivePath() {
-  return path.join(process.env.HOME || '', 'zylos/.claude/skills/comm-bridge/scripts/c4-receive.js');
+  return path.join(zylosDir(process.env, process.env.HOME || ''), '.claude/skills/comm-bridge/scripts/c4-receive.js');
 }
 
 /**
