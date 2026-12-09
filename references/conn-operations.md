@@ -1591,8 +1591,8 @@ language.
     another. A malformed stored scope counts as `"all"`. Because matching is
     by exact string, replacing an app's slug with its applicationId (or the
     reverse) also counts as loosening.
-  - `requestedBy` / `requesterMemberId` are accepted but ignored: only the
-    verified owner is recorded and named.
+  - Do not pass a requester name or member id: the requester is always the
+    verified owner, who is recorded and named.
   - Denied → `{allowed:false, reason, loosening, reply, instruction}`, nothing
     changed. Send `reply` as-is.
   - Allowed → the block is written with `requested_by` /

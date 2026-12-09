@@ -2785,14 +2785,14 @@ Capability cache (runtime/connect/)
                                                                  #   (external: no card; a prepared record id for the external-IM confirmation)
   conn.effect_log     {since?, mode?, limit?}                   # read-only summary of the local connector effect log
   conn.confirm_config {action:"get"}                            # this org's connector_confirm switch (enabled + scope)
-                      {action:"set", enabled?, scope?, requesterMemberId?, requestedBy?,
-                       conversationId?, messageId?}              #   scope "all" | {connectors:[{app, connectionId?}]}; malformed → 400, nothing stored
+                      {action:"set", enabled?, scope?, conversationId, messageId}
+                                                                 #   scope "all" | {connectors:[{app, connectionId?}]}; malformed → 400, nothing stored
                                                                  #   EVERY change (turn on / widen / → "all" / turn off / narrow /
                                                                  #   swap): ONLY this Agent's owner, proven from the Workspace source
                                                                  #   message (conversationId + messageId from <message-context>);
                                                                  #   external IM always refused; check unavailable → refused
-                                                                 #   requesterMemberId / requestedBy: accepted, ignored (the
-                                                                 #   verified owner is recorded and named)
+                                                                 #   the requester is always the verified owner; do not pass a
+                                                                 #   requester name or member id
                                                                  #   denied → {allowed:false, reason, reply}: send reply as-is
                                                                  #   success → post "notice" verbatim in this conversation
   conn.catalog        {app|applicationId, refresh?}             # cached action catalog (fills from conn.app_actions on miss/TTL)
