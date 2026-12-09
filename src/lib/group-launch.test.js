@@ -177,6 +177,17 @@ test('repair skips the write when the group already has the pair', async () => {
   assert.ok(!h.calls.some((c) => c.method === 'PUT'));
 });
 
+test('repair leaves any other model already set for the group alone', async () => {
+  const h = harness({ routes: {
+    [GET]: res(404),
+    [START]: res(200, { ok: false, result: 'rejected', reason: 'transition_open', submission: 'rejected' }),
+    [CONFIG]: res(200, { config: { model: { ok: true, data: { runtime: 'claude', desired: { mode: 'override', model: 'claude-sonnet-5', effort: 'low' } } } } }),
+  } });
+  await h.launcher.prepare(GROUP, EP);
+  await h.launcher.prepare(GROUP, EP);
+  assert.ok(!h.calls.some((c) => c.method === 'PUT'));
+});
+
 test('repair window: a fallback older than 10 minutes is dropped', async () => {
   const h = harness({ routes: { [GET]: res(404), [START]: new Error('ECONNRESET') } });
   await h.launcher.prepare(GROUP, EP);

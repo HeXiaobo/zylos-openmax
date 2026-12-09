@@ -197,7 +197,10 @@ export function createGroupLauncher({
       const runtime = typeof data?.runtime === 'string' ? data.runtime : '';
       if (!runtime) { warn(`repair ${group}: no runtime in group config`); return; }
       const desired = data.desired;
-      if (desired?.mode === 'override' && desired.model === model && desired.effort === effort) return;
+      // Any model already set for this group (a local `zylos group model set`, a
+      // Workspace switch cws-core has not confirmed yet, or this very pair) wins:
+      // the repair only fills a group that still runs the default.
+      if (desired?.mode === 'override') return;
       const put = await dashboard.request(dashboardPort(), 'PUT', groupApiPath(group, '/config'),
         { body: { kind: 'model', runtime, model, effort, confirmed: true }, readBody: true });
       if (!put) { warn(`repair ${group}: no Dashboard token`); return; }
