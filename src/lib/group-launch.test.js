@@ -132,7 +132,7 @@ test('no_capacity: falls back, next message repairs with PUT config once', async
   const h = harness({ routes: {
     [GET]: res(404),
     [START]: res(200, { ok: true, result: 'no_capacity', submission: 'accepted' }),
-    [CONFIG]: res(200, { config: { model: { ok: true, data: { runtime: 'claude', desired: { runtime: 'claude', mode: 'default' } } } } }),
+    [CONFIG]: res(200, { config: { model: { ok: true, data: { runtime: 'claude', desired: { runtime: 'claude', mode: 'default' }, running: { status: 'not_running' } } } } }),
     [PUT]: res(200, { ok: true, data: { changed: true } }),
   } });
   await h.launcher.prepare(GROUP, EP);

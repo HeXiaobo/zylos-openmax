@@ -55,9 +55,9 @@ export const START_WITH_MODEL_MIN_CORE_VERSION = '1.0.5';
 export const LAUNCH_TIMEOUT_MS = 2500;
 /** A fallback is repaired only by a message within this window (plan §5.2). */
 export const REPAIR_WINDOW_MS = 10 * 60 * 1000;
-/** A repair refused because the group was running is retried for this long. */
+/** A repair that could not land yet (group running, or a passing failure) is retried for this long. */
 export const IDLE_REPAIR_WINDOW_MS = 24 * 60 * 60 * 1000;
-/** ...at most once per this interval (one GET + PUT per try). */
+/** ...at most once per this interval (a cws-core read, a config GET and, unless the group is running, a PUT per try). */
 export const IDLE_RETRY_MS = 60 * 1000;
 /** Re-read the installed Core version at most this often. */
 export const CORE_VERSION_TTL_MS = 60 * 1000;
@@ -141,7 +141,7 @@ export function createGroupLauncher({
       return { ok: true, pair: launchPairOf(answer) };
     } catch (err) {
       // A 4xx is an answer (no launch model for us); a timeout, network error
-      // or 5xx may pass, so it is worth one repair.
+      // or 5xx may pass, so the group is queued for repair.
       return { ok: !isTransient(err), pair: null, error: err };
     }
   }
