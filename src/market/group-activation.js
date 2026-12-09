@@ -30,6 +30,8 @@ const MAX_EVENTS = 50;
 // A restart answered other than accepted or already_stopped, or that failed, is tried again after these delays (the
 // next check after them), at most RETRY_MAX_ATTEMPTS restarts per group and event and none later than RETRY_WINDOW_MS
 // after the first; the group's outcome is then given_up. Waiting for an idle group or for the Dashboard is no attempt.
+// A group whose run or session changed since a restart was sent to it after the write is not restarted again (renewed):
+// its session started after the write, whatever the answer was.
 export const RETRY_BACKOFF_MS = [1, 2, 5, 10, 30].map((m) => m * 60 * 1000);
 export const RETRY_MAX_ATTEMPTS = 6;
 export const RETRY_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -76,8 +78,9 @@ export function createGroupActivation({
   const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString() : null);
 
   // The events as kept in STATE_DOC: per group its outcome ('pending' before its first check, 'given_up' past the
-  // retries, at given_up_at), whether it is done, the restarts made (attempts, first_at, last_at, last_outcome) and when
-  // it is tried next (next_at; null when done or not waiting for a retry).
+  // retries, at given_up_at), whether it is done, the restarts made (attempts, first_at, last_at, last_outcome), the run
+  // the last one was sent to (target: run_id, session_id, seen_at, when the group's detail naming them was read) and
+  // when it is tried next (next_at; null when done or not waiting for a retry).
   function save() {
     if (!dashboard) return;
     const doc = {
@@ -89,6 +92,7 @@ export function createGroupActivation({
             outcome: ev.outcomes.get(id) ?? 'pending', done: !ev.targets.has(id), attempts: tr?.attempts ?? 0,
             first_at: iso(tr?.firstAt), last_at: iso(tr?.lastAt), last_outcome: tr?.last ?? null, next_at: ev.targets.has(id) ? iso(tr?.nextAt) : null,
             given_up_at: iso(tr?.givenUpAt),
+            target: tr?.target ? { run_id: tr.target.runId, session_id: tr.target.sessionId, seen_at: iso(tr.target.seenAt) } : null,
           }];
         })),
       })),
@@ -117,14 +121,25 @@ export function createGroupActivation({
     else logger.warn(`activation: session groups not restarted yet for the ${what(ev)} (${err.message}); tried again later`);
   }
 
-  // A restart request of the group was made (sent at sentAt).
-  function attempt(ev, id, sentAt) {
+  // A restart request of the group was made (sent at sentAt) to target {runId, sessionId, seenAt}.
+  function attempt(ev, id, sentAt, target) {
     const tr = ev.tries.get(id) ?? { attempts: 0, firstAt: sentAt, lastAt: null, nextAt: null };
     tr.attempts += 1;
     tr.lastAt = sentAt;
     tr.nextAt = null;
+    tr.target = target;
     ev.tries.set(id, tr);
     return tr;
+  }
+
+  // The target of the last restart sent to the group by any event: the run and session its detail named at seenAt.
+  function lastTarget(id) {
+    let last = null;
+    for (const e of events) {
+      const t = e.tries.get(id)?.target;
+      if (t && !(last?.seenAt >= t.seenAt)) last = t;
+    }
+    return last;
   }
 
   function giveUp(ev, id, subj, next) {
@@ -151,9 +166,11 @@ export function createGroupActivation({
     return undefined;
   }
 
-  // One check of a target group: dropped when a session started at or after T, or after an accepted restart of it;
-  // restarted once its detail shows it idle (requestBlocker); otherwise kept for the next check. A group waiting for
-  // the retry of a restart is not checked before its next try.
+  // One check of a target group: dropped when a session started at or after T, or after an accepted restart of it, or
+  // when its run or session is no longer the one a restart was sent to after T (the restart, or another one, happened
+  // even if its answer did not say so: its session started after T); restarted once its detail shows it idle
+  // (requestBlocker); otherwise kept for the next check. A group waiting for the retry of a restart is not checked
+  // before its next try.
   async function step(ev, id) {
     if (inflight.has(id) || !ev.targets.has(id)) return;
     const tr = ev.tries.get(id);
@@ -170,6 +187,7 @@ export function createGroupActivation({
       const subj = `group ${id} for the ${what(ev)}`;
       const next = ev.removed ? 'its next session no longer has the template' : 'its next session loads the template';
       if (tr && now() - tr.firstAt >= RETRY_WINDOW_MS) return giveUp(ev, id, subj, next);
+      const seenAt = now();
       let g;
       try {
         g = await dashboard.group(id);
@@ -179,6 +197,11 @@ export function createGroupActivation({
       }
       ev.degraded = false;
       if (g.presence === 'not_running') return drop(ev, id, 'not_running');
+      const last = lastTarget(id);
+      if (last && last.seenAt >= ev.at && (g.runId !== last.runId || g.sessionId !== last.sessionId)) {
+        logger.info(`activation: ${subj} runs another session than the restart sent at ${iso(last.seenAt)} was for; not restarted again`);
+        return drop(ev, id, 'renewed');
+      }
       const blocker = requestBlocker(g);
       if (blocker) {
         ev.outcomes.set(id, `waiting_${blocker}`);
@@ -186,6 +209,7 @@ export function createGroupActivation({
       }
       ev.targets.delete(id);
       const sentAt = now();
+      const target = { runId: g.runId, sessionId: g.sessionId, seenAt };
       let res;
       try {
         res = await dashboard.restart(id, { runId: g.runId, sessionId: g.sessionId });
@@ -195,9 +219,9 @@ export function createGroupActivation({
           ev.targets.set(id, true);
           throw err;
         }
-        return retryLater(ev, id, attempt(ev, id, sentAt), 'failed', err.message, subj, next);
+        return retryLater(ev, id, attempt(ev, id, sentAt, target), 'failed', err.message, subj, next);
       }
-      const done = attempt(ev, id, sentAt);
+      const done = attempt(ev, id, sentAt, target);
       if (!RESTARTED.has(res.outcome)) {
         return retryLater(ev, id, done, res.outcome, res.reason && res.reason !== res.outcome ? res.reason : null, subj, next);
       }
@@ -344,7 +368,7 @@ export function createGroupActivation({
     if (fresh.length && queue(fresh) > 0) await flush();
   }
 
-  // tries: group -> its restarts {attempts, firstAt, lastAt, nextAt, last (outcome), givenUpAt}.
+  // tries: group -> its restarts {attempts, firstAt, lastAt, nextAt, last (outcome), givenUpAt, target}.
   const blank = (fields) => ({
     targets: new Map(), outcomes: new Map(), tries: new Map(), running: new Set(), degraded: false, listedAll: false, listDone: false, startedAt: now(),
     ...fields,
@@ -388,9 +412,12 @@ export function createGroupActivation({
         ev.running.add(id);
         if (typeof g.outcome === 'string' && g.outcome !== 'pending') ev.outcomes.set(id, g.outcome);
         if (Number.isSafeInteger(g.attempts) && g.attempts > 0 && time(g.first_at) !== null) {
+          const tg = g.target;
+          const ref = (v) => (typeof v === 'string' ? v : null);
           ev.tries.set(id, {
             attempts: g.attempts, firstAt: time(g.first_at), lastAt: time(g.last_at), nextAt: time(g.next_at), givenUpAt: time(g.given_up_at),
             last: typeof g.last_outcome === 'string' ? g.last_outcome : g.outcome,
+            target: tg && typeof tg === 'object' && time(tg.seen_at) !== null ? { runId: ref(tg.run_id), sessionId: ref(tg.session_id), seenAt: time(tg.seen_at) } : null,
           });
         }
         if (g.done !== true) ev.targets.set(id, true);

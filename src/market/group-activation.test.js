@@ -206,6 +206,98 @@ for (const outcome of ['rejected', 'not_submitted', 'unknown', 'stale_target', '
   });
 }
 
+// The Dashboard restarts the group whatever it answers: its run and session change, and the new session writes no marker.
+const restartsAnyway = (f) => {
+  let n = 0;
+  f.dash.onRestart = (id) => { n += 1; f.dash.groups.set(id, idle(id, { runId: `run-${id}-${n}`, sessionId: `sess-${id}-${n}` })); };
+};
+
+for (const outcome of ['unknown', 'stale_target', 'not_submitted']) {
+  test(`#139: a restart answered ${outcome} whose group then runs another run or session, with no marker, is not tried again`, async (t) => {
+    const f = await harness(t);
+    f.dash.groups.set(OTHER, idle(OTHER));
+    f.dash.answer = () => ({ outcome, reason: null, requestId: null });
+    restartsAnyway(f);
+    const a = f.make();
+    const t0 = f.clock.t;
+    await f.write(a);
+    assert.deepEqual(f.restarted(), [OTHER]);
+    f.advance(RETRY_BACKOFF_MS[0]);
+    await a.tick();
+    assert.equal(f.savedGroup(OTHER).outcome, 'renewed');
+    assert.equal(f.savedGroup(OTHER).done, true);
+    assert.deepEqual(f.savedGroup(OTHER).target, { run_id: `run-${OTHER}`, session_id: `sess-${OTHER}`, seen_at: new Date(t0).toISOString() });
+    assert.match(f.lines.join('\n'), new RegExp(`group ${OTHER} .* runs another session than the restart sent at .*; not restarted again`));
+    for (const delay of RETRY_BACKOFF_MS.slice(1)) {
+      f.advance(delay);
+      await a.tick();
+    }
+    assert.deepEqual(f.restarted(), [OTHER], 'the run changed since the restart: never restarted again');
+  });
+}
+
+test('#139: only the session changed since the restart: not tried again', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(OTHER, idle(OTHER));
+  f.dash.answer = () => ({ outcome: 'unknown', reason: null, requestId: null });
+  f.dash.onRestart = (id) => f.dash.groups.set(id, idle(id, { sessionId: 'sess-new' }));
+  const a = f.make();
+  await f.write(a);
+  f.advance(RETRY_BACKOFF_MS[0]);
+  await a.tick();
+  assert.deepEqual(f.restarted(), [OTHER]);
+  assert.equal(f.savedGroup(OTHER).outcome, 'renewed');
+});
+
+test('#139: the target of a restart is saved: a restarted component does not restart a group whose run changed since', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(OTHER, idle(OTHER));
+  f.dash.answer = () => ({ outcome: 'unknown', reason: null, requestId: null });
+  await f.write(f.make());
+  f.dash.groups.set(OTHER, idle(OTHER, { runId: 'run-2', sessionId: 'sess-2' }));
+  const a = f.make();
+  f.advance(RETRY_BACKOFF_MS[0]);
+  await a.tick();
+  assert.deepEqual(f.restarted(), [OTHER]);
+  assert.equal(f.savedGroup(OTHER).outcome, 'renewed');
+});
+
+test('#139: two writes with unknown answers that did restart: each run is restarted once, the retries none', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(OTHER, idle(OTHER));
+  f.dash.answer = () => ({ outcome: 'unknown', reason: null, requestId: null });
+  restartsAnyway(f);
+  const a = f.make();
+  await f.write(a, A1, S1);
+  // The second write comes after the first restart was sent: the run it finds may predate it, so it is restarted.
+  f.advance(1000);
+  await f.write(a, A2, S2);
+  assert.deepEqual(f.dash.restarts().map((c) => c[2].runId), [`run-${OTHER}`, `run-${OTHER}-1`]);
+  f.advance(RETRY_BACKOFF_MS[0]);
+  await a.tick();
+  assert.deepEqual(f.saved().map((e) => e.groups[OTHER].outcome), ['renewed', 'renewed']);
+  for (const delay of RETRY_BACKOFF_MS.slice(1)) {
+    f.advance(delay);
+    await a.tick();
+  }
+  assert.equal(f.restarted().length, 2);
+
+  // A write made before an earlier event's restart was sent to the group: a later run started after the write.
+  const g = await harness(t);
+  g.dash.groups.set(OTHER, idle(OTHER, { stateKind: 'working' }));
+  g.dash.answer = () => ({ outcome: 'unknown', reason: null, requestId: null });
+  restartsAnyway(g);
+  const b = g.make();
+  await g.write(b, A1, S1);
+  g.advance(1000);
+  await g.write(b, A2, S2);
+  g.dash.groups.set(OTHER, idle(OTHER));
+  g.advance(ACTIVATION_CHECK_MS);
+  await b.tick();
+  assert.equal(g.restarted().length, 1, 'the first event restarts the group; the second finds another run, started after its write');
+  assert.deepEqual(g.saved().map((e) => e.groups[OTHER].outcome), ['unknown', 'renewed']);
+});
+
 test('two writes before the restarted session starts restart the group once; a session in between gets its own restart', async (t) => {
   const f = await harness(t);
   f.dash.groups.set(OTHER, idle(OTHER));
@@ -273,6 +365,7 @@ test('#139: a restart request that fails is saved with its attempt and tried aga
   assert.deepEqual(f.savedGroup(OTHER), {
     outcome: 'failed', done: false, attempts: 1, first_at: new Date(t0).toISOString(), last_at: new Date(t0).toISOString(), last_outcome: 'failed',
     next_at: new Date(t0 + RETRY_BACKOFF_MS[0]).toISOString(), given_up_at: null,
+    target: { run_id: `run-${OTHER}`, session_id: `sess-${OTHER}`, seen_at: new Date(t0).toISOString() },
   });
   f.dash.restartFailure = null;
   f.advance(ACTIVATION_CHECK_MS);
@@ -281,8 +374,8 @@ test('#139: a restart request that fails is saved with its attempt and tried aga
   f.advance(RETRY_BACKOFF_MS[0] - ACTIVATION_CHECK_MS);
   await a.tick();
   assert.deepEqual(f.restarted(), [OTHER, OTHER]);
-  assert.deepEqual({ ...f.savedGroup(OTHER), first_at: null, last_at: null }, {
-    outcome: 'accepted', done: true, attempts: 2, first_at: null, last_at: null, last_outcome: 'accepted', next_at: null, given_up_at: null,
+  assert.deepEqual({ ...f.savedGroup(OTHER), first_at: null, last_at: null, target: null }, {
+    outcome: 'accepted', done: true, attempts: 2, first_at: null, last_at: null, last_outcome: 'accepted', next_at: null, given_up_at: null, target: null,
   });
   for (let i = 0; i < 3; i++) {
     f.advance(RETRY_BACKOFF_MS.at(-1));
@@ -309,9 +402,9 @@ test(`#139: restarts are tried with backoff 1/2/5/10/30 min and given up after $
     assert.equal(f.restarted().length, i + 2);
   }
   assert.equal(f.restarted().length, RETRY_MAX_ATTEMPTS);
-  assert.deepEqual({ ...f.savedGroup(OTHER), first_at: null, last_at: null }, {
+  assert.deepEqual({ ...f.savedGroup(OTHER), first_at: null, last_at: null, target: null }, {
     outcome: 'given_up', done: true, attempts: RETRY_MAX_ATTEMPTS, first_at: null, last_at: null, last_outcome: 'not_submitted', next_at: null,
-    given_up_at: new Date(f.clock.t).toISOString(),
+    given_up_at: new Date(f.clock.t).toISOString(), target: null,
   });
   assert.match(f.lines.join('\n'), new RegExp(`restart of group ${OTHER} .*given up after ${RETRY_MAX_ATTEMPTS} attempt\\(s\\) \\(last: not_submitted\\)`));
   for (let i = 0; i < 3; i++) {
@@ -575,7 +668,7 @@ test('#139: a Dashboard that becomes unavailable mid-event keeps the targets, wi
   }
   assert.deepEqual(f.restarted(), []);
   assert.deepEqual(f.savedGroup(OTHER), {
-    outcome: 'waiting_busy', done: false, attempts: 0, first_at: null, last_at: null, last_outcome: null, next_at: null, given_up_at: null,
+    outcome: 'waiting_busy', done: false, attempts: 0, first_at: null, last_at: null, last_outcome: null, next_at: null, given_up_at: null, target: null,
   });
   f.dash.failure = null;
   f.advance(ACTIVATION_CHECK_MS);
