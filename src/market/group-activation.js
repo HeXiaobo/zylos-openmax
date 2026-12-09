@@ -19,7 +19,8 @@ export const CONFIRM_WAIT_MS = 5 * 60 * 1000;
 export const WELCOME_POLL_MS = 2000;
 export const DM_RESTART_CHECK_MS = 5000;
 export const WELCOME_LIST_WAIT_MS = 5000;
-// A partial running-groups list is read again at each tick for this long after the event.
+// A partial running-groups list is read again at each tick for this long after the event. A list that could not be read
+// (other than for an unusable Dashboard) is read again at each tick for RETRY_WINDOW_MS after the event started.
 export const RELIST_MS = CONFIRM_WAIT_MS;
 // A held starter message whose job is gone is forgotten this long after its hold ended.
 const HOLD_FORGET_MS = 60 * 1000;
@@ -86,6 +87,7 @@ export function createGroupActivation({
     const doc = {
       events: events.map((ev) => ({
         at: iso(ev.at), adoption_id: ev.adoptionId, rendered_sha256: ev.sha, removed: ev.removed, started_at: iso(ev.startedAt), listed_all: ev.listedAll,
+        list_given_up_at: iso(ev.listGivenUpAt),
         groups: Object.fromEntries([...new Set([...ev.outcomes.keys(), ...ev.targets.keys()])].map((id) => {
           const tr = ev.tries.get(id);
           return [id, {
@@ -267,10 +269,18 @@ export function createGroupActivation({
     if ((!m || m.at < ev.at) && !ev.outcomes.has(id)) ev.targets.set(id, true);
   }
 
+  // The running groups; listing: {p}, one tick's list, read once and shared by its events (and its failure).
+  function runningGroups(listing) {
+    if (!listing) return dashboard.runningGroups();
+    listing.p ??= dashboard.runningGroups();
+    return listing.p;
+  }
+
   // Lists the running groups and takes those whose session started before the write as targets. A partial list
   // (listKnown false) is read again at the next ticks, RELIST_MS at most. A list that could not be read is read again at
-  // the next tick; 'unavailable' when the Dashboard cannot be used.
-  async function list(ev, again = false) {
+  // the next ticks, until RETRY_WINDOW_MS after the event started (its first list; then list_given_up_at); 'unavailable'
+  // when the Dashboard cannot be used, which is waited for.
+  async function list(ev, again = false, listing = null) {
     if (!dashboard) {
       ev.listedAll = true;
       ev.degraded = true;
@@ -279,11 +289,18 @@ export function createGroupActivation({
     let groups;
     let listKnown;
     try {
-      ({ groups, listKnown } = await dashboard.runningGroups());
+      ({ groups, listKnown } = await runningGroups(listing));
       credential.available();
     } catch (err) {
       if (again && !credentialUnavailable(err)) {
-        logger.debug(`activation: running session groups not listed again for the ${what(ev)} (${err.message})`);
+        if (now() - ev.startedAt < RETRY_WINDOW_MS) {
+          logger.debug(`activation: running session groups not listed again for the ${what(ev)} (${err.message})`);
+          return null;
+        }
+        ev.listedAll = true;
+        ev.listGivenUpAt = now();
+        logger.warn(`activation: running session groups of the ${what(ev)} not listed within ${RETRY_WINDOW_MS / 3600000} h (last: ${err.message});`
+          + ` given up, ${ev.targets.size} group(s) found earlier still restarted`);
         return null;
       }
       degrade(ev, err);
@@ -326,10 +343,10 @@ export function createGroupActivation({
 
   // While a session group was last seen running agy, the running groups are listed at each tick so its hook file stops
   // being required once no agy group runs.
-  async function refreshRuntimes() {
+  async function refreshRuntimes(listing) {
     if (!dashboard || !agyNoted(zylosDir)) return;
     try {
-      const { groups, listKnown } = await dashboard.runningGroups();
+      const { groups, listKnown } = await runningGroups(listing);
       noteRuntimes(zylosDir, groups.map((g) => g.runtime).filter(Boolean), { complete: listKnown !== false });
     } catch (err) {
       logger.debug(`activation: session group runtimes not read (${err.message})`);
@@ -371,6 +388,7 @@ export function createGroupActivation({
   // tries: group -> its restarts {attempts, firstAt, lastAt, nextAt, last (outcome), givenUpAt, target}.
   const blank = (fields) => ({
     targets: new Map(), outcomes: new Map(), tries: new Map(), running: new Set(), degraded: false, listedAll: false, listDone: false, startedAt: now(),
+    listGivenUpAt: null,
     ...fields,
   });
 
@@ -403,6 +421,7 @@ export function createGroupActivation({
       if (!isCanonicalUuid(raw?.adoption_id) || at === null || startedAt === null || (!removed && !isSha256Hex(raw.rendered_sha256))) continue;
       const ev = blank({
         at, adoptionId: raw.adoption_id, sha: removed ? null : raw.rendered_sha256, removed, startedAt, listedAll: raw.listed_all === true, listDone: true,
+        listGivenUpAt: time(raw.list_given_up_at),
       });
       ev.listed = Promise.resolve();
       ev.done = Promise.resolve();
@@ -542,22 +561,24 @@ export function createGroupActivation({
       }
     },
 
-    // Every ACTIVATION_CHECK_MS: the events not fully listed are listed again and the targets still waiting checked
-    // again (until the Dashboard is found unavailable: the rest wait for the next tick), and the markers reported.
+    // Every ACTIVATION_CHECK_MS: the events not fully listed are listed again (one list read for all of them) and the
+    // targets still waiting checked again (until the Dashboard is found unavailable: the rest wait for the next tick),
+    // and the markers reported.
     async tick() {
-      await refreshRuntimes();
+      const listing = { p: null };
+      await refreshRuntimes(listing);
       for (const ev of [...events]) {
         try {
           await ev.listed;
-          if (!ev.listedAll && (await list(ev, true)) === 'unavailable') break;
+          if (!ev.listedAll && (await list(ev, true, listing)) === 'unavailable') break;
           if ((await checkTargets(ev)) === 'unavailable') break;
         } catch (err) {
           logger.warn(`activation: write event (${what(ev)}) not checked (${err.message})`);
         }
       }
       // A handled event is kept CONFIRM_WAIT_MS after it started so the starter message of its write still finds it,
-      // and RETRY_WINDOW_MS after a group's restart was given up, so that outcome stays in STATE_DOC.
-      const keep = (e) => e.targets.size > 0 || !e.listedAll || now() - e.startedAt < CONFIRM_WAIT_MS
+      // and RETRY_WINDOW_MS after a group's restart or its list was given up, so that outcome stays in STATE_DOC.
+      const keep = (e) => e.targets.size > 0 || !e.listedAll || now() - e.startedAt < CONFIRM_WAIT_MS || now() - e.listGivenUpAt < RETRY_WINDOW_MS
         || [...e.tries.values()].some((tr) => now() - tr.givenUpAt < RETRY_WINDOW_MS);
       events = events.filter(keep);
       save();

@@ -34,6 +34,8 @@ function fakeDashboard() {
     calls,
     failure: null,
     restartFailure: null,
+    // Thrown by the running list only.
+    listFailure: null,
     listKnown: true,
     // Group ids left out of the running list (a partial list when listKnown is false).
     hidden: new Set(),
@@ -46,6 +48,7 @@ function fakeDashboard() {
       calls.push(['list']);
       if (d.listGate) await d.listGate;
       if (d.failure) throw d.failure;
+      if (d.listFailure) throw d.listFailure;
       return {
         groups: [...groups.values()].filter((g) => g.presence !== 'not_running' && !d.hidden.has(g.id)).map((g) => ({ ...g, runId: null, sessionId: null })),
         listKnown: d.listKnown,
@@ -456,6 +459,60 @@ test('a partial running list is read again at the next ticks, RELIST_MS at most;
   f.advance(ACTIVATION_CHECK_MS);
   await a.tick();
   assert.equal(lists(), n, 'not listed again after RELIST_MS');
+});
+
+test('#139: a running list that keeps failing is read once per tick for all events and read again until it works', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(OTHER, idle(OTHER));
+  f.dash.groups.set(DM, idle(DM));
+  f.dash.listFailure = new DashboardError('dashboard GET /api/groups: HTTP 500', { kind: 'unavailable', status: 500 });
+  const a = f.make();
+  await f.write(a, A1, S1);
+  await f.write(a, A2, S2);
+  await f.write(a, U(53), sha('bundle-3'));
+  const lists = () => f.dash.calls.filter((c) => c[0] === 'list').length;
+  assert.equal(lists(), 3, 'each write lists once');
+  for (let i = 1; i <= 3; i++) {
+    f.advance(ACTIVATION_CHECK_MS);
+    await a.tick();
+    assert.equal(lists(), 3 + i, 'one list per tick, shared by the events');
+  }
+  f.advance(RETRY_WINDOW_MS - 10 * ACTIVATION_CHECK_MS);
+  await a.tick();
+  assert.deepEqual(f.saved().map((e) => [e.listed_all, e.list_given_up_at]), [[false, null], [false, null], [false, null]], 'kept, listed again');
+  assert.deepEqual(f.restarted(), []);
+  f.dash.listFailure = null;
+  f.advance(ACTIVATION_CHECK_MS);
+  await a.tick();
+  assert.equal(lists(), 3 + 5, 'the list that works is shared too');
+  assert.deepEqual(f.restarted().sort(), [DM, OTHER], 'restarted once listed: two events wait for the first restart');
+});
+
+test(`#139: a running list that fails for ${RETRY_WINDOW_MS / 3600000} h after the event is given up; the event is kept that long again`, async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(OTHER, idle(OTHER));
+  f.dash.listFailure = new DashboardError('dashboard GET /api/groups: HTTP 500', { kind: 'unavailable', status: 500 });
+  const a = f.make();
+  const t0 = f.clock.t;
+  await f.write(a);
+  f.advance(RETRY_WINDOW_MS - 1);
+  await a.tick();
+  assert.deepEqual(f.saved().map((e) => [e.listed_all, e.list_given_up_at]), [[false, null]]);
+  f.advance(1);
+  await a.tick();
+  assert.deepEqual(f.saved().map((e) => [e.listed_all, e.list_given_up_at]), [[true, new Date(t0 + RETRY_WINDOW_MS).toISOString()]]);
+  assert.match(f.lines.join('\n'), /running session groups of the write of adoption .* not listed within 24 h \(last: dashboard GET \/api\/groups: HTTP 500\); given up/);
+  const lists = f.dash.calls.filter((c) => c[0] === 'list').length;
+  f.dash.listFailure = null;
+  const b = f.make();
+  f.advance(RETRY_WINDOW_MS - 1);
+  await b.tick();
+  assert.equal(f.dash.calls.filter((c) => c[0] === 'list').length, lists, 'not listed again, after a component restart too');
+  assert.deepEqual(f.restarted(), []);
+  assert.equal(f.saved().length, 1, 'the outcome stays saved');
+  f.advance(1);
+  await b.tick();
+  assert.deepEqual(f.saved(), []);
 });
 
 test('starter message: a DM group missing from a partial list is looked up by its detail', async (t) => {
