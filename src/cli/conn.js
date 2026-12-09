@@ -1981,27 +1981,32 @@ async function runConfirmPrepare() {
 }
 
 // conn.confirm_config: view or change this org's connector_confirm block
-// (OPENM-1239, wsb#753, owner decision "option C").
-//   get                → no check.
-//   set, TIGHTENING    → no check (turning it on, widening the scope, any → "all").
-//   set, LOOSENING     → only THIS Agent's owner, proven server-side from the
-//                        Workspace source message {conversationId, messageId}
-//                        (billing-gate.js checkInitiator, requirement
-//                        'agent_owner': sender_id must equal cws-core's
-//                        owner_member_id of this Agent). External IM initiators
-//                        ({channel, endpoint}) are always refused; a check that
-//                        cannot be made refuses (fail closed). Loosening = any
-//                        (app, connectionId) gated before is no longer gated
-//                        (on → off, "all" → list, an entry removed / narrowed;
-//                        a swap counts; a malformed stored scope counts as "all").
+// (OPENM-1239, wsb#753; OPENM-1669 owner decision 2026-12-09: the switch is
+// core Agent config, so EVERY change is owner-only — supersedes the v1.4 rule
+// that tightening was open to anyone).
+//   get  → no check.
+//   set  → only THIS Agent's owner, proven server-side from the Workspace
+//          source message {conversationId, messageId} (billing-gate.js
+//          checkInitiator, requirement 'agent_owner': sender_id must equal
+//          cws-core's owner_member_id of this Agent; message ≤30 min old, not
+//          recalled). External IM initiators ({channel, endpoint}) are always
+//          refused; a check that cannot be made refuses (fail closed). This
+//          covers turning it on, widening, → "all", turning it off, narrowing
+//          and swaps alike.
+// The `loosening` verdict (any (app, connectionId) gated before is no longer
+// gated: on → off, "all" → list, an entry removed / narrowed; a swap counts;
+// a malformed stored scope counts as "all") is still computed and returned /
+// audited for information only.
+// The requester recorded and named in the notice is only the verified owner;
+// self-declared requestedBy / requesterMemberId are accepted and ignored.
 // A denial changes nothing and returns {allowed:false, reason, reply}. Every
 // successful change returns `notice`, which the Agent posts verbatim in the
 // current conversation. Allowed and denied attempts both get an
 // event:"confirm_config" effect-log line (decision, reason, initiator).
-export const CONFIRM_CONFIG_DENIED_REPLY = '只有这个 Agent 的主人可以关闭或缩小连接器写操作确认（开启或扩大范围不受限制），设置没有改动。\n'
-  + "Only this Agent's owner can turn off or narrow connector write confirmation (turning it on or widening it is open to anyone). Nothing was changed.";
-export const CONFIRM_CONFIG_EXTERNAL_REPLY = '关闭或缩小连接器写操作确认需要这个 Agent 的主人在 Workspace 里提出，设置没有改动。\n'
-  + "Turning off or narrowing connector write confirmation must be asked by this Agent's owner in Workspace. Nothing was changed.";
+export const CONFIRM_CONFIG_DENIED_REPLY = '只有这个 Agent 的主人可以修改连接器写操作确认设置，设置没有改动。\n'
+  + "Only this Agent's owner can change the connector write confirmation setting. Nothing was changed.";
+export const CONFIRM_CONFIG_EXTERNAL_REPLY = '修改连接器写操作确认设置需要这个 Agent 的主人在 Workspace 里提出，设置没有改动。\n'
+  + "Changing the connector write confirmation setting must be asked by this Agent's owner in Workspace. Nothing was changed.";
 export const CONFIRM_CONFIG_UNAVAILABLE_REPLY = '身份核验暂时不可用，连接器写操作确认的设置没有改动，请稍后再试。\n'
   + 'The identity check is temporarily unavailable, so the connector write confirmation setting was not changed. Please try again later.';
 
@@ -2040,9 +2045,8 @@ export function confirmConfigLoosening(stored, change) {
 /** The notice the Agent posts verbatim after a successful change. */
 export function confirmConfigNotice(who, policy) {
   const d = describeConfirmPolicy(policy);
-  // Nobody known (a tightening with no source message, or one whose asker
-  // could not be verified): say what changed without naming anyone, rather
-  // than showing a placeholder name.
+  // Defensive: runConfirmConfig always passes the verified owner. Never show
+  // a placeholder name if none is known.
   if (!who) return `连接器写操作确认开关已改为：${d.zh}\nConnector write confirmation changed to: ${d.en}`;
   return `连接器写操作确认开关已由 ${who} 改为：${d.zh}\nConnector write confirmation changed by ${who} to: ${d.en}`;
 }
@@ -2055,11 +2059,6 @@ function initiatorParams(p) {
   if (out.conversationId === undefined && p.conversation_id !== undefined) out.conversationId = p.conversation_id;
   if (out.messageId === undefined && p.source_message_id !== undefined) out.messageId = p.source_message_id;
   return out;
-}
-
-/** The call names the message that asked (Workspace) or its IM channel. */
-function hasInitiatorRef(ip) {
-  return ip.conversationId !== undefined || ip.messageId !== undefined || ip.sourceMessageId !== undefined || ip.channel !== undefined;
 }
 
 function initiatorAudit(ip, gate) {
@@ -2110,70 +2109,57 @@ export async function runConfirmConfig(p, {
 
   const change = parseConfirmConfigSet(p);
   const ip = initiatorParams(p);
+  // Informational only (result + audit); every set is owner-checked below.
   const loose = confirmConfigLoosening(org.connector_confirm, change);
-  let byId = optionalText(p.requesterMemberId ?? p.requester_member_id ?? p.requestedByMemberId);
-  let byName = optionalText(p.requestedBy ?? p.requested_by);
+  // Self-declared requestedBy / requesterMemberId are accepted but ignored:
+  // only the verified owner is recorded and named.
   let gate = null;
   const logLine = (decision, reason, extra = {}) => audit({
     event: 'confirm_config', org_id: orgId, change, decision, reason, loosening: loose.loosening,
-    initiator_member_id: gate?.initiator_member_id ?? byId ?? null, initiator: initiatorAudit(ip, gate), ...extra,
+    initiator_member_id: gate?.initiator_member_id ?? null, initiator: initiatorAudit(ip, gate), ...extra,
   });
 
-  if (loose.loosening) {
-    try { gate = await checkAgentOwner(ip, orgId); } catch { gate = { allowed: false, reason: 'verification_unavailable' }; }
-    if (!gate?.allowed || gate.agent_owner !== true) {
-      gate = { ...(gate || {}), allowed: false, reason: gate?.reason || 'initiator_not_agent_owner' };
-      logLine('denied', gate.reason);
-      return {
-        ...view(org), allowed: false, reason: gate.reason, loosening: loose.reason,
-        reply: confirmConfigDenialReply(gate),
-        instruction: 'Nothing was changed. Send "reply" as-is in this conversation.',
-      };
-    }
-    // The verified owner is who asked; self-declared names are not used.
-    byId = gate.initiator_member_id;
-    byName = optionalText(gate.initiator_name);
-  } else if (!byId && !byName && hasInitiatorRef(ip)) {
-    // Tightening needs no check and is never refused. The same lookup is
-    // still made, best effort, only to name who asked in the notice: a
-    // verified Agent owner is named; anyone else, or a failed lookup, leaves
-    // the notice without a name (never a placeholder).
-    let seen = null;
-    try { seen = await checkAgentOwner(ip, orgId); } catch { seen = null; }
-    if (seen?.allowed && seen.agent_owner === true && seen.initiator_member_id) {
-      gate = seen;
-      byId = seen.initiator_member_id;
-      byName = optionalText(seen.initiator_name);
-    }
+  try { gate = await checkAgentOwner(ip, orgId); } catch { gate = { allowed: false, reason: 'verification_unavailable' }; }
+  if (!gate?.allowed || gate.agent_owner !== true || !optionalText(gate.initiator_member_id)) {
+    gate = { ...(gate || {}), allowed: false, reason: gate?.allowed ? 'initiator_not_agent_owner' : (gate?.reason || 'initiator_not_agent_owner') };
+    logLine('denied', gate.reason);
+    return {
+      ...view(org), allowed: false, reason: gate.reason, loosening: loose.loosening ? loose.reason : false,
+      reply: confirmConfigDenialReply(gate),
+      instruction: 'Nothing was changed. Send "reply" as-is in this conversation.',
+    };
   }
+  const byId = optionalText(gate.initiator_member_id);
+  const byName = optionalText(gate.initiator_name);
 
   const at = now().toISOString();
   writeConfig((cfg) => {
     const o = cfg.orgs?.[org.slug];
     if (!o) throw Object.assign(new Error(`org ${org.slug} vanished from the config`), { status: 409 });
     // `cfg` is config.json as it is on disk now. If the stored block changed
-    // since it was read and this change would now loosen it without the
-    // owner check: refuse rather than skip the check.
+    // since it was read and this change would now loosen it although it was
+    // classified (and reported) as tightening: refuse rather than apply a
+    // change the owner did not see; they can simply ask again.
     if (!loose.loosening && confirmConfigLoosening(o.connector_confirm, change).loosening) {
       throw Object.assign(new Error('conn.confirm_config set: the setting changed meanwhile — nothing was changed, try again'), { status: 409 });
     }
     const next = mergeConfirmConfig(o.connector_confirm, change);
-    // Who asked is recorded only when known; a stale name from an earlier
-    // change is not left standing next to the new date.
+    // The verified owner who asked; a stale name from an earlier change is
+    // not left standing next to the new date.
     delete next.requested_by;
     delete next.requested_by_member_id;
     if (byName) next.requested_by = byName;
-    if (byId) next.requested_by_member_id = byId;
+    next.requested_by_member_id = byId;
     next.date = at;
     o.connector_confirm = next;
   });
-  logLine('allowed', loose.loosening ? 'verified_agent_owner' : 'tightening_no_check', { initiator_member_id: byId ?? null });
+  logLine('allowed', 'verified_agent_owner', { initiator_member_id: byId });
   const after = view(orgRecord(orgId));
-  const who = byName && byId && byName !== byId ? `${byName}（${byId}）` : (byName || byId || '');
+  const who = byName && byName !== byId ? `${byName}（${byId}）` : byId;
   return {
     ...after, allowed: true, changed: change, changed_at: at,
-    ...(byName || byId ? { changed_by: byName || byId } : {}),
-    ...(loose.loosening ? { loosening: loose.reason, verified_owner: true } : { loosening: false }),
+    changed_by: byName || byId, changed_by_member_id: byId, verified_owner: true,
+    loosening: loose.loosening ? loose.reason : false,
     notice: confirmConfigNotice(who, after.effective),
     instruction: 'Post "notice" verbatim in the current conversation (both lines), then continue.',
   };
@@ -2708,11 +2694,12 @@ export const COMMANDS = {
     since: params.since, mode: params.mode, limit: params.limit,
   }),
 
-  // OPENM-1239: view ({action:"get"}) or change ({action:"set", enabled?,
-  // scope?, requesterMemberId?, requestedBy?, conversationId?, messageId?})
-  // this org's connector_confirm switch. Tightening: no check. Loosening:
-  // only this Agent's owner, verified from the Workspace source message
-  // (see runConfirmConfig). Every change returns a notice to post.
+  // OPENM-1239 / OPENM-1669: view ({action:"get"}) or change ({action:"set",
+  // enabled?, scope?, conversationId?, messageId?}) this org's
+  // connector_confirm switch. get: open. Every set: only this Agent's owner,
+  // verified from the Workspace source message (see runConfirmConfig);
+  // requesterMemberId / requestedBy are accepted but ignored. Every change
+  // returns a notice to post.
   'conn.confirm_config': async () => runConfirmConfig(params),
 
   // Show the local connections index for an org (observability). {refresh}
@@ -2800,11 +2787,12 @@ Capability cache (runtime/connect/)
   conn.confirm_config {action:"get"}                            # this org's connector_confirm switch (enabled + scope)
                       {action:"set", enabled?, scope?, requesterMemberId?, requestedBy?,
                        conversationId?, messageId?}              #   scope "all" | {connectors:[{app, connectionId?}]}; malformed → 400, nothing stored
-                                                                 #   tightening (turn on / widen / → "all"): anyone, no check
-                                                                 #   loosening (turn off / narrow / "all" → list / swap): ONLY this
-                                                                 #   Agent's owner, proven from the Workspace source message
-                                                                 #   (conversationId + messageId from <message-context>); external
-                                                                 #   IM always refused; check unavailable → refused
+                                                                 #   EVERY change (turn on / widen / → "all" / turn off / narrow /
+                                                                 #   swap): ONLY this Agent's owner, proven from the Workspace source
+                                                                 #   message (conversationId + messageId from <message-context>);
+                                                                 #   external IM always refused; check unavailable → refused
+                                                                 #   requesterMemberId / requestedBy: accepted, ignored (the
+                                                                 #   verified owner is recorded and named)
                                                                  #   denied → {allowed:false, reason, reply}: send reply as-is
                                                                  #   success → post "notice" verbatim in this conversation
   conn.catalog        {app|applicationId, refresh?}             # cached action catalog (fills from conn.app_actions on miss/TTL)

@@ -55,7 +55,8 @@
  *
  * Missing, malformed or unverifiable input always means DENIED (fail closed).
  *
- * `requirement: 'agent_owner'` (conn.confirm_config loosening, OPENM-1239): the
+ * `requirement: 'agent_owner'` (every conn.confirm_config set, OPENM-1239 /
+ * OPENM-1669): the
  * asker must be THIS Agent's own owner instead of an org Owner/admin. Only the
  * Workspace form is accepted; the source message is checked exactly as above,
  * then the Agent's owner is read SERVER-SIDE (GET /members/{self} →
