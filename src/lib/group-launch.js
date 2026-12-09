@@ -21,10 +21,16 @@
  * failed (timeout, 5xx, network) or start fell back (no_capacity, a rejection,
  * an unknown result), the group is remembered for repair. The next message for
  * it, within REPAIR_WINDOW_MS, reads the launch model again and, when the
- * group does not already have that pair, writes it with
- * PUT /api/groups/:id/config {kind:"model", runtime, model, effort,
- * confirmed:true} (the call ops-daemon uses to switch a conversation's
- * model). One attempt per group.
+ * group still runs the default model (no model of any kind is set for it),
+ * writes it with PUT /api/groups/:id/config {kind:"model", runtime, model,
+ * effort, confirmed:false}. Unconfirmed on purpose (owner decision, #382
+ * review P2-1 option b): a running group is never restarted for this. Core
+ * stores the pair at once for a stopped group (used by its next start) and
+ * refuses with 409 CONFIRMATION_REQUIRED, storing nothing, while the group
+ * runs. After that refusal the group stays queued and a later message (at most
+ * one try per IDLE_RETRY_MS, for up to IDLE_REPAIR_WINDOW_MS) tries again;
+ * it succeeds once Core has released the idle group, which closes the gap
+ * between the model cws-core shows and the one the session runs.
  *
  * Never throws and never decides whether a message is delivered: every
  * failure is logged and the message goes on to c4-receive as before. Every
@@ -44,6 +50,10 @@ export const START_WITH_MODEL_MIN_CORE_VERSION = '1.0.5';
 export const LAUNCH_TIMEOUT_MS = 2500;
 /** A fallback is repaired only by a message within this window (plan §5.2). */
 export const REPAIR_WINDOW_MS = 10 * 60 * 1000;
+/** A repair refused because the group was running is retried for this long. */
+export const IDLE_REPAIR_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** ...at most once per this interval (one GET + PUT per try). */
+export const IDLE_RETRY_MS = 60 * 1000;
 /** Re-read the installed Core version at most this often. */
 export const CORE_VERSION_TTL_MS = 60 * 1000;
 /** Core's namespace for this component's session groups. */
@@ -98,9 +108,10 @@ export function createGroupLauncher({
   dashboard, dashboardPort = () => undefined, fetchLaunch, readCoreVersion,
   now = Date.now, log = () => {}, warn = () => {},
   launchTimeoutMs = LAUNCH_TIMEOUT_MS, repairWindowMs = REPAIR_WINDOW_MS,
+  idleRepairWindowMs = IDLE_REPAIR_WINDOW_MS, idleRetryMs = IDLE_RETRY_MS,
 } = {}) {
   const known = new Set();          // local group names that exist in Core
-  const repair = new Map();         // local group name -> fallback time
+  const repair = new Map();         // local group name -> fallback time (number) or {until, next} while waiting for the group to stop
   const inflight = new Map();       // local group name -> Promise (one check per new group)
   let disabled = null;              // reason the feature is off for this process
   let coreCheck = null;             // { at, ok }
@@ -183,9 +194,16 @@ export function createGroupLauncher({
   }
 
   async function heal(group, conversationId, endpoint) {
-    const since = repair.get(group);
+    const entry = repair.get(group);
+    if (typeof entry === 'object') {
+      if (now() > entry.until) { repair.delete(group); return; }
+      if (now() < entry.next) return;
+    } else if (now() - entry > repairWindowMs) { repair.delete(group); return; }
     repair.delete(group);
-    if (now() - since > repairWindowMs) return;
+    const waitForStop = () => repair.set(group, {
+      until: typeof entry === 'object' ? entry.until : now() + idleRepairWindowMs,
+      next: now() + idleRetryMs,
+    });
     const launch = await readLaunch(conversationId, endpoint);
     if (!launch.ok) { warn(`repair ${group}: launch model still unavailable (${launch.error?.message || launch.error}); giving up`); return; }
     if (!launch.pair?.effort) return;
@@ -202,10 +220,16 @@ export function createGroupLauncher({
       // the repair only fills a group that still runs the default.
       if (desired?.mode === 'override') return;
       const put = await dashboard.request(dashboardPort(), 'PUT', groupApiPath(group, '/config'),
-        { body: { kind: 'model', runtime, model, effort, confirmed: true }, readBody: true });
+        { body: { kind: 'model', runtime, model, effort, confirmed: false }, readBody: true });
       if (!put) { warn(`repair ${group}: no Dashboard token`); return; }
       if (put.status === 403) { disable('Dashboard key lacks groups.settings (HTTP 403)'); return; }
       const answer = await bodyOf(put);
+      if (put.status === 409 && answer?.error?.code === 'CONFIRMATION_REQUIRED') {
+        // Running: not restarted for this (P2-1 b); try again once it has stopped.
+        if (typeof entry !== 'object') log(`repair ${group}: group is running, ${model}/${effort} will be saved once it has stopped`);
+        waitForStop();
+        return;
+      }
       if (put.ok && answer?.ok !== false) log(`repaired ${group}: model ${model}/${effort} saved for ${runtime}`);
       else warn(`repair ${group}: config write refused (${answer?.error?.code || `HTTP ${put.status}`})`);
     } catch (err) {

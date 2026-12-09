@@ -8,6 +8,7 @@ import test from 'node:test';
 
 import {
   createGroupLauncher, coreStartsWithModel, groupApiPath, launchPairOf, REPAIR_WINDOW_MS,
+  IDLE_REPAIR_WINDOW_MS, IDLE_RETRY_MS,
 } from './group-launch.js';
 import { forwardToC4 } from './c4-receive.js';
 import { formatEndpoint } from './message.js';
@@ -139,7 +140,7 @@ test('no_capacity: falls back, next message repairs with PUT config once', async
   assert.match(h.warns.join('\n'), /no_capacity/);
   await h.launcher.prepare(GROUP, EP);
   const put = h.calls.find((c) => c.method === 'PUT');
-  assert.deepEqual(put.body, { kind: 'model', runtime: 'claude', model: 'claude-opus-5', effort: 'high', confirmed: true });
+  assert.deepEqual(put.body, { kind: 'model', runtime: 'claude', model: 'claude-opus-5', effort: 'high', confirmed: false });
   assert.equal(h.launches.length, 2, 're-read from cws-core');
   const n = h.calls.length;
   await h.launcher.prepare(GROUP, EP);
@@ -186,6 +187,50 @@ test('repair leaves any other model already set for the group alone', async () =
   await h.launcher.prepare(GROUP, EP);
   await h.launcher.prepare(GROUP, EP);
   assert.ok(!h.calls.some((c) => c.method === 'PUT'));
+});
+
+test('repair on a running group: not restarted, saved by a later message once it has stopped', async () => {
+  let running = true;
+  const h = harness({ routes: {
+    [GET]: res(404),
+    [START]: res(200, { ok: true, result: 'no_capacity', submission: 'accepted' }),
+    [CONFIG]: res(200, { config: { model: { ok: true, data: { runtime: 'claude', desired: { mode: 'default' } } } } }),
+    [PUT]: (opts) => {
+      assert.equal(opts.body.confirmed, false, 'never confirms an interrupting change');
+      return running ? res(409, { ok: false, error: { code: 'CONFIRMATION_REQUIRED' } }) : res(200, { ok: true });
+    },
+  } });
+  await h.launcher.prepare(GROUP, EP);
+  await h.launcher.prepare(GROUP, EP);
+  const puts = () => h.calls.filter((c) => c.method === 'PUT').length;
+  assert.equal(puts(), 1);
+  assert.ok(h.launcher._state().repair.has(GROUP), 'still queued after the refusal');
+  await h.launcher.prepare(GROUP, EP);
+  assert.equal(puts(), 1, 'at most one try per IDLE_RETRY_MS');
+  h.clock.t += IDLE_RETRY_MS + 1;
+  await h.launcher.prepare(GROUP, EP);
+  assert.equal(puts(), 2, 'tried again, still running');
+  running = false;
+  h.clock.t += REPAIR_WINDOW_MS + IDLE_RETRY_MS;
+  await h.launcher.prepare(GROUP, EP);
+  assert.equal(puts(), 3, 'past the 10-minute window but within the idle window');
+  assert.ok(!h.launcher._state().repair.has(GROUP), 'saved once the group had stopped');
+});
+
+test('repair on a running group gives up after the idle window', async () => {
+  const h = harness({ routes: {
+    [GET]: res(404),
+    [START]: res(200, { ok: true, result: 'no_capacity', submission: 'accepted' }),
+    [CONFIG]: res(200, { config: { model: { ok: true, data: { runtime: 'claude', desired: { mode: 'default' } } } } }),
+    [PUT]: res(409, { ok: false, error: { code: 'CONFIRMATION_REQUIRED' } }),
+  } });
+  await h.launcher.prepare(GROUP, EP);
+  await h.launcher.prepare(GROUP, EP);
+  h.clock.t += IDLE_REPAIR_WINDOW_MS + 1;
+  const n = h.calls.length;
+  await h.launcher.prepare(GROUP, EP);
+  assert.equal(h.calls.length, n);
+  assert.ok(!h.launcher._state().repair.has(GROUP));
 });
 
 test('repair window: a fallback older than 10 minutes is dropped', async () => {
