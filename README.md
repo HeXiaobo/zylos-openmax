@@ -121,6 +121,16 @@ reporting after an explicit health failure. An explicitly absent single session
 does not fail open. Multi mode needs no session belonging to the current launch. No new
 configuration, watcher, cache or persistent state is added.
 
+## Skill-usage reporting
+
+**Off by default in this fork.** Set `"skillUsage": {"enabled": true}` in
+`config.json` to enable collection and reporting. The bridge reports `source_message_id`,
+`reply_message_id`, `complete` and `skill_ids` to the org's cws-core
+`PUT /api/v1/agents/{member_id}/skill-usage` endpoint. A `local:<dir>` skill ID
+contains the local skill directory name, which may identify a customer; keep
+this feature disabled unless that disclosure is acceptable for the deployment.
+When disabled, the bridge does not register skill turns or start the reporter.
+
 ## Scheduled-task inventory
 
 **Off by default in this fork.** Upstream ships it on; this fork requires

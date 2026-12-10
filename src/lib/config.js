@@ -156,6 +156,14 @@ export const DEFAULT_CONFIG = {
   // `channelLiveness.intervalSeconds` to change the cadence.
   channelLiveness: {},
 
+  // Skill-usage reporting (periodic task in src/comm-bridge.js — reports
+  // source/reply message ids, completeness and skill ids to cws-core). A local
+  // skill id contains its directory name, which can reveal a customer name.
+  // 3ai fork: disabled unless `skillUsage.enabled: true` is explicitly set.
+  skillUsage: {
+    enabled: false,
+  },
+
   // Scheduled-task inventory (periodic tick in src/comm-bridge.js — zylos
   // scheduler tasks read from the local Dashboard plus the user crontab,
   // redacted on this machine and PUT to cws-core

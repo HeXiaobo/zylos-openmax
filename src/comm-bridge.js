@@ -169,6 +169,7 @@ const tasks = new TaskRegistry();
 // Skills used per Web DM turn (OPENM-1396): turns are registered by the
 // message handler and reported to cws-core after their turn_end by the
 // 'skill-usage' task below. Not gated on OPENMAX_ACTIVITY.
+const skillUsageEnabled = config.skillUsage?.enabled === true;
 const skillUsage = createSkillUsageReporter({ log, warn });
 
 const handleAgentDiagnostics = createDiagnosticsHandler({
@@ -1269,7 +1270,8 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     };
     const preferredSkills = skillPreferenceApplies(skillFacts) ? skillPreferenceOf(msg) : null;
     const selectedSkillIds = preferredSkills ? preferredSkills.map((p) => p.skillId) : [];
-    const skillTurn = isSkillUsageTurn(skillFacts)
+    const skillTurn = skillUsageEnabled
+      && isSkillUsageTurn(skillFacts)
       && skillUsage.shouldRegister(orgConfig.org_id, selectedSkillIds.length > 0)
       && registerSkillTurn({
         sourceMessageId, conversationId: replyConvId, orgId: orgConfig.org_id,
@@ -3026,7 +3028,9 @@ if (config.channelLiveness?.enabled !== false) {
   });
 }
 // OPENM-1396: report each registered Web DM turn's skills after its turn_end.
-tasks.register('skill-usage', skillUsage.tick, SKILL_USAGE_TICK_MS, { delay: SKILL_USAGE_TICK_MS });
+if (skillUsageEnabled) {
+  tasks.register('skill-usage', skillUsage.tick, SKILL_USAGE_TICK_MS, { delay: SKILL_USAGE_TICK_MS });
+}
 if (taskInventoryEnabled) {
   const reportTaskInventory = createTaskInventoryReporter(activeOrgConfigs, {
     log, warn,
@@ -3045,7 +3049,7 @@ tasks.start('connect-result-resend');
 tasks.start('frame-metrics');
 tasks.start('write-confirm-expiry');
 tasks.start('owner-config-sync');
-tasks.start('skill-usage');
+if (skillUsageEnabled) tasks.start('skill-usage');
 if (config.metricsReport?.enabled !== false) tasks.start('metrics-report');
 metricsReadinessTrigger?.start();
 if (config.channelLiveness?.enabled !== false) tasks.start('channel-liveness');
