@@ -559,7 +559,7 @@ test('merged turn, only msg1 replied → msg1 complete with the turn\'s skills; 
   clockRef.t += 6 * 60 * 1000;
   await r.tick();
   assert.equal(puts.length, 1, 'msg2 without a reply: dropped');
-  assert.deepEqual(fs.readdirSync(host.dir), []);
+  assert.deepEqual(fs.readdirSync(host.dir), [`${S2}.picks`], "only msg2's picks stay (swept past retention)");
 });
 
 test('merged turn, only msg2 replied → after the reply wait msg2 is the lead: complete with every skill of the turn; msg1 dropped', async () => {
@@ -618,7 +618,7 @@ test('merged turn: a message of another conversation never becomes the lead; the
   clockRef.t += 6 * 60 * 1000;
   await r.tick();
   assert.equal(puts.length, 1, 'msg1 without a reply: dropped, and no lead handed to msg2');
-  assert.deepEqual(fs.readdirSync(host.dir), []);
+  assert.deepEqual(fs.readdirSync(host.dir), [`${S2}.picks`], "only msg2's picks stay (swept past retention)");
 });
 
 test('merged turn: msg2 picked a skill msg1 did not → nobody leads; both replied messages report complete:false', async () => {

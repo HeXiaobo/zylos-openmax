@@ -77,7 +77,7 @@ function register(host, { selected = [], id = S, now = Date.now() } = {}) {
 
 function advance(host, id = S, extra = {}) {
   const reg = readSkillTurn(id, { dir: host.stateDir });
-  const r = advanceScan(reg, { homeDir: host.home, zylosDir: host.zylosDir, ...extra });
+  const r = advanceScan(reg, { dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir, ...extra });
   fs.writeFileSync(path.join(host.stateDir, `${id}.json`), JSON.stringify(reg));
   return { reg, ...r };
 }
@@ -1169,4 +1169,66 @@ test('a subagent whose tool result is marked isAsync (launched in the background
     userRec(inbound()), skillRec('weekly-report'), toolRec('Task', { description: 'x', prompt: 'y' }, 'call_fg'),
     toolResultRec('call_fg', { status: 'completed', content: [] }), turnEnd(),
   ], { selected: ['local:weekly-report'] }).out, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+});
+
+test('merged turn picks do not depend on the order the messages are handled in: a later message dropped before the first one scans or settles still counts', () => {
+  const A = 'local:weekly-report';
+  const B = 'sk_mkt_1';
+  const setup = (ids, selected, records) => {
+    const host = makeHost();
+    appendLog(host, [userRec('older turn'), turnEnd()]);
+    for (const id of ids) {
+      registerSkillTurn({
+        sourceMessageId: id, conversationId: CONV, orgId: ORG, memberId: AGENT, selectedSkillIds: selected[id] || [],
+        dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir,
+      });
+    }
+    appendLog(host, records);
+    return host;
+  };
+  const headOutcome = (host) => {
+    reply(host, S, '7400000000000000001');
+    return resolveOf(host, S).outcome;
+  };
+  // msg2 (extra pick B) scanned and dropped before msg1 scans at all.
+  let host = setup([S, S2], { [S]: [A], [S2]: [A, B] }, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), turnEnd()]);
+  advance(host, S2);
+  dropSkillTurn(S2, { dir: host.stateDir });
+  advance(host, S);
+  assert.deepEqual(headOutcome(host), { complete: false, skillIds: [], reasons: ['merged_picks'] });
+  // msg1 scanned first (picks kept in its scan), then msg2 dropped with nothing left behind.
+  host = setup([S, S2], { [S]: [A], [S2]: [B] }, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), turnEnd()]);
+  advance(host, S);
+  assert.deepEqual(readSkillTurn(S, { dir: host.stateDir }).scan.member_picks, { [S2]: [B] });
+  advance(host, S2);
+  dropSkillTurn(S2, { dir: host.stateDir });
+  fs.rmSync(path.join(host.stateDir, `${S2}.picks`), { force: true });
+  assert.deepEqual(headOutcome(host), { complete: false, skillIds: [], reasons: ['merged_picks'] });
+  // Three messages: msg2 the same pick, msg3 an extra one, msg3 dropped first.
+  host = setup([S, S2, S3], { [S]: [A], [S2]: [A], [S3]: [B] },
+    [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), queued(inbound(S3)), turnEnd()]);
+  advance(host, S3);
+  dropSkillTurn(S3, { dir: host.stateDir });
+  advance(host, S2);
+  advance(host, S);
+  assert.deepEqual(headOutcome(host), { complete: false, skillIds: [], reasons: ['merged_picks'] });
+  // Same picks, msg2 dropped first: msg1 still leads.
+  host = setup([S, S2], { [S]: [A], [S2]: [A] }, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), turnEnd()]);
+  advance(host, S2);
+  dropSkillTurn(S2, { dir: host.stateDir });
+  advance(host, S);
+  assert.deepEqual(headOutcome(host), { complete: true, skillIds: [A], reasons: [] });
+});
+
+test('dropSkillTurn leaves a .picks file only for a merged message with picks; sweepOrphans removes it past retention', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  for (const [id, sel] of [[S, ['local:weekly-report']], [S2, ['sk_mkt_1']], [S3, []]]) {
+    registerSkillTurn({ sourceMessageId: id, conversationId: CONV, orgId: ORG, memberId: AGENT, selectedSkillIds: sel, dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir });
+  }
+  appendLog(host, [userRec(inbound()), queued(inbound(S2)), queued(inbound(S3)), turnEnd()]);
+  for (const id of [S, S2, S3]) { advance(host, id); dropSkillTurn(id, { dir: host.stateDir }); }
+  assert.deepEqual(fs.readdirSync(host.stateDir).filter((n) => n.endsWith('.picks')), [`${S2}.picks`]);
+  sweepOrphans({ dir: host.stateDir, now: Date.now() + 8 * 24 * 3600 * 1000 });
+  assert.deepEqual(fs.readdirSync(host.stateDir).filter((n) => n.endsWith('.picks')), []);
 });

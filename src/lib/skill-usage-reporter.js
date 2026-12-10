@@ -161,7 +161,7 @@ export function createSkillUsageReporter({
         }
         if (!reg.scan.ended_at && scanLeft > 0) {
           const before = JSON.stringify(reg.scan);
-          const { bytes } = advanceScan(reg, { ...scanDeps, budget: Math.min(scanBytesPerTick, scanLeft), now: t });
+          const { bytes } = advanceScan(reg, { dir, ...scanDeps, budget: Math.min(scanBytesPerTick, scanLeft), now: t });
           scanLeft -= bytes;
           if (JSON.stringify(reg.scan) !== before) writeSkillTurn(reg, { dir });
         }
