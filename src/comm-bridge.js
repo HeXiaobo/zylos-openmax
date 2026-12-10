@@ -59,7 +59,8 @@ import {
   NO_PUBLIC_DOMAIN_NOTICE, createRelayUrlResolver,
 } from './lib/browser-remote-connector.js';
 import { enqueueControl } from './lib/session-control.js';
-import { zylosDir } from './lib/sandbox.js';
+import { isSandboxed, zylosDir } from './lib/sandbox.js';
+import { createCoreSessionGroups } from './lib/core-session-group.js';
 import { createComputerRemoteConnector, isComputerRemoteCommand } from './lib/computer-remote-connector.js';
 import { logSystemFrame } from './lib/system-events.js';
 import { createReceiptWatcher, CARD_RECORDED_EVENT } from './lib/receipt-watch.js';
@@ -175,8 +176,11 @@ const C4_CONTROL = path.join(
 function log(...a)  { console.log(LOG_PREFIX, ...a); }
 function warn(...a) { console.warn(LOG_PREFIX, ...a); }
 
-function enqueueSessionNotice(content, group, label) {
-  return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, label, log, warn });
+const coreSessionGroups = createCoreSessionGroups({ execFile, warn });
+
+async function enqueueSessionNotice(content, group, label) {
+  const namespace = isSandboxed() ? await coreSessionGroups.namespace() : undefined;
+  return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, namespace, label, log, warn });
 }
 
 let config = loadConfig();
@@ -523,7 +527,7 @@ async function resolveAgentDmTarget(entry) {
   if ((conv?.type || '').toLowerCase() !== 'dm') return null;
   if (String(conv.dm?.peer_kind || '').toLowerCase() !== 'agent') return null;
   const endpoint = formatEndpoint({ conversationId: entry.conversationId, ...endpointOfRecord(conv) });
-  const group = `${CHANNEL}:${sessionGroupFromEndpoint(endpoint)}`;
+  const group = await coreSessionGroups.fullGroup(sessionGroupFromEndpoint(endpoint));
   return { orgId: orgConfig.org_id, orgSlug: orgConfig.slug, peerId: conv.dm.peer_member_id, peerName: conv.dm.peer_display_name || '', group };
 }
 

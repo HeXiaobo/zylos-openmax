@@ -181,6 +181,18 @@ test('sandbox control posts to the host only for plain OpenMax group notices', a
   });
 });
 
+test('sandbox control follows the namespace Core assigned to the component', async () => {
+  const calls = [];
+  const options = {
+    sandboxed: true, namespace: 'openmax-2',
+    postHost: mockHost(200, { ok: true, exitCode: 0 }, calls),
+    execFile: unexpected, readSettings: unexpected,
+  };
+  assert.equal(await enqueueControl('Notice', { ...options, group: 'openmax:dm-example' }), false);
+  assert.equal(await enqueueControl('Notice', { ...options, group: 'openmax-2:dm-example' }), true);
+  assert.deepEqual(calls.map((call) => call.body.group), ['openmax-2:dm-example']);
+});
+
 test('sandbox owner notices skip host attribution and retry work', async () => {
   const logs = [];
   const probe = tSpy();
