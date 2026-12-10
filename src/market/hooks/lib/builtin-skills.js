@@ -27,7 +27,8 @@
 //   removed-by-owner          the owner deleted the installed skill directory: not written again
 //   skipped-not-directory     <skillsDir>/<name> exists and is not a directory
 //   skipped-module-off        setup ran with market.mode "off": nothing installed or updated
-//   skipped-standalone-client setup ran while the standalone om-marketplace-client was present: likewise
+//   skipped-standalone-client left by 2.41.0 betas, whose setup skipped them while the standalone client was present;
+//                             no longer recorded (cws-marketplace #158): the built-in skills are installed either way
 //   failed                    an error (in error)
 //   uninstalled-user-modified-kept  openmax was uninstalled; the user-modified files were left (in user_modified)
 //

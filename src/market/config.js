@@ -13,6 +13,10 @@ export const CONFIG_SCHEMA_VERSION = 1;
 export const EXIT_CONFIG = 78;
 // sysexits EX_TEMPFAIL: the standalone-client guard kept the module off; the supervisor re-checks later.
 export const EXIT_GUARDED = 75;
+// <dataDir>/setup-pending.json: openmax's install/upgrade hook deferred the market setup (template shards, Dashboard
+// key) because the standalone client was present; the module finishes it once it passes the guard
+// (cws-marketplace #158).
+export const SETUP_PENDING_FILE = 'setup-pending.json';
 
 // Env var -> config.json field. Order defines the key order in config.json.
 export const ENV_FIELDS = [
