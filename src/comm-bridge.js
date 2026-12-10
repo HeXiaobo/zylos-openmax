@@ -169,7 +169,6 @@ const tasks = new TaskRegistry();
 // Skills used per Web DM turn (OPENM-1396): turns are registered by the
 // message handler and reported to cws-core after their turn_end by the
 // 'skill-usage' task below. Not gated on OPENMAX_ACTIVITY.
-const skillUsageEnabled = config.skillUsage?.enabled === true;
 const skillUsage = createSkillUsageReporter({ log, warn });
 
 const handleAgentDiagnostics = createDiagnosticsHandler({
@@ -196,6 +195,7 @@ async function enqueueSessionNotice(content, group, label) {
 }
 
 let config = loadConfig();
+const skillUsageEnabled = config.skillUsage?.enabled === true;
 // Agent execution-process visibility (agent_activity frames + reply
 // top-level agent_run). OFF unless OPENMAX_ACTIVITY / config.activity.enabled
 // turns it on; when off this is an inert stub and nothing below changes
