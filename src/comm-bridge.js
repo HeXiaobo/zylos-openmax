@@ -44,6 +44,7 @@ import { classifySystemEvent, isSenderlessUpdate, routeImOwnerNotice } from './l
 import { formatReceiptForModel, receiptFacts, resolveReplyTarget } from './lib/interaction-receipt.js';
 import { connectorPreferenceOf } from './lib/connector-preference.js';
 import { workflowRefOf } from './lib/wf-context.js';
+import { answerDepthOf } from './lib/answer-depth.js';
 import { quoteExcerptOf, quotedMessageText } from './lib/quote-excerpt.js';
 import { chatHistoryOf, isChatHistory, FORWARDED_CONVERSATION } from './lib/forwarded.js';
 import { formatStructuredForModel } from './lib/structured-body.js';
@@ -1253,6 +1254,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
         receipt: receiptFacts(msg),
         preferredConnectors: connectorPreferenceOf(msg),
         wfRef: workflowRefOf(msg),
+        answerDepth: answerDepthOf(msg),
         systemSender: isSystemSender(msg)
           ? { memberId: msg.sender_id || msg.message?.sender_id }
           : undefined,

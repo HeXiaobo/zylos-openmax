@@ -39,6 +39,7 @@ import { randomUUID } from 'crypto';
 import { extractWorkReferences, formatWorkReferenceContext } from './work-reference.js';
 import { formatConnectorPreference } from './connector-preference.js';
 import { formatWfContext } from './wf-context.js';
+import { formatAnswerDepth } from './answer-depth.js';
 import { verifiedExcerptText } from './quote-excerpt.js';
 import { formatForwardedChatHistory, chatHistoryBudget, indentBreaks } from './forwarded.js';
 
@@ -239,7 +240,7 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   const type = VALID_TYPES.has(rawType) ? rawType : 'dm';
   const {
     groupName, quotedContent, smartHint, orgId, orgName, receipt, systemSender,
-    senderMember, preferredConnectors, wfRef, quotedExcerpt, chatHistory, subConversation,
+    senderMember, preferredConnectors, wfRef, answerDepth, quotedExcerpt, chatHistory, subConversation,
   } = opts;
 
   const name = sender?.displayName || sender?.display_name || sender?.id || 'unknown';
@@ -350,6 +351,10 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   // the same reason as the elements above.
   const wfContext = formatWfContext(wfRef);
   if (wfContext) header += `${wfContext}\n`;
+  // Answer depth: fast / deep picked in the input box for this one message;
+  // medium (the default) renders nothing. See answer-depth.js.
+  const depth = formatAnswerDepth(answerDepth);
+  if (depth) header += `${depth}\n`;
   const parts = [header];
 
   // A merged forward (chat history) is the message text, rendered last into the
