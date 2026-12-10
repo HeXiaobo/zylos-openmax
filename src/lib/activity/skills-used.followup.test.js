@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import {
   registerSkillTurn, readSkillTurn, writeSkillTurn, advanceScan, finalizeScan, decideReport,
-  followable, startFollow, advanceFollow, taskNotifications, MAX_FOLLOWUP_TURNS, resolveTurnOutcome,
+  followable, startFollow, advanceFollow, taskNotifications, MAX_FOLLOWUP_TURNS, resolveTurnOutcome, dropSkillTurn,
 } from './skills-used.js';
 import { encodeProjectDir } from './collector.js';
 import { createRunStore } from './run-store.js';
@@ -22,6 +22,7 @@ import { createRunStore } from './run-store.js';
 // id far from the first, tool-use ids in the runtime's own toolu_ shape.
 const S = '781234500000000071';
 const S2 = '781234500000000099';
+const S3 = '781234500000000098';
 const CONV = 'cv-dm-1734';
 const ORG = 'org-1734';
 const AGENT = 'agent-member-1734';
@@ -91,7 +92,7 @@ const runStore = (host) => createRunStore({ dir: host.runsDir });
 /** Advance the first-turn scan from disk and save it back, like a reporter tick. */
 function advance(host, id = S) {
   const reg = readSkillTurn(id, { dir: host.stateDir });
-  const r = advanceScan(reg, { ...deps(host), now: clock });
+  const r = advanceScan(reg, { ...deps(host), dir: host.stateDir, now: clock });
   writeSkillTurn(reg, { dir: host.stateDir });
   return { reg, ...r };
 }
@@ -939,4 +940,26 @@ test('merged turn with background work where the inserted message picked a skill
   const { reg: r2 } = advance(h2, S);
   resolveTurnOutcome(r2, { dir: h2.stateDir, now: clock, runStore: runStore(h2) });
   assert.equal(followable(r2, { runStore: runStore(h2) }), true);
+});
+
+test('merged turn with background work: the later message with the extra pick reported and dropped before the first one scans → the first message is still not followed', () => {
+  for (const ids of [[S, S2], [S, S2, S3]]) {
+    const host = makeHost();
+    appendLog(host, [userRec('older turn'), turnEnd()]);
+    register(host, { id: S, selected: [PICK] });
+    const extra = ids[ids.length - 1];
+    for (const id of ids.slice(1)) register(host, { id, selected: id === extra ? ['local:weekly-report'] : [PICK] });
+    appendLog(host, [userRec(inbound()), sendRec(), ...ids.slice(1).map((id) => queued(inbound(id))), bgAgent(BG_A), turnEnd()]);
+    // The later messages finish first: each has deferred_work of its own, so it reports at once and is removed.
+    for (const id of ids.slice(1).reverse()) {
+      const { reg: m } = advance(host, id);
+      assert.equal(resolveTurnOutcome(m, { dir: host.stateDir, now: m.scan.ended_at, runStore: runStore(host) }).outcome.complete, false);
+      dropSkillTurn(id, { dir: host.stateDir });
+    }
+    const { reg } = advance(host, S);
+    fs.writeFileSync(path.join(host.stateDir, `${S}.reply`), JSON.stringify({ reply_message_id: REPLY }));
+    const first = resolveTurnOutcome(reg, { dir: host.stateDir, now: clock, runStore: runStore(host) });
+    assert.ok(first.outcome.reasons.includes('merged_picks'), JSON.stringify([ids, first.outcome]));
+    assert.equal(followable(reg, { runStore: runStore(host) }), false, ids.join(','));
+  }
 });

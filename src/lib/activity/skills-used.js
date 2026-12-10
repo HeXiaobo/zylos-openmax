@@ -189,6 +189,10 @@ const replyPath = (dir, id) => path.join(dir, `${id}.reply`);
 // A merged turn's verdict for one of its later messages, written by the
 // registration of the turn's first message (settleMergedHead).
 const mergedPath = (dir, id) => path.join(dir, `${id}.merged`);
+// The picks of a later message of a merged turn, left behind when its
+// registration is dropped, so the first message can still judge them
+// (settleMergedHead) whatever order the reporter handles the two in.
+const picksPath = (dir, id) => path.join(dir, `${id}.picks`);
 
 function readJson(p) {
   try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; }
@@ -316,6 +320,9 @@ export function noteSkillTurnSessionGroup(sourceMessageId, sessionGroup, { dir =
 export function dropSkillTurn(sourceMessageId, { dir = SKILLS_USED_DIR } = {}) {
   const id = String(sourceMessageId ?? '');
   if (!validMessageId(id)) return;
+  const reg = readJson(regPath(dir, id));
+  const picks = reg?.scan?.merged === true && Array.isArray(reg.selected_skill_ids) ? reg.selected_skill_ids : [];
+  if (picks.length > 0) { try { writeJson(picksPath(dir, id), { selected_skill_ids: picks }); } catch {} }
   for (const p of [regPath(dir, id), replyPath(dir, id), mergedPath(dir, id)]) {
     try { fs.unlinkSync(p); } catch {}
   }
@@ -336,12 +343,21 @@ export function listSkillTurns({ dir = SKILLS_USED_DIR } = {}) {
   return names.filter((n) => /^[0-9]{1,19}\.json$/.test(n)).map((n) => n.slice(0, -5));
 }
 
-/** Remove .reply / .merged files whose registration is gone and that are past retention. */
+/**
+ * A message's own picks: from its registration, else from the .picks file its
+ * dropped registration left (dropSkillTurn); null when neither is there.
+ */
+function memberPicks(id, dir) {
+  const v = readJson(regPath(dir, id))?.selected_skill_ids ?? readJson(picksPath(dir, id))?.selected_skill_ids;
+  return Array.isArray(v) ? v : null;
+}
+
+/** Remove .reply / .merged / .picks files whose registration is gone and that are past retention. */
 export function sweepOrphans({ dir = SKILLS_USED_DIR, now = Date.now() } = {}) {
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return; }
   for (const n of names) {
-    const ext = ['.reply', '.merged'].find((e) => n.endsWith(e));
+    const ext = ['.reply', '.merged', '.picks'].find((e) => n.endsWith(e));
     if (!ext && !n.endsWith('.tmp')) continue;
     // A live registration's files are removed with it (dropSkillTurn), never here.
     if (ext && names.includes(`${n.slice(0, -ext.length)}.json`)) continue;
@@ -1009,6 +1025,7 @@ export function advanceScan(reg, {
   skillsDir = path.join(zylosDir, '.claude/skills'),
   budget = SCAN_BYTES_PER_TICK,
   now = Date.now(),
+  dir = SKILLS_USED_DIR,
 } = {}) {
   const scan = reg.scan;
   if (scan.ended_at) return { ended: true, bytes: 0 };
@@ -1101,6 +1118,13 @@ export function advanceScan(reg, {
           }
         }
         Object.assign(scan, pickScanFields(state));
+        // Each later message's picks are kept in the first message's scan as it
+        // joins, so settling the turn never needs its registration later.
+        for (const m of scan.members || []) {
+          if (scan.member_picks?.[m]) continue;
+          const picks = memberPicks(m, dir);
+          if (picks) (scan.member_picks ||= {})[m] = picks;
+        }
         cur.pre_known = state.pre_known === true;
         cur.pre_used = state.pre_used === true;
         if (state.ended) { scan.ended_at = now; return { ended: true, bytes }; }
@@ -1260,7 +1284,7 @@ function settleMergedHead(reg, { dir, now }) {
   // message: it alone may be followed and re-reported (OPENM-1734).
   const judge = lead || (turnReasons.length > 0 ? reg.source_message_id : null);
   if (judge) {
-    const picksOf = (id) => (id === reg.source_message_id ? reg.selected_skill_ids : readSkillTurn(id, { dir })?.selected_skill_ids) || [];
+    const picksOf = (id) => (id === reg.source_message_id ? reg.selected_skill_ids : scan.member_picks?.[id] || memberPicks(id, dir)) || [];
     const own = picksOf(judge);
     if ([reg.source_message_id, ...scan.members].some((id) => picksOf(id).some((k) => !own.includes(k)))) {
       lead = null;

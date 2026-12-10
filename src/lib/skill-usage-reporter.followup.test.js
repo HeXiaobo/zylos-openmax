@@ -197,3 +197,38 @@ test('the Agent replies only after the background work: first PUT (incomplete) o
     [[REPLY, false, []], [REPLY, true, [PICK]]]);
   assert.equal(exists(host), false);
 });
+
+// OPENM-1734 R6: a later message of a merged turn that has its own background
+// work reports complete:false at once and is removed; whatever order the
+// reporter handles the messages in, the first message must still see its picks.
+for (const [label, later] of [
+  ['msg2 (extra pick) handled first in the tick', [['781234500000000170', [PICK, 'local:weekly-report']]]],
+  ['msg2 handled after msg1', [['781234500000000172', [PICK, 'local:weekly-report']]]],
+  ['three messages, msg3 (extra pick) handled first', [['781234500000000173', [PICK]], ['781234500000000169', ['local:weekly-report']]]],
+]) {
+  test(`merged turn with background work, ${label}: msg1 not followed, no complete:true re-report`, async () => {
+    const host = makeHost();
+    const t = Date.now();
+    const reg = (id, sel) => assert.ok(registerSkillTurn({
+      sourceMessageId: id, conversationId: CONV, orgId: ORG, memberId: AGENT, selectedSkillIds: sel,
+      dir: host.dir, homeDir: host.home, zylosDir: host.zylosDir, now: t,
+    }));
+    reg(S, [PICK]);
+    for (const [id, sel] of later) reg(id, sel);
+    const queuedOf = (id) => ({ type: 'attachment', timestamp: ts(), uuid: `q${clock}`, attachment: { type: 'queued_command', commandMode: 'prompt', prompt: inbound(id) } });
+    log(host, [userRec(inbound()), ...later.map(([id]) => queuedOf(id)),
+      toolRec('Agent', { description: '攻略', prompt: 'p', run_in_background: true }, BG), turnEnd()]);
+    planFirstReply({ sourceMessageId: S, convId: CONV, dir: host.dir }).settle('ok', REPLY);
+    for (const [id] of later) planFirstReply({ sourceMessageId: id, convId: CONV, dir: host.dir }).settle('ok', `79${id.slice(2)}`);
+    const { r, puts } = reporter(host);
+    await r.tick();
+    await r.tick();
+    const head = puts.filter((p) => p.body.source_message_id === S);
+    assert.equal(head.length, 1);
+    assert.equal(head[0].body.complete, false);
+    assert.equal(exists(host), false, 'msg1 not kept for a follow-up');
+    log(host, [wake(BG), toolRec('Skill', { skill: '行程方案规划' }), turnEnd()]);
+    await r.tick();
+    assert.equal(puts.filter((p) => p.body.complete === true).length, 0, JSON.stringify(puts.map((p) => p.body)));
+  });
+}
