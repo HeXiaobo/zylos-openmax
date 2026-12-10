@@ -23,7 +23,8 @@
  */
 
 import crypto from 'crypto';
-import { RUN_ID_RE, INPUT_HEAD_CHARS } from './constants.js';
+import fs from 'fs';
+import { RUN_ID_RE, INPUT_HEAD_CHARS, SPILL_READ_BYTES } from './constants.js';
 
 const MARKER_RE = /^\[OM-RUN (r_[0-9a-f]{8})\] /;
 export const MARKER_LENGTH = 20;
@@ -186,6 +187,26 @@ export function splitInputSegments(content) {
     const seg = i === 0 ? piece : piece.replace(/^\s+/, '');
     return { head: seg.slice(0, INPUT_HEAD_CHARS), ctx: parseInputCtx(seg) };
   });
+}
+
+/**
+ * The first SPILL_READ_BYTES of a C4 spill file
+ * (comm-bridge/attachments/conv-<n>/message.txt only), or null when the path
+ * is not one or cannot be read.
+ */
+export function readSpillHead(p) {
+  if (typeof p !== 'string' || !/comm-bridge\/attachments\/conv-\d+\/message\.txt$/.test(p)) return null;
+  let fd;
+  try {
+    fd = fs.openSync(p, 'r');
+    const buf = Buffer.alloc(SPILL_READ_BYTES);
+    const n = fs.readSync(fd, buf, 0, SPILL_READ_BYTES, 0);
+    return buf.subarray(0, n).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+  }
 }
 
 /** Message-context conversation id from the first bytes of a spill file. */

@@ -15,14 +15,16 @@ export function readCoreSettings(home) {
 const TARGET_REQUIRED = /^(?:Error[: ]\s*)?(?:\[CONTROL_TARGET_REQUIRED\]|CONTROL_TARGET_REQUIRED)(?:\s*:|\s*$)/;
 
 // Core adds a namespace for inbound messages, but control argv needs the full
-// group. Migrated single-session Core accepts only origin.
+// group. Migrated single-session Core accepts only origin. In a sandbox only
+// groups in this component's namespace (from Core, see core-session-group.js)
+// are sent.
 export async function enqueueControl(content, {
   execFile = defaultExecFile, nodeBin = process.execPath, controlPath, group,
-  sandboxed = isSandboxed(), postHost = postSandboxHost,
+  sandboxed = isSandboxed(), postHost = postSandboxHost, namespace = 'openmax',
   readSettings = readCoreSettings, label = 'control', log = () => {}, warn = () => {},
 }) {
   if (sandboxed) {
-    if (typeof group !== 'string' || !group.startsWith('openmax:') ||
+    if (typeof group !== 'string' || !group.startsWith(`${namespace}:`) ||
         typeof content !== 'string' || !content.trim() || content.trimStart().startsWith('[KEYSTROKE]')) {
       warn(`skipping ${label} control in sandbox: only plain OpenMax group notices are allowed`);
       return false;

@@ -284,7 +284,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-271 | 442 | Session Groups and Sending | references/session-groups.md | moved | b016dee10bba | - **Another org's conversation:** refuse a request to deliver across o |
 | R-272 | 443 | Session Groups and Sending | references/session-groups.md | moved | 828f6eea2dcd | - **Memory:** a fact other conversations will need (a decision, a pers |
 | R-273 | 447 | Topic Titles | references/comm-operations.md | reworded | 22ef57a3a86a>37199798b0ad | A topic is a sub-conversation people open on a message (or as a new to |
-| R-274 | 449 | Topic Titles | references/comm-operations.md | reworded | dcd3d7f10ae5>881bbb13e4d9 | - **When:** after your first reply in a sub-conversation, and again wh |
+| R-274 | 449 | Topic Titles | references/comm-operations.md | reworded | dcd3d7f10ae5>0b4884728b3f | - **When:** after your first reply in a sub-conversation, and again wh |
 | R-275 | 450 | Topic Titles | references/comm-operations.md | moved | 78869303625c | - **Read the answer's 'code', not its status:** |
 | R-276 | 451 | Topic Titles | references/comm-operations.md | moved | f32a39ba3ace | - 'COMM_TOPIC_TITLE_SET_BY_USER': a person set this title. Theirs wins |
 | R-277 | 452 | Topic Titles | references/comm-operations.md | moved | 2b0f260becd6 | - 'SUBCONVERSATION_OWNER_NOT_ALLOWED': not a topic (an app's conversat |
@@ -304,7 +304,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-291 | 473 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 28bf27548ca9 | 4. **'conn.invoke {app, action, params}'** — run the action ('params'  |
 | R-292 | 475 | Important: connecting an IM channel to this Agent  | SKILL.md | kept (also in reference) | 4a96ee05d424 | **A failed write or send:** tell the user what the provider said in pl |
 | R-293 | 477 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | e14b99b5a60c | **Write confirmation ('connector_confirm', per org, off by default)**  |
-| R-294 | 479 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 8d7c4a80ece9 | 1. 'conn.confirm_prepare {actions:[{app\|connectionId, action, params,  |
+| R-294 | 479 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 8d7c4a80ece9>73867703ee74 | 1. 'conn.confirm_prepare {actions:[{app\|connectionId, action, params,  |
 | R-295 | 480 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 883290506af8 | 2. Send ONE '[CARD]' exactly as its 'instruction' says: its 'card.kind |
 | R-296 | 481 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 01842309bf47 | 3. On the receipt for that card, call 'conn.invoke' for each action, i |
 | R-297 | 482 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 6b567a4e0203 | 4. When the requester chose 取消 or a call is refused (nothing was sent) |
@@ -326,7 +326,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-313 | 512 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | 57e48a74496d | - If you use a connector that is **not** in the preference, say so in  |
 | R-314 | 513 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | a498ef7bc275 | - No element means no preference (all selected, or the message did not |
 | R-315 | 515 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | 529ab663b294 | **Workflow context ('<wf-context>').** A message sent from the right-h |
-| R-316 | 517 | Important: connecting an IM channel to this Agent  | references/message-context.md | moved | 327801db72de | **Sender identity ('<sender-context kind="human\|agent">').** In a DM,  |
+| R-316 | 517 | Important: connecting an IM channel to this Agent  | references/message-context.md | reworded | 327801db72de>87683f369324 | **Sender identity ('<sender-context kind="human\|agent">').** In a DM,  |
 | R-317 | 519 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | e85c1de56d1a | When an owner authorizes a new connection to you, you also receive a p |
 | R-318 | 521 | Task Classification and Execution Flow | SKILL.md | kept | c1a94e6dd357 | Task Classification and Execution Flow |
 | R-319 | 523 | Work Object References | SKILL.md | kept (also in reference) | 4119fdbd187d | Work Object References |

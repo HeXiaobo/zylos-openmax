@@ -60,6 +60,7 @@ import {
   semanticBodyHash,
 } from '../lib/activity/reply.js';
 import { SOURCE_MESSAGE_ID_RE } from '../lib/activity/constants.js';
+import { planFirstReply, postRecordingFirstReply } from '../lib/activity/skills-used.js';
 
 
 // Canonical 8-4-4-4-12 hex UUID (any version), as cws-core requires for path ids.
@@ -69,10 +70,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // counted in characters, so code points here — a longer name is a 422).
 const GROUP_NAME_MAX = 200;
 
-// A topic title an Agent writes is a short summary that fits on one line in the
-// topic list, counted in code points. The server allows a little more, for titles
-// people type.
-const TOPIC_TITLE_MAX = 20;
+// A topic title is at most 30 characters, counted in Unicode code points: the
+// platform's limit (cws-core topicTitleMaxRunes, a Go rune count; cws-fe
+// TOPIC_TITLE_MAX_LENGTH), so an Agent may write as long a title as a person.
+const TOPIC_TITLE_MAX = 30;
 
 // Ids from params that are spliced into a request path are checked against the
 // shape cws-core's route takes, before any request: a value like "../members"
@@ -302,8 +303,10 @@ async function askChoice(params, verb) {
     request,
     clientMsgIdSupplied: cardParams.clientMsgId !== undefined,
   });
+  // Skills used this turn (OPENM-1396): a card can be the turn's first reply.
+  const firstReply = planFirstReply({ sourceMessageId, convId: params.conversationId });
   const res = await postWithRunMetadata(
-    (p, b) => postWithAuthRetry(p, b, verb),
+    postRecordingFirstReply((p, b) => postWithAuthRetry(p, b, verb), firstReply),
     apiPath(`/conversations/${params.conversationId}/interaction-requests`),
     request,
     plan,
@@ -707,12 +710,16 @@ const COMMANDS = {
     // scripts/send.js. The marker is written only once the POST (or its
     // bare 422 retry inside postWithRunMetadata) succeeded.
     const sentAt = Date.now();
+    // Skills used this turn (OPENM-1396): a reply naming its inbound message
+    // may be the turn's first reply (same rule as scripts/send.js).
+    const firstReply = planFirstReply({ sourceMessageId, convId: params.conversationId });
     const res = await postWithRunMetadata(
       (p, b) => postWithAuthRetry(p, b, 'comm.send'),
       apiPath(`/conversations/${params.conversationId}/messages`),
       body,
       plan,
     ).catch((e) => rethrowMentionAllNotAllowed(e, params, body.mentions, 'comm.send'));
+    firstReply?.settle('ok', sentMessageId(res));
     writeSentMarker(SENT_DIR, {
       conversationId: params.conversationId,
       messageId: sentMessageId(res),
@@ -751,8 +758,10 @@ const COMMANDS = {
       request,
       clientMsgIdSupplied: params.clientMsgId !== undefined,
     });
+    // Skills used this turn (OPENM-1396): a card can be the turn's first reply.
+    const firstReply = planFirstReply({ sourceMessageId, convId: params.conversationId });
     return postWithRunMetadata(
-      (p, b) => postWithAuthRetry(p, b, 'comm.send_card'),
+      postRecordingFirstReply((p, b) => postWithAuthRetry(p, b, 'comm.send_card'), firstReply),
       apiPath(`/conversations/${params.conversationId}/interaction-requests`),
       request,
       plan,
@@ -798,8 +807,10 @@ const COMMANDS = {
     assertConfirmCardShape({ interactionType: 'form', kind, askedOf: asked, meta, card }, 'comm.ask');
     // Agent activity: the form carries agent_run like a choice card (see
     // askChoice); a caller-kept clientMsgId stays the form's and the claim's key.
+    // Skills used this turn (OPENM-1396): a form can be the turn's first reply.
+    const firstReply = planFirstReply({ sourceMessageId, convId: params.conversationId });
     const res = await askForm(params.conversationId, { kind, askedOf: asked, meta, card }, {
-      post: (path, body) => postWithAuthRetry(path, body, 'comm.ask'),
+      post: postRecordingFirstReply((path, body) => postWithAuthRetry(path, body, 'comm.ask'), firstReply),
       // Same org-scoped client as the POST above, so the lookup asks the org
       // the card goes to.
       conversationType: async (id, timeoutMs) => {
@@ -1011,7 +1022,7 @@ Conversations
   comm.create_group         {name, memberIds, description?}          # POST /conversations/groups (name ≤200 characters)
   comm.get_conversation     {conversationId, org?}
   comm.update_group         {conversationId, name?, description?, org?}  # PATCH /conversations/{id} (owner/admin only; name ≤200 characters; description "" clears)
-  comm.set_topic_title      {conversationId, title, org?}            # PATCH /subconversations/{id} (a topic's title; ≤20 characters; server error code passed through as "code")
+  comm.set_topic_title      {conversationId, title, org?}            # PATCH /subconversations/{id} (a topic's title; ≤30 characters; server error code passed through as "code")
                             # ids in a request path are checked before any request: conversationId
                             #   and memberId (member_remove) must be UUIDs, messageId a string of digits
 

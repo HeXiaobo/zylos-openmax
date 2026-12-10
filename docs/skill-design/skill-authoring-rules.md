@@ -14,7 +14,7 @@ examples or exceptions to `SKILL.md`.
 | Cards, choice forms, receipts, `[STRUCTURED]`, `[MEDIA:…]`, `[MENTIONS]` | `references/reply-cards.md` |
 | Sending to or working in another conversation | `references/session-groups.md` |
 | Connector writes, confirmation, authorization replies, file params, custom connectors | `references/conn-guardrails.md` |
-| Bridge elements (`<connector-preference>`, `<wf-context>`, `<sender-context>`), `proj://` / `issue://`, orgs, IDs | `references/message-context.md` |
+| Bridge elements (`<connector-preference>`, `<wf-context>`, `<answer-depth>`, `<sender-context>`), `proj://` / `issue://`, orgs, IDs | `references/message-context.md` |
 | Issue / Task lifecycle, Lead ↔ Worker, scheduler events | `references/task-lifecycle.md` |
 | DM / group policy, System Member, mentions | `references/access-control.md` |
 | CLI errors, API degradation, deleted KB | `references/common-mistakes.md` |

@@ -37,6 +37,14 @@ test('fork: scheduled-task inventory is off unless enabled: true', () => {
   );
 });
 
+test('fork: with no taskInventory config, task inventory is neither registered nor started', () => {
+  const bridge = read('src/comm-bridge.js');
+  assert.match(bridge, /const taskInventoryEnabled = config\.taskInventory\?\.enabled === true;/);
+  assert.match(bridge, /^if \(taskInventoryEnabled\) \{$/m);
+  assert.match(bridge, /^if \(taskInventoryEnabled\) tasks\.start\('task-inventory'\);$/m);
+  assert.doesNotMatch(bridge, /config\.taskInventory\?\.enabled !== false/);
+});
+
 test('fork: DEFAULT_CONFIG.taskInventory.enabled is false', () => {
   const config = read('src/lib/config.js');
   const block = config.match(/taskInventory:\s*\{[^}]*\}/);

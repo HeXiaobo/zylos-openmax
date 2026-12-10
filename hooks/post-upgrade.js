@@ -31,6 +31,7 @@
 import fs from 'fs';
 import path from 'path';
 import { ensureOpenmaxKb } from './lib/ensure-openmax-kb.js';
+import { setupMarket } from './lib/market-setup.js';
 import { openmaxDataDir } from '../src/lib/sandbox.js';
 
 const DATA_DIR = openmaxDataDir();
@@ -325,3 +326,6 @@ if (legacyKeysSeen.length > 0) {
 // openmax-kb once the new one is confirmed (idempotent, non-fatal, time-bounded). On
 // upgrade this also back-fills / migrates already-deployed agents.
 ensureOpenmaxKb();
+
+// Agent Market module: template shards + Dashboard API key (idempotent, never fails the hook).
+await setupMarket();
