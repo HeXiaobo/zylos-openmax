@@ -9,7 +9,10 @@
  * - The session group comes from the endpoint (src/lib/session-group.js), so
  *   it always matches what `scripts/session-group.js` answers for a reply.
  *   An endpoint that cannot be mapped is not sent at all (never to the overall
- *   `openmax` group): the user gets TRY_LATER.
+ *   `openmax` group): the user gets TRY_LATER. The one exception is a platform
+ *   message that declares its delivery session (#372, delivery-session.js):
+ *   it goes to that group, while its endpoint, and so the reply owner, stays
+ *   the endpoint's group.
  * - Core's error text is written for the agent, never for the OpenMax user:
  *   users only ever see TRY_LATER or MAYBE_LOST; the raw text stays in the logs.
  * - c4-receive is killed after C4_RECEIVE_TIMEOUT_MS (30s, as before). A
@@ -24,7 +27,7 @@ import fs from 'fs';
 import path from 'path';
 import { zylosDir } from './sandbox.js';
 import { execFile } from 'child_process';
-import { sessionGroupFromEndpoint } from './session-group.js';
+import { isValidSessionGroup, sessionGroupFromEndpoint } from './session-group.js';
 
 export const TRY_LATER = '暂时无法接收这条消息，请稍后再试。\n'
   + "Sorry, I couldn't take this message right now. Please try again later.";
@@ -168,6 +171,11 @@ export function conversationKindPending(caps, record, stored) {
  * @param {number} [msg.priority]
  * @param {boolean} [msg.noReply] - omit the stored reply address
  * @param {{sessionGroup:boolean}} msg.caps - readInboundCaps() of this message
+ * @param {string} [msg.deliveryGroup] - session group the message asked for
+ *   (delivery-session.js deliverySessionOf). Used as `--session-group` instead
+ *   of the endpoint's group, only on a Core that takes `--session-group`; the
+ *   endpoint is still mapped first (an unmappable one is refused as before)
+ *   and is passed unchanged, so replies stay with the endpoint's group.
  * @param {object} [opts]
  * @param {function} [opts.log] / [opts.warn]
  * @param {function} [opts.execFileImpl] - test hook (child_process.execFile)
@@ -175,11 +183,15 @@ export function conversationKindPending(caps, record, stored) {
  * @param {number} [opts.timeoutMs]
  * @param {number} [opts.retryDelayMs]
  * @returns {Promise<{outcome:'sent'|'stored'|'not_stored'|'uncertain'|'unknown'|'failed'|'no_group',
- *   notice:string|null, stdout?:string, sessionGroup?:string}>}
+ *   notice:string|null, stdout?:string, sessionGroup?:string, neverStarted?:true}>}
+ *   `neverStarted` (only on 'failed'): neither attempt started c4-receive, so
+ *   nothing was stored.
+ *   `sessionGroup` (the group name passed to Core) is on every outcome once
+ *   it was computed, so a caller can follow a turn whose delivery is unsure.
  *   `notice` is the text to show the user (TRY_LATER / MAYBE_LOST), null when
  *   nothing should be shown ('sent', 'stored').
  */
-export async function forwardToC4({ channel, endpoint, content, priority, caps, noReply = false }, {
+export async function forwardToC4({ channel, endpoint, content, priority, caps, deliveryGroup, noReply = false }, {
   log = () => {}, warn = () => {}, execFileImpl = execFile, receivePath = getC4ReceivePath(),
   timeoutMs = C4_RECEIVE_TIMEOUT_MS, retryDelayMs = SPAWN_RETRY_DELAY_MS,
 } = {}) {
@@ -192,6 +204,10 @@ export async function forwardToC4({ channel, endpoint, content, priority, caps, 
       warn(`No session group for endpoint, not sending to C4: ${err.message}`);
       return { outcome: 'no_group', notice: TRY_LATER };
     }
+    if (deliveryGroup) {
+      if (isValidSessionGroup(deliveryGroup)) sessionGroup = deliveryGroup;
+      else warn(`Invalid delivery session group ${JSON.stringify(String(deliveryGroup).slice(0, 64))}, using ${sessionGroup}`);
+    }
   }
   const args = [receivePath, ...buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup, noReply })];
   const group = sessionGroup ?? 'none';
@@ -201,8 +217,10 @@ export async function forwardToC4({ channel, endpoint, content, priority, caps, 
     });
   });
 
-  const settle = ({ error, stdout }, label) => {
-    if (!error) return { outcome: 'sent', notice: null, stdout, ...(sessionGroup ? { sessionGroup } : {}) };
+  const withGroup = (r) => (r && sessionGroup ? { ...r, sessionGroup } : r);
+  const settle = ({ error, stdout }, label) => withGroup(settleOnce({ error, stdout }, label));
+  const settleOnce = ({ error, stdout }, label) => {
+    if (!error) return { outcome: 'sent', notice: null, stdout };
     const response = parseC4Response(stdout);
     if (isStructuredRejection(response)) {
       const { code, message } = response.error;
@@ -222,7 +240,7 @@ export async function forwardToC4({ channel, endpoint, content, priority, caps, 
   if (done) return done;
   if (!neverStarted(first.error)) {
     warn(`c4-receive failed, outcome unknown, not resending [group=${group}]: ${first.stderr || first.error.message}`);
-    return { outcome: 'unknown', notice: MAYBE_LOST };
+    return withGroup({ outcome: 'unknown', notice: MAYBE_LOST });
   }
   // c4-receive never started, so nothing was stored - retry once.
   warn(`c4-receive did not start, retrying in ${retryDelayMs}ms: ${first.error.message}`);
@@ -234,5 +252,7 @@ export async function forwardToC4({ channel, endpoint, content, priority, caps, 
     return retried;
   }
   warn(`c4-receive failed after retry, not resending [group=${group}]: ${second.stderr || second.error.message}`);
-  return { outcome: 'failed', notice: MAYBE_LOST };
+  // Neither attempt started: Core surely has nothing (the caller may forget
+  // the message, e.g. its skill-usage registration).
+  return withGroup({ outcome: 'failed', notice: MAYBE_LOST, ...(neverStarted(second.error) ? { neverStarted: true } : {}) });
 }

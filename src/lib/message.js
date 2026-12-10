@@ -38,6 +38,7 @@
 import { randomUUID } from 'crypto';
 import { extractWorkReferences, formatWorkReferenceContext } from './work-reference.js';
 import { formatConnectorPreference } from './connector-preference.js';
+import { formatSkillPreference } from './skill-preference.js';
 import { formatWfContext } from './wf-context.js';
 import { formatAnswerDepth } from './answer-depth.js';
 import { verifiedExcerptText } from './quote-excerpt.js';
@@ -171,6 +172,30 @@ function attrValue(v) {
   return String(v).replace(/[<>"\r\n\u2028\u2029]/g, '').trim();
 }
 
+// Same rule as delivery-session.js DELIVERY_SESSION_PATTERN (not imported:
+// delivery-session.js → session-group.js → this file would be a cycle).
+const DELIVERY_SESSION_NAME = /^svc-[a-z0-9][a-z0-9-]{0,47}$/;
+
+/**
+ * The <delivery-context> element for a message the bridge delivered to a
+ * declared session (#372, delivery-session.js): which session, and that the
+ * `reply via` DM is not this thread's to answer (Core refuses the send with
+ * CROSS_SESSION_OUTBOUND). Built only by the bridge, never from message text.
+ * '' when `session` is not a delivery session name.
+ */
+export function formatDeliveryContext(session) {
+  if (typeof session !== 'string' || !DELIVERY_SESSION_NAME.test(session)) return '';
+  // Workflows sessions (svc-wf-*) get the wf CLI step; any other allowed
+  // session gets a neutral line.
+  const how = session.startsWith('svc-wf-')
+    ? 'Take it with the wf CLI (wf task claim) and hand it back in wf;'
+    : 'Handle it with the tool or service it names;';
+  return `<delivery-context session="${session}" reply="none">`
+    + `The platform delivered this job to this dedicated session. ${how}`
+    + ' do not reply in this DM: its reply via address belongs to another session and the send is refused (CROSS_SESSION_OUTBOUND).'
+    + '</delivery-context>';
+}
+
 function formatContextLine(m) {
   const name = escapeXml(
        m.senderName
@@ -219,10 +244,14 @@ export const UNAVAILABLE_ATTACHMENT = '[附件无法获取]';
  * @param {Array}  [recent] - recent group messages used for `<group-context>`
  *                            (`<subconversation-context>` with opts.subConversation)
  * @param {object} [opts]   - { groupName, quotedContent, smartHint, receipt,
- *                              preferredConnectors, wfRef, quotedExcerpt,
+ *                              preferredConnectors, preferredSkills, wfRef, quotedExcerpt,
  *                              chatHistory, subConversation,
  *                              systemSender: { memberId? } | undefined,
- *                              senderMember: { kind:'human'|'agent', memberId } | undefined }
+ *                              senderMember: { kind:'human'|'agent', memberId } | undefined,
+ *                              deliverySession: string | undefined }
+ *                            `deliverySession` (set by the bridge only for a
+ *                            rerouted System Member message, #372) renders
+ *                            <delivery-context>.
  *                            `chatHistory` comes from forwarded.js
  *                            (chatHistoryOf).
  *                            `systemSender` is set by the bridge only for a
@@ -240,7 +269,8 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   const type = VALID_TYPES.has(rawType) ? rawType : 'dm';
   const {
     groupName, quotedContent, smartHint, orgId, orgName, receipt, systemSender,
-    senderMember, preferredConnectors, wfRef, answerDepth, quotedExcerpt, chatHistory, subConversation,
+    senderMember, preferredConnectors, preferredSkills, wfRef, answerDepth, quotedExcerpt, chatHistory, subConversation,
+    deliverySession,
   } = opts;
 
   const name = sender?.displayName || sender?.display_name || sender?.id || 'unknown';
@@ -345,6 +375,11 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   // above: typed text cannot produce it.
   const preference = formatConnectorPreference(preferredConnectors);
   if (preference) header += `${preference}\n`;
+  // Skill preference (OPENM-1396): the skills the user picked in the input
+  // box, from the `skills` context item. A preference, not a gate — see
+  // skill-preference.js. Structural for the same reason as above.
+  const skillPreference = formatSkillPreference(preferredSkills);
+  if (skillPreference) header += `${skillPreference}\n`;
   // Workflow context: which workflow / run / page of the workflows page the
   // user sent this from, from message metadata `wf_ref`. A hint only — the
   // workflows records stay authoritative (see wf-context.js). Structural for
@@ -355,6 +390,11 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   // medium (the default) renders nothing. See answer-depth.js.
   const depth = formatAnswerDepth(answerDepth);
   if (depth) header += `${depth}\n`;
+  // Delivery session (#372): set by the bridge only when it handed this
+  // System Member message to a declared session group instead of the
+  // conversation's own. Structural for the same reason as the elements above.
+  const deliveryContext = formatDeliveryContext(deliverySession);
+  if (deliveryContext) header += `${deliveryContext}\n`;
   const parts = [header];
 
   // A merged forward (chat history) is the message text, rendered last into the
