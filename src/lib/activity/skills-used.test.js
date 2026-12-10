@@ -383,6 +383,15 @@ test('merged turn: the lead is the earliest same-conversation message that has a
   resolveOf(host, S, e3);
   assert.equal(resolveOf(host, S2, e3).outcome.complete, false);
   assert.deepEqual(resolveOf(host, S3, e3).outcome, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+  // Three messages, msg2 and msg3 both replied (msg1 not) → msg2, the earliest with a reply, is the lead; msg3 is not.
+  host = makeHost();
+  mergedTurn(host, [userRec(inbound()), queued(inbound(S2)), skillRec('weekly-report'), queued(inbound(S3)), turnEnd()], { ids: [S, S2, S3] });
+  reply(host, S3, '7400000000000000003');
+  reply(host, S2, '7400000000000000002');
+  const e4 = readSkillTurn(S, { dir: host.stateDir }).scan.ended_at + REPLY_WAIT_MS + 1;
+  resolveOf(host, S, e4);
+  assert.deepEqual(resolveOf(host, S2, e4).outcome, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+  assert.equal(resolveOf(host, S3, e4).outcome.complete, false, 'msg3 replied too, but msg2 is earlier');
 });
 
 test('merged turn: msg2 inserted into a turn no registered message started (scheduler / other channel) → incomplete without waiting', () => {
