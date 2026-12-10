@@ -66,6 +66,15 @@ config:
 
 dependencies:
   - comm-bridge
+sandbox:
+  domains:
+    - openmax.com
+  dashboard_api:
+    - instance.read
+    - groups.counts
+    - usage.read
+    - action: schedules.read
+      scope: own_channel
 ---
 
 # Agent Skill
