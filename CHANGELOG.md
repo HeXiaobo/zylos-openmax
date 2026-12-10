@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Session group names come from Core instead of a hard-coded `openmax:` prefix (#387).** Agent-DM notices (dm-unseen) ask Core for the full group (`c4-db.js namespace ensure` once, then `session-group`), and in a component sandbox control notices are allowed for the namespace Core assigned. Core can bind a different namespace (`openmax-2`, ...); notices then reach the right group instead of the wrong one or being dropped. The lookup works on the host with any zylos-core 1.x and in a sandbox with zylos-core 1.1.0+; when Core cannot answer, the `openmax` prefix is used as before.
+
 ## [2.41.0] - 2026-12-10
 
 ### Summary
