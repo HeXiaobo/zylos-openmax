@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile as defaultExecFile } from 'node:child_process';
-import { isSandboxed, postSandboxHost, zylosDir } from './sandbox.js';
+import { isSandboxed, zylosDir } from './sandbox.js';
 
 export function readCoreSettings(home) {
   const root = home === undefined ? zylosDir(process.env, process.env.HOME || '') : path.join(home, 'zylos');
@@ -18,25 +18,12 @@ const TARGET_REQUIRED = /^(?:Error[: ]\s*)?(?:\[CONTROL_TARGET_REQUIRED\]|CONTRO
 // group. Migrated single-session Core accepts only origin.
 export async function enqueueControl(content, {
   execFile = defaultExecFile, nodeBin = process.execPath, controlPath, group,
-  sandboxed = isSandboxed(), postHost = postSandboxHost,
+  sandboxed = isSandboxed(),
   readSettings = readCoreSettings, label = 'control', log = () => {}, warn = () => {},
 }) {
-  if (sandboxed) {
-    if (typeof group !== 'string' || !group.startsWith('openmax:') ||
-        typeof content !== 'string' || !content.trim() || content.trimStart().startsWith('[KEYSTROKE]')) {
-      warn(`skipping ${label} control in sandbox: only plain OpenMax group notices are allowed`);
-      return false;
-    }
-    try {
-      const { status, body } = await postHost('/c4/control', { action: 'enqueue', group, content });
-      if (status === 200 && JSON.parse(body).exitCode === 0) {
-        log(`${label} control enqueued (delivery unconfirmed)`);
-        return true;
-      }
-      warn(`failed to enqueue ${label} control: sandbox gateway HTTP ${status}`);
-    } catch {
-      warn(`failed to enqueue ${label} control: invalid or unavailable sandbox gateway response`);
-    }
+  if (sandboxed && (typeof group !== 'string' || !group.startsWith('openmax:') ||
+      typeof content !== 'string' || !content.trim() || content.trimStart().startsWith('[KEYSTROKE]'))) {
+    warn(`skipping ${label} control in sandbox: only plain OpenMax group notices are allowed`);
     return false;
   }
 
@@ -56,8 +43,8 @@ export async function enqueueControl(content, {
     }
   });
 
-  const settings = readSettings();
-  const target = settings && Object.hasOwn(settings, 'session_mode')
+  const settings = sandboxed ? null : readSettings();
+  const target = sandboxed ? group : settings && Object.hasOwn(settings, 'session_mode')
     ? (settings.session_mode === 'single' ? 'origin' : group) : undefined;
   let error = await run(target);
   // A mode transition can require a group before config is updated. This
