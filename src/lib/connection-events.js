@@ -13,7 +13,7 @@
 import { getForOrg, postForOrg, apiPath } from './client.js';
 import { formatEndpoint } from './message.js';
 import { isSandboxed } from './sandbox.js';
-import { sessionGroupFromEndpoint } from './session-group.js';
+import { forwardToC4, readInboundCaps } from './c4-receive.js';
 import { capabilityHeaders, CAPABILITIES_HEADER_VALUE, acquireCapabilityHeaders } from './request-spec/capabilities.js';
 import {
   SIGNING_ERROR_CODES, SIGN_LOG_REDACT_KEYS, SIGN_TIMEOUT_MS, clientUpgradeError, errorCodeOf, signPath,
@@ -586,28 +586,39 @@ export async function sendOwnerReauthDm(orgConfig, info = {}, { post = postForOr
 }
 
 export async function enqueueOwnerSessionNotice(orgConfig, content, label, {
-  enqueue, resolveGroup, post = postForOrg, sandboxed = isSandboxed(), warn = () => {},
+  enqueue, receive = forwardToC4, readCaps = readInboundCaps, post = postForOrg,
+  sandboxed = isSandboxed(), warn = () => {},
 } = {}) {
   let reason = 'owner unavailable';
-  try {
-    const ownerId = orgConfig?.owner?.member_id;
-    if (orgConfig?.org_id && ownerId) {
-      reason = 'owner DM unavailable';
+  let conversationId;
+  const ownerId = orgConfig?.owner?.member_id;
+  if (orgConfig?.org_id && ownerId) {
+    reason = 'owner DM unavailable';
+    try {
       const conv = await post(orgConfig.org_id, apiPath('/conversations/dm'), { peer_member_id: ownerId });
-      const conversationId = conv?.id || conv?.conversation_id;
-      if (conversationId) {
-        const endpoint = formatEndpoint({ conversationId, endpointType: 'dm' });
-        reason = 'owner session group unavailable';
-        const group = await resolveGroup(sessionGroupFromEndpoint(endpoint));
-        reason = 'enqueue rejected';
-        if (await enqueue(content, group, label)) return true;
-      }
+      conversationId = conv?.id || conv?.conversation_id;
+    } catch {
+      // The owner DM can be unavailable while the organization is disconnected.
     }
-  } catch {
-    // The lookup or enqueue can fail while the organization is disconnected.
+  }
+  if (conversationId) {
+    let outcome;
+    try {
+      const caps = readCaps();
+      const endpoint = formatEndpoint({ conversationId, endpointType: caps.sessionGroup ? 'dm' : undefined });
+      ({ outcome } = await receive({ channel: 'openmax', endpoint, content, caps, noReply: true }));
+    } catch {
+      outcome = 'unknown';
+    }
+    if (outcome === 'sent' || outcome === 'stored') return true;
+    reason = `C4 outcome ${outcome}`;
+    if (outcome !== 'not_stored' && outcome !== 'no_group') {
+      warn(`Owner session notice ${label}: ${reason}; delivery unconfirmed`);
+      return false;
+    }
   }
   if (!sandboxed) return enqueue(content, 'origin', label);
-  warn(`failed to enqueue ${label} control: ${reason}`);
+  warn(`Owner session notice ${label} was not stored: ${reason}`);
   return false;
 }
 

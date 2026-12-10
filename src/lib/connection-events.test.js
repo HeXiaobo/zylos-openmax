@@ -29,48 +29,77 @@ test('browser notices require the originating organization, even with only one e
   assert.equal(browserNoticeOrg({ slug: 'acme', orgId: 'org-1' }, [org]), undefined);
 });
 
-test('owner session controls use the Core group for the triggering org owner DM in both modes', async () => {
+test('owner session notices resolve the triggering organization DM and accept sent or stored', async () => {
   for (const sandboxed of [false, true]) {
-    const calls = [];
-    const post = async (...args) => { calls.push(args); return { id: 'owner-chat' }; };
-    const resolveGroup = async (...args) => { calls.push(args); return 'openmax-2:dm-owner-chat'; };
-    const enqueue = async (...args) => { calls.push(args); return true; };
-    const org = { org_id: 'org-2', owner: { member_id: 'owner-2' } };
-    assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', { sandboxed, post, enqueue, resolveGroup }), true);
-    assert.deepEqual(calls, [
-      ['org-2', '/api/v1/conversations/dm', { peer_member_id: 'owner-2' }],
-      ['dm-owner-chat'],
-      ['notice', 'openmax-2:dm-owner-chat', 'label'],
-    ]);
+    for (const outcome of ['sent', 'stored']) {
+      const calls = [];
+      const post = async (...args) => { calls.push(args); return { id: 'owner-chat' }; };
+      const receive = async (msg) => { calls.push(msg); return { outcome }; };
+      const org = { org_id: 'org-2', owner: { member_id: 'owner-2' } };
+      const caps = { sessionGroup: true };
+      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+        sandboxed, post, receive, readCaps: () => caps,
+        enqueue: () => assert.fail('unexpected Origin fallback'),
+        warn: () => assert.fail('unexpected warning'),
+      }), true);
+      assert.deepEqual(calls, [
+        ['org-2', '/api/v1/conversations/dm', { peer_member_id: 'owner-2' }],
+        { channel: 'openmax', endpoint: 'owner-chat|type:dm', content: 'notice', caps, noReply: true },
+      ]);
+    }
   }
 });
 
-test('owner session control routing falls back only outside the sandbox', async () => {
+test('owner session notices fall back only when delivery was ruled out and outside the sandbox', async () => {
   for (const sandboxed of [false, true]) {
-    for (const stage of ['no owner', 'no DM', 'lookup error', 'group error', 'enqueue rejected', 'enqueue error']) {
+    for (const stage of ['no owner', 'no DM', 'lookup error', 'not_stored', 'no_group']) {
       const reason = `${sandboxed ? 'sandbox' : 'host'}: ${stage}`;
-      const groups = [];
+      const calls = [];
       const warnings = [];
       const org = { org_id: 'org-2', owner: stage === 'no owner' ? undefined : { member_id: 'owner-2' } };
       const post = async () => {
         if (stage === 'lookup error') throw new Error('unavailable');
         return stage === 'no DM' ? {} : { conversation_id: 'owner-chat' };
       };
-      const resolveGroup = async localGroup => {
-        if (stage === 'group error') throw new Error('unavailable');
-        return `openmax-2:${localGroup}`;
+      const receive = async () => {
+        calls.push('receive');
+        return { outcome: stage };
       };
-      const enqueue = async (_content, group) => {
-        groups.push(group);
-        if (group === 'origin') return true;
-        if (stage === 'enqueue error') throw new Error('unavailable');
-        return false;
+      const enqueue = async (...args) => {
+        calls.push(args);
+        return true;
       };
       const warn = message => warnings.push(message);
-      const expectsDm = stage.startsWith('enqueue');
-      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', { sandboxed, post, enqueue, resolveGroup, warn }), !sandboxed, reason);
-      assert.deepEqual(groups, [...(expectsDm ? ['openmax-2:dm-owner-chat'] : []), ...(sandboxed ? [] : ['origin'])], reason);
+      const expectsDm = stage === 'not_stored' || stage === 'no_group';
+      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+        sandboxed, post, enqueue, receive, readCaps: () => ({ sessionGroup: false }), warn,
+      }), !sandboxed, reason);
+      assert.deepEqual(calls, [...(expectsDm ? ['receive'] : []), ...(sandboxed ? [] : [['notice', 'origin', 'label']])], reason);
       assert.equal(warnings.length, sandboxed ? 1 : 0, reason);
+    }
+  }
+});
+
+test('owner session notices with an unconfirmed result only warn once in either mode', async () => {
+  for (const sandboxed of [false, true]) {
+    for (const outcome of ['uncertain', 'unknown', 'failed', 'throw']) {
+      let calls = 0;
+      const warnings = [];
+      const org = { org_id: 'org-2', owner: { member_id: 'owner-2' } };
+      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+        sandboxed,
+        post: async () => ({ id: 'owner-chat' }),
+        readCaps: () => ({ sessionGroup: true }),
+        receive: async () => {
+          calls += 1;
+          if (outcome === 'throw') throw new Error('unavailable');
+          return { outcome };
+        },
+        enqueue: () => assert.fail('unexpected Origin fallback'),
+        warn: message => warnings.push(message),
+      }), false, outcome);
+      assert.equal(calls, 1, outcome);
+      assert.equal(warnings.length, 1, outcome);
     }
   }
 });

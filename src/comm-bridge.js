@@ -181,18 +181,15 @@ function warn(...a) { console.warn(LOG_PREFIX, ...a); }
 
 const coreSessionGroups = createCoreSessionGroups({ execFile, warn });
 
-async function enqueueSessionNotice(content, group, label, warnNotice = warn) {
+async function enqueueSessionNotice(content, group, label) {
   const namespace = isSandboxed() ? await coreSessionGroups.namespace() : undefined;
-  return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, namespace, label, log, warn: warnNotice });
+  return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, namespace, label, log, warn });
 }
 
 function notifyOwnerSession(orgConfig, content, label) {
-  const sandboxed = isSandboxed();
   return enqueueOwnerSessionNotice(orgConfig, content, label, {
-    enqueue: (text, group, noticeLabel) =>
-      enqueueSessionNotice(text, group, noticeLabel, sandboxed ? () => {} : warn),
-    resolveGroup: coreSessionGroups.fullGroup,
-    sandboxed, warn,
+    enqueue: enqueueSessionNotice,
+    warn,
   });
 }
 
