@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import {
   registerSkillTurn, readSkillTurn, writeSkillTurn, advanceScan, finalizeScan, decideReport,
-  followable, startFollow, advanceFollow, taskNotifications, MAX_FOLLOWUP_TURNS,
+  followable, startFollow, advanceFollow, taskNotifications, MAX_FOLLOWUP_TURNS, resolveTurnOutcome,
 } from './skills-used.js';
 import { encodeProjectDir } from './collector.js';
 import { createRunStore } from './run-store.js';
@@ -559,16 +559,16 @@ test('a v2 registration (written before this version) is never followed', () => 
 
 // --- ③ merged turn with no skill used -----------------------------------------
 
-test('merged turn (two messages in one input) with no skill used → complete, 0 skills, for every message in it', () => {
+test('merged turn (two messages of the conversation in one input) with no skill used → the first complete 0; the one batched behind it gets no ③ waiver', () => {
   const host = makeHost();
   appendLog(host, [userRec('older turn'), turnEnd()]);
   assert.equal(register(host, { id: S }), true);
   assert.equal(register(host, { id: S2 }), true);
   appendLog(host, [userRec(`${inbound(S2)}\n${inbound(S)}`), sendRec(S), turnEnd()]);
-  for (const id of [S, S2]) {
-    const { reg } = advance(host, id);
-    assert.deepEqual(finalizeScan(reg, { runStore: runStore(host) }), { complete: true, skillIds: [], reasons: [] }, id);
-  }
+  const { reg: first } = advance(host, S2);
+  assert.deepEqual(finalizeScan(first, { runStore: runStore(host) }), { complete: true, skillIds: [], reasons: [] });
+  const { reg: batched } = advance(host, S);
+  assert.deepEqual(finalizeScan(batched, { runStore: runStore(host) }), { complete: false, skillIds: [], reasons: ['merged_input'] });
 });
 
 test('the 17:32 case: a background notification absorbed into the user\'s turn, no skill used → complete, 0 skills', () => {
@@ -599,8 +599,8 @@ test('a message absorbed mid-turn whose turn start was not read (skills before i
   assert.deepEqual(finalizeScan(reg, { runStore: runStore(host) }).reasons, ['merged_input']);
 });
 
-test('a message absorbed mid-turn: a skill used in the same turn before it arrived (start read) → stays incomplete; none → complete 0', () => {
-  for (const [pre, complete] of [[[skillRec('weekly-report')], false], [[sendRec(S2)], true]]) {
+test('a message absorbed mid-turn (start read): incomplete whether or not a skill was used before it — an inserted message gets no ③ waiver', () => {
+  for (const [pre, complete] of [[[skillRec('weekly-report')], false], [[sendRec(S2)], false]]) {
     const host = makeHost();
     appendLog(host, [userRec('older turn'), turnEnd()]);
     assert.equal(register(host), true);
@@ -844,4 +844,76 @@ test('without a session group, a turn_end in another log does not make this log\
   const out = finalizeScan(reg, { runStore: runStore(host) });
   assert.equal(out.complete, false, 'not waived as a whole turn with no skill');
   assert.deepEqual(out.reasons, ['merged_input']);
+});
+
+// --- merged turns (Mia 12-10) with ③ and follow-ups ---------------------------------
+
+const OTHER_CONV = 'cv-dm-1734-other';
+const inboundOther = (id) => inbound(id).replaceAll(CONV, OTHER_CONV);
+const queued = (prompt) => ({ type: 'attachment', timestamp: ts(), uuid: `q${clock}`, attachment: { type: 'queued_command', commandMode: 'prompt', prompt } });
+
+test('③ still waives the first message when another conversation\'s message entered a turn that used no skill; that message gets none', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  assert.equal(register(host, { id: S }), true);
+  assert.equal(registerSkillTurn({
+    sourceMessageId: S2, conversationId: OTHER_CONV, orgId: ORG, memberId: AGENT, selectedSkillIds: [PICK],
+    dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir, now: clock,
+  }), true);
+  appendLog(host, [userRec(inbound()), sendRec(), queued(inboundOther(S2)), turnEnd()]);
+  const { reg } = advance(host, S);
+  assert.deepEqual(finalizeScan(reg, { runStore: runStore(host) }), { complete: true, skillIds: [], reasons: [] });
+  const { reg: other } = advance(host, S2);
+  assert.equal(other.scan.whole_turn, true, 'its turn\'s start was read');
+  assert.deepEqual(resolveTurnOutcome(other, { dir: host.stateDir, now: other.scan.ended_at, runStore: runStore(host) }).outcome,
+    { complete: false, skillIds: [], reasons: ['merged_input'] });
+});
+
+test('merged turn with background work: nobody leads the first report; the first message is followed and re-reported with every skill of the unit; the inserted one is never followed', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  assert.equal(register(host, { id: S }), true);
+  assert.equal(register(host, { id: S2 }), true);
+  appendLog(host, [userRec(inbound()), sendRec(), queued(inbound(S2)), bgAgent(BG_A), skillRec('行程方案规划'), sendRec(S2), turnEnd()]);
+  const { reg } = advance(host, S);
+  const { reg: reg2 } = advance(host, S2);
+  fs.writeFileSync(path.join(host.stateDir, `${S}.reply`), JSON.stringify({ reply_message_id: REPLY }));
+  fs.writeFileSync(path.join(host.stateDir, `${S2}.reply`), JSON.stringify({ reply_message_id: '791234500000000099' }));
+  const first = resolveTurnOutcome(reg, { dir: host.stateDir, now: clock, runStore: runStore(host) });
+  assert.deepEqual(first.outcome, { complete: false, skillIds: [], reasons: ['deferred_work'] });
+  assert.deepEqual(reg.scan.members, [S2]);
+  assert.equal(followable(reg, { runStore: runStore(host) }), true);
+  const second = resolveTurnOutcome(reg2, { dir: host.stateDir, now: clock, runStore: runStore(host) });
+  assert.deepEqual(second.outcome, { complete: false, skillIds: [], reasons: ['deferred_work', 'merged_input'] });
+  assert.deepEqual(reg2.scan.reasons, ['deferred_work'], 'the background call started after it is in its own scan too');
+  assert.equal(followable(reg2, { runStore: runStore(host) }), false, 'an inserted message is not followed');
+  follow(host, reg);
+  appendLog(host, [idleWake(BG_A), sendRec(), turnEnd()]);
+  assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] }, 'the skill used after the insertion counts for the first message');
+});
+
+test('a batched first message is followed despite its run\'s merged_turn notice (waived for the lead)', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  assert.equal(register(host, { id: S }), true);
+  appendLog(host, [userRec(`${inbound()}\n${inbound(S2)}`), sendRec(), bgAgent(BG_A), turnEnd()]);
+  const { reg } = advance(host, S);
+  const store = runStore(host);
+  store.writeActive({ v: 1, by_conversation: { [CONV]: ['r_00001735'] }, gate: {}, unregistered: {} });
+  store.writeRun({ run_id: 'r_00001735', source_message_id: S, status_only: false, events: [{ kind: 'notice', code: 'merged_turn' }] });
+  assert.deepEqual(finalizeScan(reg, { runStore: store }).reasons, ['deferred_work']);
+  assert.equal(followable(reg, { runStore: store }), true);
+});
+
+test('a same-conversation message queued into a later wake-up turn is not part of the first turn\'s unit: the follow-up treats it as another input, and it stays incomplete without waiting', () => {
+  const host = makeHost();
+  const { reg } = firstTurn(host, BG_FIRST);
+  follow(host, reg);
+  assert.equal(register(host, { id: S2, selected: [PICK] }), true);
+  appendLog(host, [idleWake(BG_A), queued(inbound(S2)), skillRec('行程方案规划'), sendRec(S2), turnEnd()]);
+  assert.equal(tickFollow(host).follow.abandoned, 'merged_input', 'a skill in a shared wake-up turn cannot be credited');
+  const { reg: reg2 } = advance(host, S2);
+  assert.equal(reg2.scan.merged, true);
+  assert.deepEqual(resolveTurnOutcome(reg2, { dir: host.stateDir, now: reg2.scan.ended_at, runStore: runStore(host) }),
+    { action: 'go', outcome: { complete: false, skillIds: [], reasons: ['merged_input'] } });
 });
