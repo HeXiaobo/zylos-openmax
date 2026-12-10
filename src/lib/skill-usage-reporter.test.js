@@ -552,7 +552,7 @@ const bodyOf = (puts, id) => puts.find((p) => p.body.source_message_id === id)?.
 test('merged turn, only msg1 replied → msg1 complete with the turn\'s skills; msg2 not reported', async () => {
   const host = makeHost();
   const clockRef = { t: Date.now() };
-  mergedTurn(host, queuedTurn(), { t: clockRef.t, selected: { [S2]: ['local:weekly-report'] }, replies: { [S]: REPLY } });
+  mergedTurn(host, queuedTurn(), { t: clockRef.t, selected: { [S]: ['local:weekly-report'], [S2]: ['local:weekly-report'] }, replies: { [S]: REPLY } });
   const { r, puts } = reporter(host, { clockRef });
   await r.tick();
   assert.deepEqual(bodyOf(puts, S), { source_message_id: S, reply_message_id: REPLY, complete: true, skill_ids: ['local:weekly-report'] });
@@ -583,7 +583,7 @@ test('merged turn, only msg2 replied → after the reply wait msg2 is the lead: 
 test('merged turn, both replied → msg1 complete; msg2 (picked skills) complete:false on its own reply — one PUT per message', async () => {
   const host = makeHost();
   const clockRef = { t: Date.now() };
-  mergedTurn(host, queuedTurn(), { t: clockRef.t, selected: { [S2]: ['local:weekly-report'] }, replies: { [S]: REPLY, [S2]: REPLY2 } });
+  mergedTurn(host, queuedTurn(), { t: clockRef.t, selected: { [S]: ['local:weekly-report'], [S2]: ['local:weekly-report'] }, replies: { [S]: REPLY, [S2]: REPLY2 } });
   const { r, puts } = reporter(host, { clockRef });
   await r.tick();
   await r.tick();
@@ -619,4 +619,17 @@ test('merged turn: a message of another conversation never becomes the lead; the
   await r.tick();
   assert.equal(puts.length, 1, 'msg1 without a reply: dropped, and no lead handed to msg2');
   assert.deepEqual(fs.readdirSync(host.dir), []);
+});
+
+test('merged turn: msg2 picked a skill msg1 did not → nobody leads; both replied messages report complete:false', async () => {
+  const host = makeHost();
+  const clockRef = { t: Date.now() };
+  mergedTurn(host, queuedTurn(), {
+    t: clockRef.t, selected: { [S]: ['local:other-pick'], [S2]: ['local:other-pick', 'local:weekly-report'] }, replies: { [S]: REPLY, [S2]: REPLY2 },
+  });
+  const { r, puts } = reporter(host, { clockRef });
+  await r.tick();
+  await r.tick();
+  assert.deepEqual(bodyOf(puts, S), { source_message_id: S, reply_message_id: REPLY, complete: false, skill_ids: [] });
+  assert.deepEqual(bodyOf(puts, S2), { source_message_id: S2, reply_message_id: REPLY2, complete: false, skill_ids: [] });
 });

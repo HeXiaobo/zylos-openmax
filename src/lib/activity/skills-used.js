@@ -61,7 +61,10 @@
  * the earliest later one with a reply. The lead is reported as any turn is
  * (its own picks decide `delegated`, its own activity run `status_only`; the
  * run's merged_turn notice is waived); every other message of the turn is
- * incomplete (`merged_input`). The first message's registration names the
+ * incomplete (`merged_input`). Nobody leads when another message of the unit
+ * picked a skill the lead did not pick (`merged_picks`): the page compares
+ * the list with the lead message's own picks only, and K3 has no field for
+ * the union. The first message's registration names the
  * lead and leaves each later one a verdict file (<id>.merged); a later
  * message waits for it at most MERGE_WAIT_MS after its turn_end. Each report
  * carries the message's own source and reply ids. A turn that is incomplete
@@ -945,6 +948,7 @@ export function finalizeScan(reg, { runStore, verdict } = {}) {
   const ids = Array.isArray(turn.ids) ? turn.ids : [];
   const reasons = [...(Array.isArray(turn.reasons) ? turn.reasons : [])];
   if (scan.merged === true && !lead && !reasons.includes('merged_input')) reasons.push('merged_input');
+  if (scan.merged !== true && scan.merged_reason && !reasons.includes(scan.merged_reason)) reasons.push(scan.merged_reason);
   if (reg.runtime === 'claude') {
     const waiveMergedTurn = lead || (scan.merged !== true && (scan.members || []).length > 0);
     for (const r of activityReasons({
@@ -992,7 +996,9 @@ function mayStillLead(reg, dir) {
  * known: itself when it has a reply, else (REPLY_WAIT_MS after the turn_end)
  * the earliest later message with one. Each later message that is registered
  * gets a verdict file (lead or not); the lead's carries the turn's skills and
- * reasons. A turn already incomplete needs no reply: nobody leads it. Written
+ * reasons. When another message of the unit picked a skill the lead did not
+ * pick, nobody leads and the first message is incomplete (`merged_picks`).
+ * A turn already incomplete needs no reply: nobody leads it. Written
  * once (scan.merged_settled).
  * @returns {boolean} false while the lead cannot be named yet
  */
@@ -1008,6 +1014,17 @@ function settleMergedHead(reg, { dir, now }) {
     } else {
       if (now - scan.ended_at < REPLY_WAIT_MS) return false;
       lead = scan.members.find((m) => readFirstReply(m, { dir })) || null;
+    }
+  }
+  // Every pick of the unit must be one the lead itself picked: the page compares
+  // the lead's list with the lead message's own picks only (K3 has no field for
+  // the union), so another message's extra pick would be shown wrongly — no lead.
+  if (lead) {
+    const picksOf = (id) => (id === reg.source_message_id ? reg.selected_skill_ids : readSkillTurn(id, { dir })?.selected_skill_ids) || [];
+    const own = picksOf(lead);
+    if ([reg.source_message_id, ...scan.members].some((id) => picksOf(id).some((k) => !own.includes(k)))) {
+      lead = null;
+      scan.merged_reason = 'merged_picks';
     }
   }
   for (const m of scan.members) {
