@@ -24,10 +24,10 @@ import { createAttribution } from './attribution.js';
 import { createCollector, readRuntimeName } from './collector.js';
 import { createThrottledLogger } from './throttled-log.js';
 import TaskRegistry from '../task-registry.js';
-import { newRunId, formatMarker } from './marker.js';
+import { newRunId, formatMarker, readSpillHead } from './marker.js';
 import { isVisibleTool } from './present.js';
 import {
-  EMIT_TICK_MS, POLL_INTERVAL_MS, DISCOVERY_INTERVAL_MS, RUN_FILE_RETENTION_MS, SPILL_READ_BYTES,
+  EMIT_TICK_MS, POLL_INTERVAL_MS, DISCOVERY_INTERVAL_MS, RUN_FILE_RETENTION_MS,
   REPLY_REF_WINDOW_MS, REPLY_SKIP_SLACK_MS, CONTINUATION_HOLD_MS, CONTINUATION_HOLD_MAX_MS,
 } from './constants.js';
 
@@ -225,21 +225,6 @@ export function createActivity({
     if (claim?.state === 'pending') return 'unknown';
     if (store.formCardExists(run.run_id)) return 'card';
     return 'none';
-  }
-
-  function readSpillHead(p) {
-    if (!/comm-bridge\/attachments\/conv-\d+\/message\.txt$/.test(p)) return null;
-    let fd;
-    try {
-      fd = fs.openSync(p, 'r');
-      const buf = Buffer.alloc(SPILL_READ_BYTES);
-      const n = fs.readSync(fd, buf, 0, SPILL_READ_BYTES, 0);
-      return buf.subarray(0, n).toString('utf8');
-    } catch {
-      return null;
-    } finally {
-      if (fd !== undefined) try { fs.closeSync(fd); } catch {}
-    }
   }
 
   /** A fresh run record (registerRun and continuation runs share it). */

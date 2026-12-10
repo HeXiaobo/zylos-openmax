@@ -28,7 +28,8 @@
  *   - the runtime is not Claude Code (Codex has no Skill tool);
  *   - another input entered the turn that is not a message of the same
  *     conversation (another conversation or channel, a scheduler / system
- *     input, a spilled message whose conversation is only in its file,
+ *     input, a spilled message whose spill file does not name this
+ *     conversation or cannot be read,
  *     another task's wake-up, a second `user` input before the turn_end);
  *   - the inbound was merged into another message's turn and is not its lead
  *     (below);
@@ -108,7 +109,7 @@ import path from 'path';
 import { RUNTIME_DIR } from '../session.js';
 import { parseClaudeRecord } from './adapters/claude-jsonl.js';
 import { encodeProjectDir, readRuntimeName } from './collector.js';
-import { endpointSourceMessageId } from './marker.js';
+import { endpointSourceMessageId, messageContextFromSpillHead, readSpillHead, sourceMessageIdFromSpillHead } from './marker.js';
 import { createRunStore } from './run-store.js';
 import { SOURCE_MESSAGE_ID_RE, MAX_TRACKED_LOGS, MAX_LINE_BYTES } from './constants.js';
 import { isSystemSkillDir } from './system-skills.js';
@@ -513,14 +514,30 @@ const namesSource = (ev, id) => ev?.t === 'input' && Array.isArray(ev.segments) 
  * The message id of a segment from the turn's own conversation (its
  * message-context names `conversationId` and its reply-via line is openmax),
  * else null: another conversation or channel, a scheduler / system input, or a
- * spilled message (its conversation is only in the spill file).
+ * spilled message whose spill file does not name this conversation (or cannot
+ * be read). A spilled message's <message-context> is only in its spill file:
+ * C4 spills any input over 800 characters and keeps a 100-character preview,
+ * so in practice every OpenMax DM reaches the log spilled (OPENM-1740).
  */
 function sameConversationMessage(seg, conversationId) {
   const ctx = seg?.ctx || {};
-  if (!conversationId || ctx.spillConvId != null || ctx.convAttr !== conversationId) return null;
+  if (!conversationId) return null;
   const rv = ctx.replyVia;
   if (!rv || rv.channel !== 'openmax') return null;
-  const id = ctx.sourceMessageId || endpointSourceMessageId(rv.endpoint);
+  const viaId = endpointSourceMessageId(rv.endpoint);
+  let conv = ctx.convAttr;
+  let sid = ctx.sourceMessageId;
+  if (ctx.spillConvId != null) {
+    const head = readSpillHead(ctx.spillPath);
+    conv = head ? messageContextFromSpillHead(head) : null;
+    sid = head ? sourceMessageIdFromSpillHead(head) : null;
+    // The file must be this message's: its header names the reply-via line's
+    // msg: id. The TRUNCATED line is plain text in the input, so a file only
+    // counts when both ids are there and agree (else another input's file).
+    if (!sid || !viaId || sid !== viaId) return null;
+  }
+  if (conv !== conversationId) return null;
+  const id = sid || viaId;
   return validMessageId(id) ? id : null;
 }
 
@@ -726,8 +743,9 @@ function notePreAnchor(scan, ev, ctx) {
  * first message (first segment of the turn-starting `user` input) records the
  * later ones in `members`, in order, and keeps every skill of the turn; a
  * later one is `merged` (its outcome comes from the first message's verdict,
- * settleMergedHead). Any other input in the turn — another conversation, a
- * spilled message, a scheduler / system input, another task's wake-up, a
+ * settleMergedHead). A spilled message's conversation is read from its spill
+ * file. Any other input in the turn — another conversation, a spilled
+ * message whose file is unreadable, a scheduler / system input, another task's wake-up, a
  * second `user` input — is `merged_input`.
  * `known(name)` (buildSkillIdMap): whether an unresolved Skill name is a skill
  * of this host at all; without it every unresolved name counts.
