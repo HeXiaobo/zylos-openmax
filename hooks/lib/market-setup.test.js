@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PREFIX, marketMode, setupMarket, teardownMarket } from './market-setup.js';
+import { PREFIX, marketMode, readSetupPending, runPendingSetup, setupMarket, teardownMarket } from './market-setup.js';
+import { checkStandaloneGuard } from '../../src/market/guard.js';
+import { SETUP_PENDING_FILE } from '../../src/market/config.js';
+import { installShards } from '../../src/market/hooks/lib/shards.js';
+import { provisionDashboardKey } from '../../src/market/hooks/lib/dashboard-key.js';
 
 function zylosHome(market) {
   const zylosDir = fs.mkdtempSync(path.join(os.tmpdir(), 'market-setup-'));
@@ -55,12 +59,118 @@ test('setup is skipped when market.mode is off', async () => {
   assert.match(f.logs.join('\n'), /market\.mode is off/);
 });
 
-test('setup is skipped while the standalone client is present', async () => {
+test('standalone client present: built-in skills still installed, shards and key deferred to setup-pending.json (cws-marketplace #158)', async () => {
   const h = zylosHome(null);
   const f = fakes({ blocked: true });
   assert.equal(await setupMarket({ ...h, ...f.deps }), 'guarded');
-  assert.deepEqual(f.calls, ['guard', ['builtinSkip', 'skipped-standalone-client', h.dataDir]]);
-  assert.match(f.logs.join('\n'), /standalone om-marketplace-client present.*market-setup\.js/);
+  assert.deepEqual(f.calls, ['guard', ['builtins', path.join(h.zylosDir, '.claude', 'skills'), h.dataDir]],
+    'built-in skills installed; no builtinSkip, no shards, no Dashboard key');
+  assert.deepEqual(readSetupPending(h.dataDir).guard, ['standalone_installed']);
+  assert.equal(fs.statSync(path.join(h.dataDir, SETUP_PENDING_FILE)).mode & 0o777, 0o600);
+  assert.match(f.logs.join('\n'), /superseded by the market module built into openmax.*zylos remove om-marketplace-client.*Within 10 minutes/);
+});
+
+test('standalone client already removed but its pm2 process left over: the hook says to delete the pm2 process, not to run zylos remove (cws-marketplace #158)', async () => {
+  const h = zylosHome(null);
+  const f = fakes();
+  const guard = async () => ({ blocked: true, reasons: [{ code: 'standalone_pm2_process', detail: 'pm2 status stopped' }], skipped: [] });
+  assert.equal(await setupMarket({ ...h, ...f.deps, guard }), 'guarded');
+  const out = f.logs.join('\n');
+  assert.match(out, /delete its leftover pm2 process with `pm2 delete zylos-om-marketplace-client`/);
+  assert.doesNotMatch(out, /zylos remove/);
+  assert.deepEqual(readSetupPending(h.dataDir).guard, ['standalone_pm2_process']);
+});
+
+test('upgrade with the standalone client installed (real guard and real built-in skills): expert-builder and skill-builder land (cws-marketplace #158)', async () => {
+  const h = zylosHome(null);
+  fs.mkdirSync(path.join(h.zylosDir, '.zylos'), { recursive: true });
+  fs.writeFileSync(path.join(h.zylosDir, '.zylos', 'components.json'), JSON.stringify({ 'om-marketplace-client': { version: '0.13.0' } }));
+  const f = fakes();
+  const { builtins, builtinSkip, guard, ...deps } = f.deps;
+  const realGuard = (o) => checkStandaloneGuard({ ...o, pm2: { status: async () => 'online' }, lockHolder: () => null });
+  assert.equal(await setupMarket({ ...h, ...deps, guard: realGuard }), 'guarded');
+  for (const name of ['expert-builder', 'skill-builder']) {
+    assert.ok(fs.existsSync(path.join(h.zylosDir, '.claude', 'skills', name, 'SKILL.md')), name);
+  }
+  const doc = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'builtin-skills.json'), 'utf8'));
+  assert.deepEqual(Object.values(doc.skills).map((s) => s.state), ['installed', 'installed']);
+  assert.deepEqual(f.calls, [], 'shards and Dashboard key not touched while the standalone client is present');
+  assert.deepEqual(readSetupPending(h.dataDir).guard, ['standalone_installed', 'standalone_pm2_process']);
+  assert.match(f.logs.join('\n'), /`zylos remove om-marketplace-client` \(needs the owner's OK\); then delete its leftover pm2 process with `pm2 delete zylos-om-marketplace-client`/);
+});
+
+test('a setup that completes clears setup-pending.json', async () => {
+  const h = zylosHome(null);
+  assert.equal(await setupMarket({ ...h, ...fakes({ blocked: true }).deps }), 'guarded');
+  assert.ok(readSetupPending(h.dataDir));
+  assert.equal(await setupMarket({ ...h, ...fakes().deps }), 'done');
+  assert.equal(readSetupPending(h.dataDir), null);
+});
+
+test('runPendingSetup: nothing pending does nothing', async () => {
+  const h = zylosHome(null);
+  let called = 0;
+  assert.equal(await runPendingSetup({ env: h.env, dataDir: h.dataDir, setup: async () => { called++; return 'done'; } }), null);
+  assert.equal(called, 0);
+});
+
+test('runPendingSetup: after the standalone client is gone, the deferred shards and key are set up and the file cleared (cws-marketplace #158)', async () => {
+  const h = zylosHome(null);
+  const guarded = fakes({ blocked: true });
+  await setupMarket({ ...h, ...guarded.deps });
+  const clear = fakes();
+  const logs = [];
+  const r = await runPendingSetup({ env: h.env, dataDir: h.dataDir, log: (l) => logs.push(l), setup: (o) => setupMarket({ ...h, ...clear.deps, ...o }) });
+  assert.equal(r, 'done');
+  assert.deepEqual(clear.calls, ['guard', ['builtins', path.join(h.zylosDir, '.claude', 'skills'), h.dataDir], ['shards', h.zylosDir], ['key', h.dataDir]]);
+  assert.equal(readSetupPending(h.dataDir), null);
+  assert.match(logs.join('\n'), /finishing the market setup deferred/);
+});
+
+test('runPendingSetup: the real shard step failing (returns false, does not throw) keeps the file; setup is not done (cws-marketplace #158)', async () => {
+  const h = zylosHome(null);
+  await setupMarket({ ...h, ...fakes({ blocked: true }).deps });
+  const f = fakes();
+  const { shards: _s, ...deps } = f.deps;
+  // The real installShards: no zylos registry and a hook sync that adds nothing, so it reports failure by returning
+  // false.
+  const r = await runPendingSetup({ env: h.env, dataDir: h.dataDir, log: f.deps.log, error: f.deps.error,
+    setup: (o) => setupMarket({ ...h, ...deps, shards: (so) => installShards({ ...so, sync: () => {} }), ...o }) });
+  assert.notEqual(r, 'done');
+  assert.ok(readSetupPending(h.dataDir), 'setup-pending.json kept for the next start');
+  assert.match(f.errors.join('\n'), /template shards not set up/);
+  assert.match(f.errors.join('\n'), /deferred setup not finished \(incomplete\); it is tried again at the next start/);
+});
+
+test('runPendingSetup: the real Dashboard key step returning failed keeps the file; setup is not done (cws-marketplace #158)', async () => {
+  const h = zylosHome(null);
+  await setupMarket({ ...h, ...fakes({ blocked: true }).deps });
+  // Session groups in use and a zylos-core new enough, but no Dashboard api-key.js script: the real
+  // provisionDashboardKey reports 'failed' and does not throw.
+  fs.mkdirSync(path.join(h.zylosDir, '.zylos'), { recursive: true });
+  fs.writeFileSync(path.join(h.zylosDir, '.zylos', 'config.json'), JSON.stringify({ session_mode: 'single' }));
+  const run = () => ({ status: 0, stdout: '1.2.0\n', stderr: '' });
+  const f = fakes();
+  const { dashboardKey: _k, ...deps } = f.deps;
+  let keyResult;
+  const r = await runPendingSetup({ env: h.env, dataDir: h.dataDir, log: f.deps.log, error: f.deps.error,
+    setup: (o) => setupMarket({ ...h, ...deps, dashboardKey: async (ko) => (keyResult = await provisionDashboardKey({ ...ko, run })), ...o }) });
+  assert.equal(keyResult, 'failed', f.errors.join('\n'));
+  assert.notEqual(r, 'done');
+  assert.ok(readSetupPending(h.dataDir), 'setup-pending.json kept for the next start');
+  assert.match(f.errors.join('\n'), /Dashboard API key not set up/);
+});
+
+test('runPendingSetup: a setup that throws keeps the file; it never throws', async () => {
+  const h = zylosHome(null);
+  await setupMarket({ ...h, ...fakes({ blocked: true }).deps });
+  const bad = fakes({ shardsThrow: true });
+  assert.equal(await runPendingSetup({ env: h.env, dataDir: h.dataDir, log: () => {}, error: () => {}, setup: (o) => setupMarket({ ...h, ...bad.deps, ...o }) }), 'failed');
+  assert.ok(readSetupPending(h.dataDir));
+  const errors = [];
+  assert.equal(await runPendingSetup({ env: h.env, dataDir: h.dataDir, log: () => {}, error: (l) => errors.push(l), setup: async () => { throw new Error('kaboom'); } }), 'failed');
+  assert.match(errors.join('\n'), /deferred setup failed \(kaboom\)/);
+  assert.ok(readSetupPending(h.dataDir));
 });
 
 test('setup installs the real built-in skills into <zylosDir>/.claude/skills and records them', async () => {
@@ -119,7 +229,7 @@ test('teardown never throws', async () => {
   assert.match(g.logs.join('\n'), /pre-uninstall: builtin skills: gone wrong/);
 });
 
-test('setup with market.mode off or the standalone client records the real built-in skills as skipped, keeping earlier hashes', async () => {
+test('setup with market.mode off records the real built-in skills as skipped, keeping earlier hashes; the standalone client no longer skips them (cws-marketplace #158)', async () => {
   const h = zylosHome(null);
   const f = fakes();
   const { builtins, builtinSkip, ...deps } = f.deps;
@@ -127,12 +237,12 @@ test('setup with market.mode off or the standalone client records the real built
   assert.equal(await setupMarket({ ...h, ...deps }), 'done');
   const files = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'builtin-skills.json'), 'utf8')).skills['expert-builder'].files;
   const guarded = fakes({ blocked: true });
-  const { builtinSkip: _g, ...gdeps } = guarded.deps;
+  const { builtinSkip: _g, builtins: _b, ...gdeps } = guarded.deps;
   assert.equal(await setupMarket({ ...h, ...gdeps }), 'guarded');
   let doc = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'builtin-skills.json'), 'utf8'));
-  assert.deepEqual(Object.values(doc.skills).map((s) => s.state), ['skipped-standalone-client', 'skipped-standalone-client']);
+  assert.ok(Object.values(doc.skills).every((s) => !s.state.startsWith('skipped')), JSON.stringify(doc.skills));
   assert.deepEqual(doc.skills['expert-builder'].files, files);
-  assert.match(guarded.logs.join('\n'), /builtin skill expert-builder \S+ skipped: the standalone om-marketplace-client is present/);
+  assert.doesNotMatch(guarded.logs.join('\n'), /skipped: the standalone om-marketplace-client is present/);
   fs.writeFileSync(path.join(h.zylosDir, 'components', 'openmax', 'config.json'), JSON.stringify({ market: { mode: 'off' } }));
   const off = fakes();
   const { builtinSkip: _o, ...odeps } = off.deps;

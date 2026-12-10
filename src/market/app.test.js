@@ -9,9 +9,10 @@ import { spawn } from 'node:child_process';
 import { FAKE_KEY, ROOT, VALID_ENV, baseEnv, tmpHome } from './test-support/helpers.js';
 import { fakeCursor, marketHarness, startFakeMarket } from './test-support/fake/market.js';
 import { AGENT, ORG } from './test-support/fake/pull.js';
-import { attachSupervisorIpc, buildTasks, createRuntime, main, passesGuard, revocationEnforcer } from './app.js';
+import { fakeZylos, writeSlotHooks } from './test-support/fake/zylos.js';
+import { attachSupervisorIpc, buildTasks, createRuntime, finishPendingSetup, main, passesGuard, revocationEnforcer } from './app.js';
 import { GUARD_FILE } from './guard.js';
-import { EXIT_GUARDED } from './config.js';
+import { EXIT_GUARDED, SETUP_PENDING_FILE } from './config.js';
 import { StateLockedError } from './state.js';
 import { writeConfig } from './config.js';
 import { POLICY_SHA256 } from './policy/pin.js';
@@ -338,4 +339,55 @@ test('main returns EXIT_GUARDED before taking the lock when the guard blocks', a
   assert.equal(await main({ dataDir, guard }), EXIT_GUARDED);
   assert.equal(fs.existsSync(path.join(dataDir, 'state', 'lock')), false);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, GUARD_FILE), 'utf8')).reasons[0].code, 'standalone_lock_held');
+});
+
+test('main finishes the deferred market setup once the guard passes, before taking the lock (cws-marketplace #158)', { timeout: 20_000 }, async () => {
+  const dataDir = path.join(tmpHome(), 'd');
+  writeConfig({ ...VALID_ENV, COCO_BFF_URL: 'https://127.0.0.1:9/' }, dataDir);
+  const calls = [];
+  const sentinel = new Error('pending setup reached');
+  const pendingSetup = async (o) => { calls.push(o.dataDir); assert.equal(fs.existsSync(path.join(dataDir, 'state', 'lock')), false); throw sentinel; };
+  const blocked = async () => ({ blocked: true, reasons: [{ code: 'standalone_installed' }], skipped: [] });
+  assert.equal(await main({ dataDir, guard: blocked, pendingSetup }), EXIT_GUARDED);
+  assert.deepEqual(calls, [], 'not while the standalone client is present');
+  const clear = async () => ({ blocked: false, reasons: [], skipped: [] });
+  // A main that never calls pendingSetup goes on to run the module (lock, scheduler, timers) and would keep this file
+  // from exiting. Bounded: after 5 s it is shut down through its own SIGTERM handler (called directly, no signal sent)
+  // and the test fails.
+  const otherTerm = new Set(process.listeners('SIGTERM'));
+  let timer;
+  const bound = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), 5000); });
+  const run = main({ dataDir, guard: clear, pendingSetup }).then((code) => ({ code }), (err) => ({ err }));
+  const first = await Promise.race([run, bound]);
+  clearTimeout(timer);
+  if (first === 'timeout') {
+    for (const l of process.listeners('SIGTERM')) if (!otherTerm.has(l)) l();
+    await run;
+    assert.fail('main did not call pendingSetup within 5 s of passing the guard');
+  }
+  assert.equal(first.err, sentinel, `main ended without reaching pendingSetup: ${JSON.stringify(first)}`);
+  assert.deepEqual(calls, [dataDir]);
+});
+
+test('finishPendingSetup: nothing pending is a no-op; a pending setup runs the real hook code, keeps the file while a step fails and clears it once the setup completes (cws-marketplace #158)', async () => {
+  // A zylos dir with openmax installed but no shard registry yet: the real shard step fails (returns false).
+  const zylosDir = fakeZylos({ registry: false });
+  const home = path.dirname(zylosDir);
+  const dataDir = path.join(zylosDir, 'components', 'openmax', 'market');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const env = { HOME: home, ZYLOS_DIR: zylosDir, PATH: '' };
+  const logger = memLogger();
+  assert.equal(await finishPendingSetup({ dataDir, logger, env }), null);
+  assert.deepEqual(logger.lines, []);
+  fs.writeFileSync(path.join(dataDir, SETUP_PENDING_FILE), JSON.stringify({ reason: 'standalone-client', guard: ['standalone_installed'] }));
+  assert.equal(await finishPendingSetup({ dataDir, logger, env }), 'incomplete');
+  assert.equal(fs.existsSync(path.join(dataDir, SETUP_PENDING_FILE)), true, 'kept for the next start');
+  assert.ok(logger.lines.some(([l, m]) => l === 'warn' && /deferred setup not finished \(incomplete\)/.test(m)), JSON.stringify(logger.lines));
+  for (const name of ['expert-builder', 'skill-builder']) assert.ok(fs.existsSync(path.join(zylosDir, '.claude', 'skills', name, 'SKILL.md')), name);
+  // Next start, with the registry and the slot hooks in place: the setup completes and the file goes.
+  fs.writeFileSync(path.join(zylosDir, '.claude', 'skills', 'activity-monitor', 'scripts', 'shard-registry.js'), '');
+  writeSlotHooks(zylosDir);
+  assert.equal(await finishPendingSetup({ dataDir, logger, env }), 'done');
+  assert.equal(fs.existsSync(path.join(dataDir, SETUP_PENDING_FILE)), false);
+  assert.ok(logger.lines.some(([l, m]) => l === 'info' && /finishing the market setup deferred/.test(m)));
 });
