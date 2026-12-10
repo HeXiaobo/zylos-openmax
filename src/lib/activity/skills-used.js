@@ -18,7 +18,9 @@
  *      session log incrementally (advanceScan, a stored byte offset per log)
  *      until the turn's turn_end, decides the report (resolveTurnOutcome /
  *      finalizeScan / decideReport) and PUTs it; the registration is deleted
- *      after success or give-up.
+ *      after success or give-up — except a turn left with background work, which is followed
+ *      after its first report and may be re-reported once (OPENM-1734, see
+ *      "follow-up after background work" below).
  *
  * The list must be whole or absent (PRD:「不能把『没记到』显示成『没用到』」):
  * complete only when the turn's turn_end was seen and none of these happened
@@ -26,8 +28,8 @@
  *   - the runtime is not Claude Code (Codex has no Skill tool);
  *   - another input entered the turn that is not a message of the same
  *     conversation (another conversation or channel, a scheduler / system
- *     input, a spilled message whose conversation is only in its file, a
- *     second `user` input before the turn_end);
+ *     input, a spilled message whose conversation is only in its file,
+ *     another task's wake-up, a second `user` input before the turn_end);
  *   - the inbound was merged into another message's turn and is not its lead
  *     (below);
  *   - the turn was interrupted (Claude's「[Request interrupted by user…]」
@@ -44,12 +46,16 @@
  *     a subagent used are not listed, a known limitation);
  *   - work deferred past the runtime's turn_end (Bash or a Task / Agent
  *     subagent with run_in_background, a tool result marked isAsync,
- *     Monitor, ScheduleWakeup, CronCreate, Workflow, SendMessage): the turn
- *     that ends is not the end of the work, and a later wake-up's skills are
- *     not read;
+ *     or a Bash moved to the background, Monitor, ScheduleWakeup,
+ *     CronCreate, Workflow, SendMessage): the turn that ends is not the end
+ *     of the work. The wake-up turns of background Bash / subagent calls are
+ *     read afterwards and may make the record complete (OPENM-1734);
  *   - the activity run of the message is status_only, or merged when the
  *     message is not a merged turn's lead (only when activity is on; nothing
- *     here depends on OPENMAX_ACTIVITY otherwise);
+ *     here depends on OPENMAX_ACTIVITY otherwise); another input in the turn
+ *     (merged) is waived when the whole turn, read from its start, used no
+ *     skill at all (PRD v0.3.37 §6.5 ③) — never for a message merged into
+ *     another message's turn (Mia 12-10);
  *   - more than 50 distinct skills;
  *   - no turn_end within TURN_END_WAIT_MS.
  *
@@ -61,15 +67,17 @@
  * the earliest later one with a reply. The lead is reported as any turn is
  * (its own picks decide `delegated`, its own activity run `status_only`; the
  * run's merged_turn notice is waived); every other message of the turn is
- * incomplete (`merged_input`). Nobody leads when another message of the unit
- * picked a skill the lead did not pick (`merged_picks`): the page compares
- * the list with the lead message's own picks only, and K3 has no field for
- * the union. The first message's registration names the
- * lead and leaves each later one a verdict file (<id>.merged); a later
- * message waits for it at most MERGE_WAIT_MS after its turn_end. Each report
- * carries the message's own source and reply ids. A turn that is incomplete
- * for any other reason (interrupt, deferred work, delegated, unknown record,
- * too many, another conversation's message…) has no lead: all incomplete.
+ * incomplete (`merged_input`, no ③ waiver, never followed). Nobody leads
+ * when another message of the unit picked a skill the lead did not pick
+ * (`merged_picks`): the page compares the list with the lead message's own
+ * picks only, and K3 has no field for the union. The first
+ * message's registration names the lead and leaves each later one a verdict
+ * file (<id>.merged); a later message waits for it at most MERGE_WAIT_MS
+ * after its turn_end. Each report carries the message's own source and reply
+ * ids. A turn that is incomplete for any other reason (interrupt, deferred
+ * work, delegated, unknown record, too many, another conversation's
+ * message…) has no lead: all incomplete; a first message left with
+ * background work may still be followed up (OPENM-1734) on its own reply.
  *
  * A Read, or a Bash read (cat / head / sed …), of the skills/<dir>/SKILL.md of
  * a non-system skill of this host is a use of that skill (PRD v0.3.35 §6.5),
@@ -148,8 +156,21 @@ const DELEGATE_TOOLS = new Set(['Agent', 'Task']);
 // skills the list would miss): background Bash and subagents, monitors,
 // wake-ups, crons, workflows, messages to other agents.
 const DEFERRED_TOOLS = new Set(['Monitor', 'ScheduleWakeup', 'CronCreate', 'Workflow', 'SendMessage']);
-const defersWork = (ev) => DEFERRED_TOOLS.has(ev.name)
-  || ((ev.name === 'Bash' || DELEGATE_TOOLS.has(ev.name)) && ev.input?.run_in_background === true);
+// A background Bash or subagent: the runtime wakes the Agent when it ends, with
+// a task-notification naming the call's tool-use id (OPENM-1734 follows it).
+const startsBackgroundCall = (ev) => (ev.name === 'Bash' || DELEGATE_TOOLS.has(ev.name)) && ev.input?.run_in_background === true;
+const defersWork = (ev) => DEFERRED_TOOLS.has(ev.name) || startsBackgroundCall(ev);
+// A tool result saying the call went on in the background: a subagent
+// launched async (isAsync), a Bash moved to the background (backgroundTaskId).
+const resultInBackground = (meta) => meta?.isAsync === true
+  || (typeof meta?.backgroundTaskId === 'string' && meta.backgroundTaskId !== '');
+/** Follow-up turns read after the first one, at most (PRD v0.3.36 §6.5 ④, wsb#988). */
+export const MAX_FOLLOWUP_TURNS = 3;
+// Another input in the turn (comm-bridge's scan, or the activity run's notice).
+const MERGED_REASONS = new Set(['merged_input', 'merged_turn']);
+// The only reasons a first turn may carry and still be followed.
+const FOLLOWABLE_REASONS = new Set(['deferred_work', 'delegated']);
+const TASK_NOTIFICATION_RE = /<task-notification>([\s\S]*?)<\/task-notification>/g;
 // A path to a skill's SKILL.md: <path> and <dir> captured.
 const SKILL_MD_RE = /([^\s"'`;|&()<>]*skills\/([^/\s"'`;|&()<>]+)\/SKILL\.md)(?![^\s"'`;|&()<>])/g;
 // Commands that print a file's content (not ls / grep -l / edits).
@@ -259,9 +280,12 @@ export function registerSkillTurn({
       try { for (const l of recentLogs({ homeDir, zylosDir })) logs[l.p] = { offset: l.size }; } catch {}
     }
     const reg = {
-      v: 2, source_message_id: id, conversation_id: conversationId, org_id: orgId, member_id: memberId,
+      v: 3, source_message_id: id, conversation_id: conversationId, org_id: orgId, member_id: memberId,
       registered_at: now, runtime, selected_skill_ids: selected,
-      scan: { logs, anchor_log: null, ids: [], reasons: [], ended_at: null, delegated: false },
+      scan: {
+        logs, anchor_log: null, ids: [], reasons: [], ended_at: null, delegated: false,
+        ...freshTurnFields(),
+      },
       report: { attempts: 0, next_at: 0 },
     };
     const fd = fs.openSync(regPath(dir, id), 'wx', 0o600);
@@ -502,23 +526,209 @@ function sameConversationMessage(seg, conversationId) {
 
 const inputSegments = (ev) => (Array.isArray(ev.segments) && ev.segments.length ? ev.segments : [{ head: ev.head, ctx: ev.ctx }]);
 
+/** The per-turn fields of a scan (a redelivery resets them). */
+function freshTurnFields() {
+  return {
+    bg_calls: [], bg_done: [], bg_tasks: {}, bg_agents: [], bg_untracked: false, bg_failed: false, whole_turn: false,
+    members: [], merged: false,
+  };
+}
+
+// A background agent that stops while background work of its own still runs
+// notifies `completed` with a note that its result may be interim (newer
+// runtimes: a summary "… is waiting on its own background work"). The same
+// task-id notifies again when it really ends, then often without a tool-use-id.
+//
+// Rule: an Agent (subagent) call's notification ends the call ONLY in the
+// final format — status completed, no mid-run wording, and its note says the
+// agent stopped with "no live background children" (or, with no note, its
+// summary ends in "finished"). Anything else, including wording this code does
+// not recognize (a runtime that rewords its notifications), is NOT the end:
+// the call stays pending and the report stays 已指定 (incomplete). The known
+// mid-run wording below is kept only as an extra guard, never as the test.
+// Other background calls (Bash, Monitor …) have no mid-run notification: a
+// completed one ends its call.
+const INTERIM_NOTE_RE = /background work of its own still running|result below may be interim/i;
+const INTERIM_SUMMARY_RE = /waiting on its own background work/i;
+const AGENT_FINAL_NOTE_RE = /no live background children/i;
+const AGENT_FINAL_SUMMARY_RE = /\bfinished\s*$/i;
+
+/**
+ * The task-notifications a runtime input consists of — the wake-up the runtime
+ * sends when a background call stops: [{ toolUseId, taskId, status, interim,
+ * final }] (null where the notification has no such tag, e.g. no tool-use-id
+ * on a Monitor event or on a background agent's later notification).
+ * `interim`: a known mid-run wording (INTERIM_NOTE_RE / INTERIM_SUMMARY_RE).
+ * `final`: the final format of an Agent notification (see the rule above) —
+ * the only form that ends an Agent call. Null unless the text is task-notifications only (a C4 message,
+ * or one merged with a notification, is not a wake-up).
+ */
+export function taskNotifications(text) {
+  if (typeof text !== 'string' || !text.includes('<task-notification>')) return null;
+  const out = [];
+  const tag = (body, name) => {
+    const m = new RegExp(`<${name}>([^<]*)</${name}>`).exec(body);
+    return m ? m[1].trim() || null : null;
+  };
+  const rest = text.replace(TASK_NOTIFICATION_RE, (_, body) => {
+    const status = tag(body, 'status');
+    const note = tag(body, 'note');
+    const summary = tag(body, 'summary');
+    const interim = INTERIM_NOTE_RE.test(note || '') || INTERIM_SUMMARY_RE.test(summary || '');
+    out.push({
+      toolUseId: tag(body, 'tool-use-id'),
+      taskId: tag(body, 'task-id'),
+      status,
+      interim,
+      final: status === 'completed' && !interim
+        && (note ? AGENT_FINAL_NOTE_RE.test(note) : AGENT_FINAL_SUMMARY_RE.test(summary || '')),
+    });
+    return '';
+  });
+  return out.length > 0 && !rest.trim() ? out : null;
+}
+
+/**
+ * The call of `calls` a notification is about: by its tool-use id, or else by
+ * its task-id (`tasks`: task-id → call id, from the call's result or an
+ * earlier notification naming both). Null for anything else. A notification
+ * naming one of `calls` teaches `tasks` its task-id.
+ */
+function wakeCall(n, calls, tasks) {
+  if (typeof n.toolUseId === 'string' && n.toolUseId) {
+    if (!calls.includes(n.toolUseId)) return null;
+    if (tasks && typeof n.taskId === 'string' && n.taskId) tasks[n.taskId] = n.toolUseId;
+    return n.toolUseId;
+  }
+  if (!tasks || typeof n.taskId !== 'string' || !Object.hasOwn(tasks, n.taskId)) return null;
+  return calls.includes(tasks[n.taskId]) ? tasks[n.taskId] : null;
+}
+
+/** Whether every notification of a wake-up input is about one of `scan`'s calls. */
+const ownWake = (ev, scan) => Array.isArray(ev.wake) && ev.wake.length > 0
+  && ev.wake.every((n) => wakeCall(n, scan.bg_calls, scan.bg_tasks) !== null);
+
+/**
+ * Whether completed notification `n` ends `call`: an Agent call (`agents`)
+ * only in the final format, any wording not recognized as final included
+ * (the rule above); another background call unless the wording is mid-run.
+ */
+const endsCall = (n, call, agents) => n.status === 'completed' && !n.interim
+  && (!(agents || []).includes(call) || n.final === true);
+
+/** A call ended — only when the notification ends it (endsCall). */
+function markWoken(acc, wake) {
+  for (const n of wake) {
+    const call = wakeCall(n, acc.bg_calls, acc.bg_tasks);
+    if (n.status !== 'completed') acc.bg_failed = true;
+    if (!call || !endsCall(n, call, acc.bg_agents)) continue;
+    if (!acc.bg_done.includes(call)) acc.bg_done.push(call);
+  }
+}
+
+// The task-id of a call run in the background (the notifications' <task-id>).
+const backgroundTaskId = (meta) => [meta?.agentId, meta?.backgroundTaskId]
+  .find((v) => typeof v === 'string' && v !== '') || null;
+
+/**
+ * Apply one tool event of a turn to `acc` ({ ids, reasons, bg_calls,
+ * bg_untracked, delegated }): a skill used (Skill call, SKILL.md read), a
+ * degrading case, a background call started (its tool-use id, followed by
+ * OPENM-1734), deferred work that cannot be followed (bg_untracked), a
+ * synchronous subagent (delegated).
+ */
+function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => true, isLocalSkillMd = () => true }) {
+  const why = (r) => addReason(acc, r);
+  const bg = (callId) => {
+    if (typeof callId === 'string' && callId && !acc.bg_calls.includes(callId)) acc.bg_calls.push(callId);
+  };
+  if (ev.t === 'tool_end') {
+    if (ev.isError && INTERRUPT_RE.test(ev.result?.text || '')) why('interrupted');
+    // A call the runtime ran asynchronously (a background subagent's
+    // toolUseResult.isAsync, a Bash moved to the background): it finishes
+    // after the turn_end.
+    if (resultInBackground(ev.result?.meta)) { bg(ev.callId); why('deferred_work'); }
+    const tid = backgroundTaskId(ev.result?.meta);
+    if (tid && acc.bg_tasks && typeof ev.callId === 'string' && acc.bg_calls.includes(ev.callId)) acc.bg_tasks[tid] = ev.callId;
+    // A subagent result (agentId) of a background call: an Agent call.
+    if (typeof ev.result?.meta?.agentId === 'string' && ev.result.meta.agentId && acc.bg_agents
+      && acc.bg_calls.includes(ev.callId) && !acc.bg_agents.includes(ev.callId)) acc.bg_agents.push(ev.callId);
+    return;
+  }
+  if (ev.t !== 'tool_start') return;
+  // A subagent call: if it goes on in the background, only its final-format
+  // notification ends it (endsCall).
+  if (DELEGATE_TOOLS.has(ev.name) && acc.bg_agents && typeof ev.callId === 'string' && ev.callId
+    && !acc.bg_agents.includes(ev.callId)) acc.bg_agents.push(ev.callId);
+  if (ev.name === 'Skill') {
+    const name = ev.input?.skill;
+    if (typeof name !== 'string' || !name.trim()) { why('unrecognized_invocation'); return; }
+    const id = resolve(name.trim());
+    if (!id) {
+      // Not a skill of this host (built-in, plugin `x:y`, user-level): not
+      // reportable, and it does not make the list less whole.
+      if (name.includes(':') || !known(name.trim())) return;
+      why('unrecognized_skill');
+      return;
+    }
+    if (!acc.ids.includes(id)) acc.ids.push(id);
+    return;
+  }
+  if (defersWork(ev)) {
+    if (startsBackgroundCall(ev)) bg(ev.callId);
+    else acc.bg_untracked = true; // no completion wake-up to tie to the turn
+    why('deferred_work');
+    return;
+  }
+  // A synchronous subagent: finalizeScan decides (PRD v0.3.35 §6.5).
+  if (DELEGATE_TOOLS.has(ev.name)) { acc.delegated = true; return; }
+  // A direct read of a non-system skill's SKILL.md is a use of that skill.
+  for (const dir of skillFilesRead(ev, isLocalSkillMd)) {
+    if (isSystemSkillDir(dir)) continue;
+    const id = resolveDir(dir);
+    if (!id) { why('unrecognized_skill'); continue; }
+    if (!acc.ids.includes(id)) acc.ids.push(id);
+  }
+}
+
+/**
+ * Before the anchor: whether the turn the message may join was read from its
+ * start (a turn_end, or a turn-starting user input) and used a skill since
+ * — PRD v0.3.37 §6.5 ③ waives a merged turn only when the WHOLE turn used none.
+ */
+function notePreAnchor(scan, ev, ctx) {
+  if (ev?.t === 'turn_end' || (ev?.t === 'input' && ev.form === 'user')) {
+    scan.pre_known = true;
+    scan.pre_used = false;
+    return;
+  }
+  if (!scan.pre_known || scan.pre_used) return;
+  if (!ev || ev.t === 'unknown') { scan.pre_used = true; return; }
+  if (ev.t !== 'tool_start') return;
+  const probe = { ids: [], reasons: [], bg_calls: [], bg_untracked: false, delegated: false };
+  applyWorkEvent(probe, ev, ctx);
+  if (probe.ids.length > 0 || probe.reasons.some((r) => r.startsWith('unrecognized'))) scan.pre_used = true;
+}
+
 /**
  * Feed parsed log events (claude-jsonl.js shapes, `{t:'unknown'}` for a record
- * that did not parse) into a turn's scan state, in log order. Mutates and
- * returns `scan`: { anchored, ids, reasons, ended, delegated, members, merged }.
- * Events before the anchor (an input of a turn-starting form naming the
- * message) are skipped; the turn_end after it ends the turn and the rest is
- * ignored. An input naming the message again before that restarts the turn (a
+ * that did not parse; an input may carry `wake`, parseLine) into a turn's scan
+ * state, in log order. Mutates and returns `scan`: { anchored, ids, reasons,
+ * ended, delegated, bg_calls, bg_done, bg_untracked, bg_failed, whole_turn,
+ * pre_known, pre_used, members, merged }. Events before the anchor (an input
+ * of a turn-starting form naming the message) are skipped but for pre_known /
+ * pre_used; the turn_end after it ends the turn and the rest is ignored. An
+ * input naming the message again before that restarts the turn (a
  * redelivery).
  * Merged turns (PRD §6.5, Mia 12-10): messages of the same conversation
- * (`conversationId`) batched into one input or queued into the running turn
- * (queued_command / absorbed) make one unit with the turn. The turn's first
- * message (first segment of the turn-starting `user` input) records the later
- * ones in `members`, in order, and keeps every skill of the turn; a later one
- * is `merged` (its outcome comes from the first message's verdict,
+ * (`ctx.conversationId`) batched into one input or queued into the running
+ * turn (queued_command / absorbed) make one unit with the turn. The turn's
+ * first message (first segment of the turn-starting `user` input) records the
+ * later ones in `members`, in order, and keeps every skill of the turn; a
+ * later one is `merged` (its outcome comes from the first message's verdict,
  * settleMergedHead). Any other input in the turn — another conversation, a
- * spilled message, a scheduler / system input, a second `user` input — is
- * `merged_input` (the whole turn incomplete).
+ * spilled message, a scheduler / system input, another task's wake-up, a
+ * second `user` input — is `merged_input`.
  * `known(name)` (buildSkillIdMap): whether an unresolved Skill name is a skill
  * of this host at all; without it every unresolved name counts.
  * `isLocalSkillMd(path)`: whether a SKILL.md path read is one of this host's
@@ -527,13 +737,14 @@ const inputSegments = (ev) => (Array.isArray(ev.segments) && ev.segments.length 
  * A synchronous subagent call only sets `delegated`; finalizeScan decides
  * whether it makes the turn incomplete (a picked skill not seen in the main
  * session). A background one (run_in_background, or a result marked isAsync)
- * is `deferred_work`, as background Bash is.
+ * is `deferred_work`, as background Bash is; its tool-use id goes to
+ * bg_calls. The wake-up of one of those calls inside the turn is the turn's
+ * own (bg_done), not another input.
  * @returns {{ consumed: number }} events used up to and including the turn_end
  */
-export function feedTurnEvents(scan, events, {
-  sourceMessageId, conversationId, resolve, resolveDir = resolve, known = () => true, isLocalSkillMd = () => true,
-}) {
-  const why = (r) => { if (!scan.reasons.includes(r)) scan.reasons.push(r); };
+export function feedTurnEvents(scan, events, ctx) {
+  const { sourceMessageId, conversationId } = ctx;
+  const why = (r) => addReason(scan, r);
   // Another message in the turn: one of this conversation joins the unit, anything else spoils it.
   const joins = (seg) => {
     const id = sameConversationMessage(seg, conversationId);
@@ -541,15 +752,21 @@ export function feedTurnEvents(scan, events, {
     if (id === sourceMessageId || scan.merged) return;
     if (!(scan.members ||= []).includes(id)) scan.members.push(id);
   };
+  scan.bg_calls ||= [];
+  scan.bg_done ||= [];
+  scan.bg_tasks ||= {};
+  scan.bg_agents ||= [];
   let i = 0;
   for (; i < events.length && !scan.ended; i++) {
     const ev = events[i];
     if (namesSource(ev, sourceMessageId) && TURN_INPUT_FORMS.has(ev.form)) {
+      // ③ needs the whole turn: the message starts it, or its start was read.
+      const whole = ev.form === 'user' || (scan.pre_known === true && scan.pre_used !== true);
       scan.anchored = true;
       scan.ids = [];
       scan.reasons = [];
       scan.delegated = false;
-      scan.members = [];
+      Object.assign(scan, freshTurnFields(), { whole_turn: whole });
       const segs = inputSegments(ev);
       const self = segs.findIndex((s) => segmentNamesSource(s, sourceMessageId));
       // Queued into a running turn, or batched behind another message.
@@ -557,10 +774,12 @@ export function feedTurnEvents(scan, events, {
       segs.forEach((seg, k) => { if (k !== self) joins(seg); });
       continue;
     }
-    if (!scan.anchored) continue;
+    if (!scan.anchored) { notePreAnchor(scan, ev, ctx); continue; }
     if (!ev || ev.t === 'unknown') { why('unknown_record'); continue; }
     if (ev.t === 'input') {
       if (!TURN_INPUT_FORMS.has(ev.form)) continue;
+      // This turn's own background call waking it: not another input.
+      if (ownWake(ev, scan)) { markWoken(scan, ev.wake); continue; }
       if (INTERRUPT_RE.test(ev.head || '')) { why('interrupted'); continue; }
       // A `user` input is a turn boundary the log did not close with a turn_end.
       if (ev.form === 'user') { why('merged_input'); continue; }
@@ -574,38 +793,7 @@ export function feedTurnEvents(scan, events, {
       scan.ended = true;
       continue;
     }
-    if (ev.t === 'tool_end') {
-      if (ev.isError && INTERRUPT_RE.test(ev.result?.text || '')) why('interrupted');
-      // A call the runtime ran asynchronously (a background subagent's
-      // toolUseResult.isAsync): it finishes after the turn_end.
-      if (ev.result?.meta?.isAsync === true) why('deferred_work');
-      continue;
-    }
-    if (ev.t !== 'tool_start') continue;
-    if (ev.name === 'Skill') {
-      const name = ev.input?.skill;
-      if (typeof name !== 'string' || !name.trim()) { why('unrecognized_invocation'); continue; }
-      const id = resolve(name.trim());
-      if (!id) {
-        // Not a skill of this host (built-in, plugin `x:y`, user-level): not
-        // reportable, and it does not make the list less whole.
-        if (name.includes(':') || !known(name.trim())) continue;
-        why('unrecognized_skill');
-        continue;
-      }
-      if (!scan.ids.includes(id)) scan.ids.push(id);
-      continue;
-    }
-    if (defersWork(ev)) { why('deferred_work'); continue; }
-    // A synchronous subagent: finalizeScan decides (PRD v0.3.35 §6.5).
-    if (DELEGATE_TOOLS.has(ev.name)) { scan.delegated = true; continue; }
-    // A direct read of a non-system skill's SKILL.md is a use of that skill.
-    for (const dir of skillFilesRead(ev, isLocalSkillMd)) {
-      if (isSystemSkillDir(dir)) continue;
-      const id = resolveDir(dir);
-      if (!id) { why('unrecognized_skill'); continue; }
-      if (!scan.ids.includes(id)) scan.ids.push(id);
-    }
+    applyWorkEvent(scan, ev, ctx);
   }
   return { consumed: i };
 }
@@ -744,7 +932,28 @@ function parseLine(line, sessionId) {
   let rec;
   try { rec = JSON.parse(line); } catch { return [{ t: 'unknown' }]; }
   const res = parseClaudeRecord(rec, { sessionId });
-  return res.status === 'unknown' ? [{ t: 'unknown' }] : res.events;
+  if (res.status === 'unknown') return [{ t: 'unknown' }];
+  // A wake-up (task-notification) input: its tool-use ids are past the
+  // input's head, so they are read from the record itself.
+  for (const ev of res.events) {
+    if (ev.t !== 'input') continue;
+    const wake = taskNotifications(inputText(rec));
+    if (wake) ev.wake = wake;
+  }
+  return res.events;
+}
+
+/** The full text of a record the adapter turned into an input. */
+function inputText(rec) {
+  if (rec.type === 'user') {
+    const c = rec.message?.content;
+    if (typeof c === 'string') return c;
+    const t = Array.isArray(c) ? c.find((b) => b?.type === 'text') : null;
+    return typeof t?.text === 'string' ? t.text : '';
+  }
+  if (rec.type === 'queue-operation') return typeof rec.content === 'string' ? rec.content : '';
+  if (rec.type === 'attachment') return typeof rec.attachment?.prompt === 'string' ? rec.attachment.prompt : '';
+  return '';
 }
 
 function readRange(file, start, len) {
@@ -875,15 +1084,18 @@ export function advanceScan(reg, {
         if (scan.anchor_log === file) { addReason(scan, 'log_rewritten'); scan.ended_at = now; return { ended: true, bytes }; }
         cur.offset = 0;
         cur.skipping = false;
+        cur.pre_known = false;
+        cur.pre_used = false;
       }
       const sessionId = path.basename(file, '.jsonl');
       while (bytes < budget && cur.offset < size) {
         const { lines, bytes: n, skippedLine } = readLines(file, cur, budget - bytes, size, { allowLong: bytes === 0 });
         if (n === 0) break;
         bytes += n;
+        // pre_known / pre_used are this log's own (a turn_end in another log says nothing of this one).
         const state = {
-          anchored: scan.anchor_log === file, ids: scan.ids, reasons: scan.reasons, ended: false, delegated: scan.delegated === true,
-          members: scan.members || [], merged: scan.merged === true,
+          ...pickScanFields(scan), anchored: scan.anchor_log === file, ended: false, delegated: scan.delegated === true,
+          pre_known: cur.pre_known === true, pre_used: cur.pre_used === true,
         };
         if (skippedLine && state.anchored) addReason(scan, 'unknown_record');
         let consumedBytes = 0;
@@ -905,18 +1117,16 @@ export function advanceScan(reg, {
             break;
           }
         }
-        scan.ids = state.ids;
-        scan.reasons = state.reasons;
-        scan.delegated = state.delegated;
-        scan.members = state.members;
-        scan.merged = state.merged;
+        Object.assign(scan, pickScanFields(state));
         // Each later message's picks are kept in the first message's scan as it
         // joins, so settling the turn never needs its registration later.
-        for (const m of scan.members) {
+        for (const m of scan.members || []) {
           if (scan.member_picks?.[m]) continue;
           const picks = memberPicks(m, dir);
           if (picks) (scan.member_picks ||= {})[m] = picks;
         }
+        cur.pre_known = state.pre_known === true;
+        cur.pre_used = state.pre_used === true;
         if (state.ended) { scan.ended_at = now; return { ended: true, bytes }; }
       }
       if (scan.anchor_log) break;
@@ -930,6 +1140,17 @@ export function advanceScan(reg, {
 
 function addReason(scan, r) {
   if (!scan.reasons.includes(r)) scan.reasons.push(r);
+}
+
+// The turn state advanceScan carries between ticks (feedTurnEvents works on a copy).
+const SCAN_FIELDS = [
+  'ids', 'reasons', 'delegated', 'bg_calls', 'bg_done', 'bg_tasks', 'bg_agents', 'bg_untracked', 'bg_failed', 'whole_turn',
+  'members', 'merged',
+];
+function pickScanFields(o) {
+  const out = {};
+  for (const k of SCAN_FIELDS) if (o[k] !== undefined) out[k] = o[k];
+  return out;
 }
 
 /**
@@ -954,11 +1175,18 @@ export function activityReasons({ runStore = createRunStore(), convId, sourceMes
   return out;
 }
 
+/** Whether `reg` leads a merged turn by its own scan: the turn's first message, with later same-conversation ones. */
+const headsMergedTurn = (reg) => reg.scan.merged !== true && (reg.scan.members || []).length > 0;
+
 /**
  * The outcome of an ended turn: complete only with no reasons; an incomplete
  * one carries no skill ids. A turn that called a subagent is incomplete
  * (`delegated`) only when a skill the user picked was not seen used in the
- * main session (the subagent may have used it; its log is not read).
+ * main session (the subagent may have used it; its log is not read). A turn
+ * another input entered (merged_input / merged_turn) is complete with no
+ * skills when that is its only reason and the whole turn, read from its start
+ * (whole_turn), used no skill (PRD v0.3.37 §6.5 ③) — never for a message
+ * merged into another message's turn (Mia 12-10).
  * A message merged into another message's turn (`scan.merged`) is incomplete
  * (`merged_input`) unless that turn's verdict names it the lead (`verdict`,
  * readMergedVerdict): then the turn's skills and reasons are the verdict's,
@@ -970,17 +1198,25 @@ export function finalizeScan(reg, { runStore, verdict } = {}) {
   const lead = scan.merged === true && verdict?.lead === true;
   const turn = lead ? verdict : scan;
   const ids = Array.isArray(turn.ids) ? turn.ids : [];
-  const reasons = [...(Array.isArray(turn.reasons) ? turn.reasons : [])];
+  let reasons = [...(Array.isArray(turn.reasons) ? turn.reasons : [])];
   if (scan.merged === true && !lead && !reasons.includes('merged_input')) reasons.push('merged_input');
   if (scan.merged !== true && scan.merged_reason && !reasons.includes(scan.merged_reason)) reasons.push(scan.merged_reason);
   if (reg.runtime === 'claude') {
-    const waiveMergedTurn = lead || (scan.merged !== true && (scan.members || []).length > 0);
     for (const r of activityReasons({
-      ...(runStore ? { runStore } : {}), convId: reg.conversation_id, sourceMessageId: reg.source_message_id, waiveMergedTurn,
+      ...(runStore ? { runStore } : {}), convId: reg.conversation_id, sourceMessageId: reg.source_message_id,
+      waiveMergedTurn: lead || headsMergedTurn(reg),
     })) {
       if (!reasons.includes(r)) reasons.push(r);
     }
     if (ids.length > MAX_SKILLS_USED_IDS && !reasons.includes('too_many')) reasons.push('too_many');
+    // PRD v0.3.37 §6.5 ③: another input in the turn is no reason when the
+    // whole turn used no skill at all — whichever input it was for, nothing
+    // can be listed wrongly. Only when that is the turn's only reason, and
+    // never for a message merged into another message's turn.
+    if (scan.merged !== true && scan.whole_turn === true && ids.length === 0 && reasons.length > 0
+      && reasons.every((r) => MERGED_REASONS.has(r))) {
+      reasons = [];
+    }
     const picked = reg.selected_skill_ids || [];
     if (turn.delegated === true && picked.some((id) => !ids.includes(id)) && !reasons.includes('delegated')) {
       reasons.push('delegated');
@@ -1022,8 +1258,9 @@ function mayStillLead(reg, dir) {
  * gets a verdict file (lead or not); the lead's carries the turn's skills and
  * reasons. When another message of the unit picked a skill the lead did not
  * pick, nobody leads and the first message is incomplete (`merged_picks`).
- * A turn already incomplete needs no reply: nobody leads it. Written
- * once (scan.merged_settled).
+ * A turn already incomplete (background work included: a follow-up,
+ * OPENM-1734, re-reports only the first message) needs no reply: nobody
+ * leads it. Written once (scan.merged_settled).
  * @returns {boolean} false while the lead cannot be named yet
  */
 function settleMergedHead(reg, { dir, now }) {
@@ -1043,9 +1280,12 @@ function settleMergedHead(reg, { dir, now }) {
   // Every pick of the unit must be one the lead itself picked: the page compares
   // the lead's list with the lead message's own picks only (K3 has no field for
   // the union), so another message's extra pick would be shown wrongly — no lead.
-  if (lead) {
+  // A turn with no lead yet (background work) is judged against the first
+  // message: it alone may be followed and re-reported (OPENM-1734).
+  const judge = lead || (turnReasons.length > 0 ? reg.source_message_id : null);
+  if (judge) {
     const picksOf = (id) => (id === reg.source_message_id ? reg.selected_skill_ids : scan.member_picks?.[id] || memberPicks(id, dir)) || [];
-    const own = picksOf(lead);
+    const own = picksOf(judge);
     if ([reg.source_message_id, ...scan.members].some((id) => picksOf(id).some((k) => !own.includes(k)))) {
       lead = null;
       scan.merged_reason = 'merged_picks';
@@ -1107,9 +1347,259 @@ export function decideReport({ reg, outcome, replyMessageId, now = Date.now() })
   }
   if (!replyMessageId) {
     // Codex: the end of its turn is not read here, so its reply may come late.
-    const waitMs = reg.runtime === 'claude' ? REPLY_WAIT_MS : SKILL_TURN_RETENTION_MS;
+    // A turn waiting for its background calls may first reply with their
+    // result (OPENM-1734): wait as long as the registration lives.
+    const awaitsBackground = (reg.scan.bg_calls || []).length > 0 && reg.scan.bg_untracked !== true;
+    const waitMs = reg.runtime === 'claude' && !awaitsBackground ? REPLY_WAIT_MS : SKILL_TURN_RETENTION_MS;
     if (now - reg.scan.ended_at < waitMs) return { action: 'wait' };
     return { action: 'drop', why: 'no_reply' };
   }
   return { action: 'report', complete: outcome.complete, skillIds: outcome.skillIds, replyMessageId, reasons: outcome.reasons };
+}
+
+// ── follow-up after background work (OPENM-1734, wsb#988, PRD §6.5 ④) ─────────
+//
+// A first turn that started background calls (a Bash or a subagent run in the
+// background) is reported incomplete (「已指定」). When each such call ends the
+// runtime wakes the Agent with a task-notification naming the call's tool-use
+// id; the Agent goes on in that wake-up turn. The registration is kept after
+// that first report and the anchored log is read on, turn by turn:
+//   - a turn none of whose inputs is a wake-up of one of the message's calls
+//     is another input's turn: skipped (its skills are never credited);
+//   - a call that already ended notifying again was woken anew (SendMessage,
+//     possibly from another message): that notification is not a wake-up of
+//     this message — a turn with only such ones is skipped, one that also
+//     wakes a still-pending call of this message gives the follow up;
+//   - a skipped turn that sends one of the message's still-running calls more
+//     work (SendMessage to its task-id) gives the follow up: that call's later
+//     rounds may be the other input's work;
+//   - a turn with such a wake-up is a follow-up turn. It counts only when all
+//     its other inputs are other messages AND it used no skill, started no
+//     background work and had no degrading case (③: nothing can be credited
+//     wrongly), or when it has no other input at all and no degrading case.
+//     A wake-up of a task not of this message, a status other than completed,
+//     deferred work with no completion wake-up (Monitor …), or any degrading
+//     case (interrupt, unknown record, unrecognized skill) gives the follow up;
+//   - background calls a follow-up turn starts are waited for as well, up to
+//     MAX_FOLLOWUP_TURNS follow-up turns.
+//   A notification is tied to a call by its tool-use id or, failing that, by
+//   its task-id (from the call's result — agentId / backgroundTaskId — or an
+//   earlier notification naming both): a background agent's final
+//   notification often has no tool-use-id. An Agent call ends only on its
+//   final-format notification (endsCall): a mid-run one, or one in wording not
+//   recognized as final, makes its turn a follow-up turn without ending the
+//   call — it stays pending (已指定).
+// Once every call has ended (its final wake-up) and those turns ended, the message is
+// re-reported to the SAME first reply, complete, with the skills of the first
+// and follow-up turns — only when every skill the user picked is among them
+// (a subagent's own skills are not seen). Otherwise nothing more is reported:
+// only incomplete → complete, never back, never "not used" (cws-core keeps a
+// complete row against a later incomplete one anyway). A task that never
+// wakes (Agent restart, /clear, lost task) leaves the registration to expire
+// at SKILL_TURN_RETENTION_MS, silently; a session group whose pointer moves to
+// another session gives up at once.
+
+const pendingCalls = (scan) => (scan.bg_calls || []).filter((id) => !(scan.bg_done || []).includes(id));
+
+/**
+ * After the first report: whether the turn is followed — a v3 registration
+ * with a selection, whose only reasons are its background calls (and a
+ * synchronous subagent, judged at the end), all of which can wake the Agent.
+ */
+export function followable(reg, { runStore } = {}) {
+  try {
+    const scan = reg?.scan;
+    if (!(reg.v >= 3) || reg.runtime !== 'claude' || !scan?.ended_at || !scan.anchor_log) return false;
+    if ((reg.selected_skill_ids || []).length === 0) return false;
+    // A message merged into another message's turn is never its lead's follow-up (Mia 12-10).
+    if (scan.merged === true) return false;
+    if (!Array.isArray(scan.bg_calls) || scan.bg_calls.length === 0 || scan.bg_untracked || scan.bg_failed) return false;
+    if (scan.ids.length > MAX_SKILLS_USED_IDS) return false;
+    const raw = [...scan.reasons, ...(scan.merged_reason ? [scan.merged_reason] : []), ...activityReasons({
+      ...(runStore ? { runStore } : {}), convId: reg.conversation_id, sourceMessageId: reg.source_message_id,
+      waiveMergedTurn: headsMergedTurn(reg),
+    })];
+    return raw.includes('deferred_work') && raw.every((r) => FOLLOWABLE_REASONS.has(r));
+  } catch {
+    return false;
+  }
+}
+
+/** Start following a reported turn (mutates `reg`; the caller writes it). */
+export function startFollow(reg, {
+  replyMessageId, now = Date.now(),
+  homeDir = process.env.HOME || '/tmp',
+  zylosDir = path.join(homeDir, 'zylos'),
+} = {}) {
+  reg.follow = {
+    reply_message_id: replyMessageId,
+    started_at: now,
+    // The session the group's pointer named then: a later other one is a new session.
+    group_log: reg.session_group ? groupSessionLog(reg.session_group, { homeDir, zylosDir }) : null,
+    turns: 0, ids: [], turn: null, result: null, abandoned: null,
+  };
+  reg.report = { attempts: 0, next_at: 0 };
+  return reg;
+}
+
+function newFollowTurn() {
+  return {
+    ours: [], done: [], foreign_wake: false, foreign_input: false, failed: false, reawoken: false, sent_to: [],
+    ids: [], reasons: [], bg_calls: [], bg_tasks: {}, bg_agents: [], bg_untracked: false, delegated: false,
+  };
+}
+
+/** All calls woke the Agent: decide the re-report (complete) or give up. */
+function finishFollow(reg) {
+  const f = reg.follow;
+  const ids = [...reg.scan.ids];
+  for (const id of f.ids) if (!ids.includes(id)) ids.push(id);
+  if (ids.length > MAX_SKILLS_USED_IDS) { f.abandoned = 'too_many'; return; }
+  if ((reg.selected_skill_ids || []).some((id) => !ids.includes(id))) { f.abandoned = 'picked_not_seen'; return; }
+  f.result = { complete: true, skillIds: ids };
+}
+
+/** A turn of the anchored log after the first one ended. */
+function closeFollowTurn(reg) {
+  const f = reg.follow;
+  const scan = reg.scan;
+  const t = f.turn;
+  f.turn = null;
+  const give = (why) => { f.abandoned = why; };
+  if (t.ours.length === 0) {
+    // Another input's turn (or a re-woken call's only) — unless it handed one
+    // of this message's still-running calls more work (SendMessage to its
+    // task-id): that call's later rounds may then be the other input's work.
+    const pending = pendingCalls(scan);
+    const tasks = { ...(scan.bg_tasks || {}), ...t.bg_tasks };
+    const target = (to) => Object.hasOwn(tasks, to) && pending.includes(tasks[to]);
+    if ((t.sent_to || []).some(target)) return give('sent_to_pending');
+    return;
+  }
+  // A re-woken ended call's round mixed with this message's own: not separable.
+  if (t.reawoken) return give('woken_after_end');
+  if (t.foreign_wake) return give('foreign_wake');
+  if (t.failed) return give('task_not_completed');
+  if (t.bg_untracked) return give('deferred_untracked');
+  if (t.foreign_input) {
+    // ③: shared with other input — counts only if nothing could be credited wrongly.
+    const used = t.ids.length > 0 || t.reasons.length > 0 || t.bg_calls.length > 0 || t.delegated;
+    if (used) return give('merged_input');
+  }
+  const degrading = t.reasons.filter((r) => r !== 'deferred_work');
+  if (degrading.length > 0) return give(degrading.join(','));
+  for (const id of t.ids) if (!f.ids.includes(id)) f.ids.push(id);
+  for (const id of t.bg_calls) if (!scan.bg_calls.includes(id)) scan.bg_calls.push(id);
+  Object.assign(scan.bg_tasks ||= {}, t.bg_tasks);
+  for (const id of t.bg_agents) if (!(scan.bg_agents ||= []).includes(id)) scan.bg_agents.push(id);
+  // Only a notification that ends its call (endsCall) is in t.done; the rest stay pending.
+  for (const id of t.done) if (!scan.bg_done.includes(id)) scan.bg_done.push(id);
+  f.turns += 1;
+  if (pendingCalls(scan).length === 0) return finishFollow(reg);
+  if (f.turns >= MAX_FOLLOWUP_TURNS) return give('too_many_followups');
+}
+
+/** Feed parsed events of the anchored log, after the first turn, into the follow. */
+function feedFollowEvents(reg, events, ctx) {
+  const f = reg.follow;
+  const scan = reg.scan;
+  for (const ev of events) {
+    if (f.result || f.abandoned) return;
+    if (!ev || ev.t === 'unknown') {
+      if (f.turn) addReason(f.turn, 'unknown_record');
+      continue;
+    }
+    if (ev.t === 'input') {
+      if (!TURN_INPUT_FORMS.has(ev.form)) continue;
+      f.turn ||= newFollowTurn();
+      const t = f.turn;
+      if (Array.isArray(ev.wake)) {
+        for (const n of ev.wake) {
+          const tasks = { ...(scan.bg_tasks ||= {}), ...t.bg_tasks };
+          const mine = wakeCall(n, [...scan.bg_calls, ...t.bg_calls], tasks);
+          if (!mine) { t.foreign_wake = true; continue; }
+          // A call that already ended (in an earlier turn) notifying again was
+          // woken anew — by SendMessage, possibly from another message's turn:
+          // that round is not this message's work.
+          if (scan.bg_done.includes(mine)) { t.reawoken = true; continue; }
+          Object.assign(t.bg_tasks, tasks);
+          if (!t.ours.includes(mine)) t.ours.push(mine);
+          if (n.status !== 'completed') t.failed = true;
+          else if (endsCall(n, mine, [...(scan.bg_agents || []), ...t.bg_agents]) && !t.done.includes(mine)) t.done.push(mine);
+        }
+      } else if (INTERRUPT_RE.test(ev.head || '')) {
+        addReason(t, 'interrupted');
+      } else {
+        t.foreign_input = true;
+      }
+      continue;
+    }
+    if (ev.t === 'turn_end') {
+      if (f.turn) {
+        if (ev.interrupted === true) addReason(f.turn, 'interrupted');
+        closeFollowTurn(reg);
+      }
+      continue;
+    }
+    if (!f.turn) continue;
+    if (ev.t === 'tool_start' && ev.name === 'SendMessage' && typeof ev.input?.to === 'string') {
+      (f.turn.sent_to ||= []).push(ev.input.to.trim());
+    }
+    applyWorkEvent(f.turn, ev, ctx);
+  }
+}
+
+/**
+ * Advance a followed registration by at most `budget` bytes of its anchored
+ * log, from where the first turn ended. Sets reg.follow.result (re-report)
+ * or reg.follow.abandoned (why not). Mutates `reg`. Never throws.
+ * @returns {{ bytes: number }}
+ */
+export function advanceFollow(reg, {
+  homeDir = process.env.HOME || '/tmp',
+  zylosDir = path.join(homeDir, 'zylos'),
+  skillsDir = path.join(zylosDir, '.claude/skills'),
+  budget = SCAN_BYTES_PER_TICK,
+} = {}) {
+  const f = reg?.follow;
+  let bytes = 0;
+  if (!f || f.result || f.abandoned) return { bytes };
+  const scan = reg.scan;
+  try {
+    if (!f.turn && pendingCalls(scan).length === 0) { finishFollow(reg); return { bytes }; }
+    if (reg.session_group) {
+      // Restart / new session of the group: the background tasks went with the old one.
+      const g = groupSessionLog(reg.session_group, { homeDir, zylosDir });
+      if (g && g !== scan.anchor_log && g !== f.group_log) { f.abandoned = 'session_changed'; return { bytes }; }
+    }
+    const file = scan.anchor_log;
+    const cur = scan.logs?.[file];
+    if (!file || !cur) { f.abandoned = 'log_missing'; return { bytes }; }
+    let size;
+    try { size = fs.statSync(file).size; } catch { return { bytes }; }
+    if (size < cur.offset) { f.abandoned = 'log_rewritten'; return { bytes }; }
+    let resolver = null;
+    const map = () => (resolver ||= buildSkillIdMap({ skillsDir }));
+    const ctx = {
+      resolve: (name) => map().resolve(name),
+      resolveDir: (dir) => map().resolveDir(dir),
+      known: (name) => map().known(name),
+      isLocalSkillMd: (p) => isHostSkillMd(p, { homeDir, zylosDir, skillsDir }),
+    };
+    const sessionId = path.basename(file, '.jsonl');
+    while (bytes < budget && cur.offset < size && !f.result && !f.abandoned) {
+      const { lines, bytes: n, skippedLine } = readLines(file, cur, budget - bytes, size, { allowLong: bytes === 0 });
+      if (n === 0) break;
+      bytes += n;
+      if (skippedLine && f.turn) addReason(f.turn, 'unknown_record');
+      for (const l of lines) {
+        if (!l.trim()) continue;
+        feedFollowEvents(reg, parseLine(l, sessionId), ctx);
+        if (f.result || f.abandoned) break;
+      }
+    }
+  } catch {
+    // Retried on the next tick.
+  }
+  return { bytes };
 }

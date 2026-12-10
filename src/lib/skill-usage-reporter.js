@@ -15,7 +15,12 @@
  *     lead is named: the first message with a reply carries the turn's
  *     skills, the others are incomplete;
  *   - decideReport: wait, drop (nothing to show), or report;
- *   - report → PUT to the conversation's org as the Agent itself.
+ *   - report → PUT to the conversation's org as the Agent itself;
+ *   - a turn left with background work (OPENM-1734, skills-used.js
+ *     `followable`): after its first, incomplete PUT the registration is kept
+ *     and its wake-up turns are read on (advanceFollow); when they prove the
+ *     list whole it is PUT once more to the same first reply, complete, and
+ *     removed; when they cannot, it is removed with nothing more sent.
  *
  * PUT outcomes (skill-usage-contract.js): a 404 whose body carries
  * `SKILL_USAGE_DISABLED` means the feature is off for that org — the org is
@@ -31,7 +36,7 @@
  * throttled) → the org's token is re-minted (reacquireToken force) and the
  * PUT is sent once more; a second 401 gives up that record. 503 / 5xx / 429 /
  * network → retried with exponential backoff while the registration is kept.
- * Success → removed.
+ * Success → removed (or, for a followed turn's first report, kept).
  *
  * Not gated on OPENMAX_ACTIVITY. Never throws into the task loop.
  */
@@ -41,7 +46,7 @@ import { REPORT_REQUEST_TIMEOUT_MS } from './metrics-reporter.js';
 import {
   SKILLS_USED_DIR, SKILL_TURN_RETENTION_MS, SCAN_BYTES_PER_TICK, SCAN_BYTES_PER_TICK_TOTAL,
   listSkillTurns, readSkillTurn, writeSkillTurn, dropSkillTurn, readFirstReply, sweepOrphans,
-  advanceScan, resolveTurnOutcome, decideReport,
+  advanceScan, resolveTurnOutcome, decideReport, followable, startFollow, advanceFollow,
 } from './activity/skills-used.js';
 import { skillUsagePath, skillUsageBody, classifySkillUsageError } from './skill-usage-contract.js';
 import { skillPreferenceApplies } from './skill-preference.js';
@@ -114,8 +119,19 @@ export function createSkillUsageReporter({
         paused.delete(orgId);
         log?.(`skill-usage: endpoint recovered for org ${orgId} — resuming`);
       }
-      dropSkillTurn(reg.source_message_id, { dir });
-      log?.(`skill-usage: reported msg=${reg.source_message_id} reply=${decision.replyMessageId} complete=${decision.complete} skills=${decision.skillIds.length}${decision.reasons.length ? ` (${decision.reasons.join(',')})` : ''}`);
+      const what = `msg=${reg.source_message_id} reply=${decision.replyMessageId} complete=${decision.complete} skills=${decision.skillIds.length}${decision.reasons.length ? ` (${decision.reasons.join(',')})` : ''}`;
+      if (decision.followUp) {
+        dropSkillTurn(reg.source_message_id, { dir });
+        log?.(`skill-usage: re-reported ${what} after background work`);
+      } else if (!decision.complete && followable(reg, runStore ? { runStore } : {})) {
+        // Background work left: keep it, read its wake-up turns on.
+        startFollow(reg, { ...scanDeps, replyMessageId: decision.replyMessageId, now: t });
+        writeSkillTurn(reg, { dir });
+        log?.(`skill-usage: reported ${what}; following ${reg.scan.bg_calls.length} background call(s)`);
+      } else {
+        dropSkillTurn(reg.source_message_id, { dir });
+        log?.(`skill-usage: reported ${what}`);
+      }
     } catch (err) {
       const kind = classifySkillUsageError(err);
       if (kind === 'disabled') {
@@ -153,10 +169,33 @@ export function createSkillUsageReporter({
     for (const id of [...ids.slice(start), ...ids.slice(0, start)]) {
       try {
         const reg = readSkillTurn(id, { dir });
-        if (!reg || reg.v !== 2 || !reg.scan) { dropSkillTurn(id, { dir }); continue; }
+        if (!reg || (reg.v !== 2 && reg.v !== 3) || !reg.scan) { dropSkillTurn(id, { dir }); continue; }
         if (t - reg.registered_at > SKILL_TURN_RETENTION_MS) {
           dropSkillTurn(id, { dir });
-          log?.(`skill-usage: msg=${id} expired unreported`);
+          log?.(reg.follow
+            ? `skill-usage: msg=${id} background work not all back within retention; stays incomplete`
+            : `skill-usage: msg=${id} expired unreported`);
+          continue;
+        }
+        if (reg.follow) {
+          if (!reg.follow.result && !reg.follow.abandoned && scanLeft > 0) {
+            const before = JSON.stringify(reg);
+            const { bytes } = advanceFollow(reg, { ...scanDeps, budget: Math.min(scanBytesPerTick, scanLeft) });
+            scanLeft -= bytes;
+            if (JSON.stringify(reg) !== before) writeSkillTurn(reg, { dir });
+          }
+          if (reg.follow.abandoned) {
+            dropSkillTurn(id, { dir });
+            log?.(`skill-usage: msg=${id} follow-up given up (${reg.follow.abandoned}); stays incomplete`);
+            continue;
+          }
+          if (!reg.follow.result) continue;
+          if (reg.report.next_at > t || isPaused(reg.org_id, t) || (routeBackoff.get(reg.org_id) ?? 0) > t) continue;
+          // eslint-disable-next-line no-await-in-loop
+          await report(reg, {
+            action: 'report', followUp: true, complete: true, skillIds: reg.follow.result.skillIds,
+            replyMessageId: reg.follow.reply_message_id, reasons: [],
+          }, t);
           continue;
         }
         if (!reg.scan.ended_at && scanLeft > 0) {
