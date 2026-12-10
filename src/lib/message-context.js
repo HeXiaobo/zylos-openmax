@@ -10,9 +10,11 @@
  *              `priority`, read by system-message.js, `answer-depth`,
  *              read by answer-depth.js, and `delivery`, read by
  *              delivery-session.js);
- *   - source   who attached it, stamped by cws-comm (`platform` for a System
- *              Member); kept on the parsed item, read only by
- *              delivery-session.js (the `delivery` item must be `platform`);
+ *   - source   who attached it, stamped by cws-comm (`platform` for
+ *              platform-written items, e.g. a System Member's or a
+ *              `forwarded` item); kept on the parsed item, read only by
+ *              delivery-session.js (the `delivery` item must be `platform`,
+ *              and the sender must also be a System Member);
  *   - audience who it is for (`agent` | `ui` | `server`); only `agent` items
  *              are read for the Agent;
  *   - attrs    a flat map of scalar values;

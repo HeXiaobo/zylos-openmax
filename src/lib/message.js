@@ -184,8 +184,13 @@ const DELIVERY_SESSION_NAME = /^svc-[a-z0-9][a-z0-9-]{0,47}$/;
  */
 export function formatDeliveryContext(session) {
   if (typeof session !== 'string' || !DELIVERY_SESSION_NAME.test(session)) return '';
+  // Workflows sessions (svc-wf-*) get the wf CLI step; any other allowed
+  // session gets a neutral line.
+  const how = session.startsWith('svc-wf-')
+    ? 'Take it with the wf CLI (wf task claim) and hand it back in wf;'
+    : 'Handle it with the tool or service it names;';
   return `<delivery-context session="${session}" reply="none">`
-    + 'The platform delivered this job to this dedicated session. Take it with the wf CLI (wf task claim) and hand it back in wf;'
+    + `The platform delivered this job to this dedicated session. ${how}`
     + ' do not reply in this DM: its reply via address belongs to another session and the send is refused (CROSS_SESSION_OUTBOUND).'
     + '</delivery-context>';
 }

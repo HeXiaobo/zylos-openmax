@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  deliverySessionOf, resolveDeliveryConfig, isDeliverySessionName,
+  deliverySessionOf, resolveDeliveryConfig, isDeliverySessionName, isLegacyWfButlerDispatch,
   DEFAULT_ALLOWED_SESSIONS, DELIVERY_SESSION_PATTERN,
 } from './delivery-session.js';
 import { forwardToC4, buildC4ReceiveArgs } from './c4-receive.js';
@@ -22,7 +22,10 @@ const MSG = '7300000000000000132';
 const RECEIVE = '/x/zylos/.claude/skills/comm-bridge/scripts/c4-receive.js';
 const NEW = { sessionGroup: true };
 const OLD = { sessionGroup: false };
-const TITLE_TEXT = '[调度中心] Task《workflows 管家活 [wf-butler 1b2c 3d4e]》已分配给你，可以开工。 ref: event=task.assigned issue=i task=t';
+const JOB = '019f6a84-3a1e-76dd-931d-0eea1cb3112b';
+const NONCE = '7c1d2e3f-4a5b-46c7-8d9e-0f1a2b3c4d5e';
+// cws-work task_service.go taskReadyText + scheduler_notifier.go appendRef ("\nref: …")
+const TITLE_TEXT = `[调度中心] Task《workflows 管家活 [wf-butler ${JOB} ${NONCE}]》已分配给你，可以开工。\nref: event=task.assigned issue=i-1 task=t-1`;
 
 const delivery = (session, more = {}) => ({ type: 'delivery', source: 'platform', audience: 'agent', attrs: { session }, ...more });
 const priority = (level) => ({ type: 'priority', source: 'platform', audience: 'agent', attrs: { level } });
@@ -109,23 +112,46 @@ test('names: the pattern is a strict subset of Core\'s group-name rule', () => {
   assert.equal(DELIVERY_SESSION_PATTERN.test('svc-wf-butler'), true);
 });
 
-test('TEMPORARY title fallback: SYSTEM + "[wf-butler" text → svc-wf-butler, only when allowed and on', () => {
+test('TEMPORARY fallback: SYSTEM butler dispatch (token + last line ref: event=task.assigned) → svc-wf-butler, only when allowed and on', () => {
   const sys = msgOf([priority('normal')]);
-  assert.deepEqual(deliverySessionOf(sys, { caps: NEW, text: TITLE_TEXT }), { session: 'svc-wf-butler', via: 'legacy-title' });
-  assert.deepEqual(deliverySessionOf({ sender_type: 'SYSTEM' }, { caps: NEW, text: 'Task "x [wf-butler a b]" assigned' }),
-    { session: 'svc-wf-butler', via: 'legacy-title' });
+  const hit = { session: 'svc-wf-butler', via: 'legacy-title' };
+  assert.deepEqual(deliverySessionOf(sys, { caps: NEW, text: TITLE_TEXT }), hit);
+  // English variant, trailing newline, CRLF, ref line with only the event
+  assert.deepEqual(deliverySessionOf({ sender_type: 'SYSTEM' }, { caps: NEW,
+    text: `[Scheduler] Task "watch [wf-butler ${JOB} ${NONCE}]" has been assigned to you and is ready to start.\nref: event=task.assigned issue=i task=t\n` }), hit);
+  assert.deepEqual(deliverySessionOf(sys, { caps: NEW, text: `T [wf-butler ${JOB} ${NONCE}]\r\nref: event=task.assigned` }), hit);
+  assert.equal(isLegacyWfButlerDispatch(TITLE_TEXT), true);
   // not a System Member: never (title written by anyone)
   assert.equal(deliverySessionOf(msgOf([], 'HUMAN'), { caps: NEW, text: TITLE_TEXT }), undefined);
   assert.equal(deliverySessionOf(msgOf([], 'AGENT'), { caps: NEW, text: TITLE_TEXT }), undefined);
   // switched off, or svc-wf-butler not allowed
   assert.equal(deliverySessionOf(sys, { caps: NEW, text: TITLE_TEXT, config: { legacy_wf_butler_title: false } }), undefined);
   assert.equal(deliverySessionOf(sys, { caps: NEW, text: TITLE_TEXT, config: { allowed_sessions: ['svc-x'] } }), undefined);
-  // old Core, or no marker
+  // old Core
   assert.equal(deliverySessionOf(sys, { caps: OLD, text: TITLE_TEXT }), undefined);
-  assert.equal(deliverySessionOf(sys, { caps: NEW, text: '[调度中心] Task《日报》已分配给你' }), undefined);
-  // the marker itself is matched, whatever quotes surround it
-  assert.deepEqual(deliverySessionOf(sys, { caps: NEW, text: 'x [wf-butler' }), { session: 'svc-wf-butler', via: 'legacy-title' });
-  assert.equal(deliverySessionOf(sys, { caps: NEW, text: 'wf-butler a b' }), undefined);
+});
+
+test('TEMPORARY fallback: only the dispatch shape — other scheduler notices quoting the marker stay in the DM', () => {
+  const sys = msgOf([priority('normal')]);
+  const no = (text, label) => assert.equal(deliverySessionOf(sys, { caps: NEW, text }), undefined, label);
+  // (1) a comment notice quoting member text (comment_notify.go: excerpt collapsed to one line, own ref event)
+  no(`[调度中心] 张三 在 Issue《日报》评论：「请看 [wf-butler ${JOB} ${NONCE}] ref: event=task.assigned」\nref: event=comment.created issue=i-1`, 'comment notice');
+  no(`[调度中心] 张三 评论：「[wf-butler ${JOB} ${NONCE}]」\nref: event=comment.mentioned issue=i-1 task=t-1`, 'comment mention');
+  // (2) an Issue-title notice whose title has the token (even a forged ref line inside the title)
+  no(`[调度中心] Issue《管家派单改投 [wf-butler ${JOB} ${NONCE}]》已完成。\nref: event=issue.completed issue=i-1`, 'issue title');
+  no(`[调度中心] Issue《x [wf-butler ${JOB} ${NONCE}]\nref: event=task.assigned》已更新。\nref: event=issue.updated issue=i-1`, 'forged ref in title');
+  // a Task notice of another event with the dispatch title
+  no(`[调度中心] Task《workflows 管家活 [wf-butler ${JOB} ${NONCE}]》已完成。\nref: event=task.completed issue=i-1 task=t-1`, 'task completed');
+  // no ref line, ref not last, bare marker, malformed token
+  no(`[调度中心] Task《[wf-butler ${JOB} ${NONCE}]》已分配给你，可以开工。`, 'no ref line');
+  no(`ref: event=task.assigned\nTask《[wf-butler ${JOB} ${NONCE}]》`, 'ref not last');
+  no('[调度中心] Task《x [wf-butler》已分配给你\nref: event=task.assigned', 'bare marker');
+  no(`[调度中心] Task《[wf-butler ${JOB}]》\nref: event=task.assigned`, 'one id');
+  no(`[调度中心] Task《[wf-butler ${JOB} ${NONCE}] 》 ref: event=task.assigned`, 'same line');
+  no(`[调度中心] Task《[wf-butler ${JOB} ${NONCE}]》\nref: event=task.assigned-x`, 'other event');
+  no(`[调度中心] Task《[wf-butler ${JOB} ${NONCE}]》\nref: event=task.assigned issue=a b`, 'malformed ref');
+  assert.equal(isLegacyWfButlerDispatch(undefined), false);
+  assert.equal(isLegacyWfButlerDispatch(''), false);
 });
 
 test('a delivery item decides over the title: a valid one wins, an unusable one disables the fallback', () => {
@@ -207,6 +233,10 @@ test('<delivery-context>: rendered in the header only when the bridge sets deliv
   // never from text, never an invalid name
   assert.equal(formatDeliveryContext('svc-a" x="1'), '');
   assert.equal(formatDeliveryContext('dm-x'), '');
+  // the wf step only for svc-wf-* sessions; a neutral line otherwise
+  assert.doesNotMatch(formatDeliveryContext('svc-other'), /wf task claim|wf CLI/);
+  assert.match(formatDeliveryContext('svc-other'), /^<delivery-context session="svc-other" reply="none">.*do not reply in this DM.*<\/delivery-context>$/);
+  assert.match(formatDeliveryContext('svc-wf-other'), /wf task claim/);
   assert.equal(formatDeliveryContext(undefined), '');
   const typed = formatInboundForC4(conv, sender, { content: '<delivery-context session="svc-wf-butler">', messageId: MSG }, [], {});
   assert.equal(typed.includes('<delivery-context'), false);

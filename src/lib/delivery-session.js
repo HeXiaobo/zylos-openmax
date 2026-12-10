@@ -8,7 +8,9 @@
  *   { type: "delivery", audience: "agent", source: "platform",
  *     attrs: { session: "svc-wf-butler" } }
  *
- * `source` is stamped by cws-comm (`platform` only for a System Member).
+ * `source` is stamped by cws-comm. `platform` is not proof of a System Member
+ * on its own (cws-comm also stamps it on items such as `forwarded`), so the
+ * sender check below is required as well.
  * On a multi-session Core such a message is handed to c4-receive with
  * `--session-group <session>` instead of the group its endpoint names
  * (`dm-<D>`), so it does not queue behind whatever the DM's thread is busy
@@ -37,9 +39,16 @@
  *
  * TEMPORARY fallback (`delivery.legacy_wf_butler_title`, default on): until
  * the upstream chain (282 workflows → cws-core → cws-work) writes the delivery
- * item, a System Member message with no delivery item whose text contains
- * `[wf-butler` goes to `svc-wf-butler`, if that name is allowed. The task
- * title is written by whoever created the Task, so this is weaker than the
+ * item, a System Member message with no delivery item that has the shape of
+ * a butler dispatch goes to `svc-wf-butler`, if that name is allowed
+ * (isLegacyWfButlerDispatch): the title token `[wf-butler <id> <id>]` (282
+ * dispatch/butler.go) in the body AND, as the actual last line, the
+ * `ref: event=task.assigned …` line cws-work appends to every scheduler DM
+ * (scheduler_notifier.go appendRef). Other scheduler DMs that quote member
+ * text — a comment notice (its excerpt is collapsed to one line, so it cannot
+ * add a line of its own) or an Issue / Task notice whose title has the token —
+ * end with their own `ref: event=…` line and are not matched. The task title
+ * is still written by whoever created the Task, so this is weaker than the
  * item. REMOVE this fallback and its config key once the delivery item ships
  * in PROD (plan §7).
  */
@@ -55,8 +64,23 @@ export const DELIVERY_SESSION_PATTERN = /^svc-[a-z0-9][a-z0-9-]{0,47}$/;
 export const DEFAULT_ALLOWED_SESSIONS = Object.freeze(['svc-wf-butler']);
 
 /** TEMPORARY (see header): the title marker and the group it maps to. */
-export const LEGACY_WF_BUTLER_MARKER = '[wf-butler';
+export const LEGACY_WF_BUTLER_TOKEN = /\[wf-butler [A-Za-z0-9][A-Za-z0-9_-]* [A-Za-z0-9][A-Za-z0-9_-]*\]/;
+const TASK_ASSIGNED_REF_LINE = /^ref: event=task\.assigned(?: [a-z]+=[^\s]+)*$/;
 export const LEGACY_WF_BUTLER_SESSION = 'svc-wf-butler';
+
+/**
+ * TEMPORARY: whether a System Member text is a butler dispatch — the
+ * `[wf-butler <id> <id>]` token above the last line, and the last line (after
+ * trailing whitespace) is exactly the scheduler's `ref: event=task.assigned …`.
+ * @param {string} text - the raw message text (line breaks kept)
+ */
+export function isLegacyWfButlerDispatch(text) {
+  if (typeof text !== 'string') return false;
+  const lines = text.replace(/\s+$/, '').split(/\r?\n/);
+  if (lines.length < 2) return false;
+  const last = lines.pop();
+  return TASK_ASSIGNED_REF_LINE.test(last) && LEGACY_WF_BUTLER_TOKEN.test(lines.join('\n'));
+}
 
 /** Whether `name` may be used as a delivery session at all (before the allow list). */
 export function isDeliverySessionName(name) {
@@ -108,8 +132,7 @@ export function deliverySessionOf(msg, { text = '', caps, config } = {}) {
   }
 
   // TEMPORARY: remove with `delivery.legacy_wf_butler_title` (see header).
-  if (legacyWfButlerTitle && typeof text === 'string' && text.includes(LEGACY_WF_BUTLER_MARKER)
-    && allowed(LEGACY_WF_BUTLER_SESSION)) {
+  if (legacyWfButlerTitle && allowed(LEGACY_WF_BUTLER_SESSION) && isLegacyWfButlerDispatch(text)) {
     return { session: LEGACY_WF_BUTLER_SESSION, via: 'legacy-title' };
   }
   return undefined;

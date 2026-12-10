@@ -200,8 +200,9 @@ export const DEFAULT_CONFIG = {
   //     Member `delivery` context item may name (default ["svc-wf-butler"];
   //     `[]` turns rerouting off; invalid names are ignored);
   //   - `delivery.legacy_wf_butler_title`: TEMPORARY fallback (default true): a
-  //     System Member message whose text contains `[wf-butler` goes to
-  //     svc-wf-butler when allowed. To be removed once the upstream delivery
+  //     System Member butler dispatch (title token `[wf-butler <id> <id>]` and
+  //     last line `ref: event=task.assigned …`) without a delivery item goes
+  //     to svc-wf-butler when allowed. To be removed once the upstream delivery
   //     item ships.
 };
 
