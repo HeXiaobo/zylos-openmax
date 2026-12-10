@@ -46,10 +46,12 @@
  * `ref: event=task.assigned …` line cws-work appends to every scheduler DM
  * (scheduler_notifier.go appendRef). Other scheduler DMs that quote member
  * text — a comment notice (its excerpt is collapsed to one line, so it cannot
- * add a line of its own) or an Issue / Task notice whose title has the token —
- * end with their own `ref: event=…` line and are not matched. The task title
- * is still written by whoever created the Task, so this is weaker than the
- * item. REMOVE this fallback and its config key once the delivery item ships
+ * add a line of its own) or an Issue notice whose title has the token — end
+ * with their own `ref: event=…` line and are not matched. Any task.assigned
+ * DM still matches when the Task title it carries (the dispatched Task's own,
+ * or an upstream Task's in a dependency-ready notice) has the token: titles
+ * are written by whoever created the Task, so this is weaker than the item.
+ * Worst case is a misrouted notice; nothing gains access. REMOVE this fallback and its config key once the delivery item ships
  * in PROD (plan §7).
  */
 
@@ -76,7 +78,7 @@ export const LEGACY_WF_BUTLER_SESSION = 'svc-wf-butler';
  */
 export function isLegacyWfButlerDispatch(text) {
   if (typeof text !== 'string') return false;
-  const lines = text.replace(/\s+$/, '').split(/\r?\n/);
+  const lines = text.trimEnd().split(/\r?\n/);
   if (lines.length < 2) return false;
   const last = lines.pop();
   return TASK_ASSIGNED_REF_LINE.test(last) && LEGACY_WF_BUTLER_TOKEN.test(lines.join('\n'));

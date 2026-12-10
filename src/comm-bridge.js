@@ -1235,8 +1235,8 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     }
 
     // Delivery session (#372): a System Member message may name the session
-    // group it is delivered to (a `delivery` context item; TEMPORARILY also the
-    // `[wf-butler` title). Only on a multi-session Core and only when every
+    // group it is delivered to (a `delivery` context item; TEMPORARILY also a
+    // butler dispatch shape: `[wf-butler <id> <id>]` + `ref: event=task.assigned`). Only on a multi-session Core and only when every
     // check in delivery-session.js passes; the endpoint is unchanged, so the
     // reply address still belongs to this conversation's group. An interaction
     // receipt answered on its card is never rerouted.
