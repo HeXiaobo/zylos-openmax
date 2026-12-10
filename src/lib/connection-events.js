@@ -586,7 +586,7 @@ export async function sendOwnerReauthDm(orgConfig, info = {}, { post = postForOr
 }
 
 export async function enqueueOwnerSessionNotice(orgConfig, content, label, {
-  enqueue, post = postForOrg, sandboxed = isSandboxed(), warn = () => {},
+  enqueue, resolveGroup, post = postForOrg, sandboxed = isSandboxed(), warn = () => {},
 } = {}) {
   let reason = 'owner unavailable';
   try {
@@ -597,7 +597,8 @@ export async function enqueueOwnerSessionNotice(orgConfig, content, label, {
       const conversationId = conv?.id || conv?.conversation_id;
       if (conversationId) {
         const endpoint = formatEndpoint({ conversationId, endpointType: 'dm' });
-        const group = `openmax:${sessionGroupFromEndpoint(endpoint)}`;
+        reason = 'owner session group unavailable';
+        const group = await resolveGroup(sessionGroupFromEndpoint(endpoint));
         reason = 'enqueue rejected';
         if (await enqueue(content, group, label)) return true;
       }

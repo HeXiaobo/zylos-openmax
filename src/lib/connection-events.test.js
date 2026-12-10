@@ -29,23 +29,25 @@ test('browser notices require the originating organization, even with only one e
   assert.equal(browserNoticeOrg({ slug: 'acme', orgId: 'org-1' }, [org]), undefined);
 });
 
-test('owner session controls use the triggering org and its owner DM in both modes', async () => {
+test('owner session controls use the Core group for the triggering org owner DM in both modes', async () => {
   for (const sandboxed of [false, true]) {
     const calls = [];
     const post = async (...args) => { calls.push(args); return { id: 'owner-chat' }; };
+    const resolveGroup = async (...args) => { calls.push(args); return 'openmax-2:dm-owner-chat'; };
     const enqueue = async (...args) => { calls.push(args); return true; };
     const org = { org_id: 'org-2', owner: { member_id: 'owner-2' } };
-    assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', { sandboxed, post, enqueue }), true);
+    assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', { sandboxed, post, enqueue, resolveGroup }), true);
     assert.deepEqual(calls, [
       ['org-2', '/api/v1/conversations/dm', { peer_member_id: 'owner-2' }],
-      ['notice', 'openmax:dm-owner-chat', 'label'],
+      ['dm-owner-chat'],
+      ['notice', 'openmax-2:dm-owner-chat', 'label'],
     ]);
   }
 });
 
 test('owner session control routing falls back only outside the sandbox', async () => {
   for (const sandboxed of [false, true]) {
-    for (const stage of ['no owner', 'no DM', 'lookup error', 'enqueue rejected', 'enqueue error']) {
+    for (const stage of ['no owner', 'no DM', 'lookup error', 'group error', 'enqueue rejected', 'enqueue error']) {
       const reason = `${sandboxed ? 'sandbox' : 'host'}: ${stage}`;
       const groups = [];
       const warnings = [];
@@ -53,6 +55,10 @@ test('owner session control routing falls back only outside the sandbox', async 
       const post = async () => {
         if (stage === 'lookup error') throw new Error('unavailable');
         return stage === 'no DM' ? {} : { conversation_id: 'owner-chat' };
+      };
+      const resolveGroup = async localGroup => {
+        if (stage === 'group error') throw new Error('unavailable');
+        return `openmax-2:${localGroup}`;
       };
       const enqueue = async (_content, group) => {
         groups.push(group);
@@ -62,8 +68,8 @@ test('owner session control routing falls back only outside the sandbox', async 
       };
       const warn = message => warnings.push(message);
       const expectsDm = stage.startsWith('enqueue');
-      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', { sandboxed, post, enqueue, warn }), !sandboxed, reason);
-      assert.deepEqual(groups, [...(expectsDm ? ['openmax:dm-owner-chat'] : []), ...(sandboxed ? [] : ['origin'])], reason);
+      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', { sandboxed, post, enqueue, resolveGroup, warn }), !sandboxed, reason);
+      assert.deepEqual(groups, [...(expectsDm ? ['openmax-2:dm-owner-chat'] : []), ...(sandboxed ? [] : ['origin'])], reason);
       assert.equal(warnings.length, sandboxed ? 1 : 0, reason);
     }
   }

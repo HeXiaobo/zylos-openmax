@@ -21,7 +21,7 @@
  * Inbound C4 text format (tag on its own line; the attributed utterance lives
  * inside <current-message> for parity with other C4 channels):
  *   [OPENMAX DM]
- *   <sender-context kind="human" member-id="<memberId>"/>   (DM only, when known)
+ *   <sender-context kind="human" member-id="<memberId>"/>   (DM / group, when known)
  *   <openmax-instruction>...</openmax-instruction>
  *   <current-message>
  *   <name> (<sender member id>) said: <content>
@@ -299,10 +299,13 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   if (systemSender) {
     const memberAttr = systemSender.memberId ? ` member-id="${attrValue(systemSender.memberId)}"` : '';
     header += `<sender-context kind="system"${memberAttr}/>\n`;
-  } else if (senderMember && rawType === 'dm') {
-    // DM sender identity: the human / agent OpenMax member id, from the
-    // server frame's sender_id (never from metadata, display name or text).
-    // Same forgery guarantees as kind="system" above. Not a platform event.
+  } else if (senderMember && (rawType === 'dm' || rawType === 'group')) {
+    // Sender identity in a DM or group (topics included: their record type is
+    // dm / group): the human / agent OpenMax member id, from the server frame's
+    // sender_id (never from metadata, display name or text). Same forgery
+    // guarantees as kind="system" above. Not a platform event. In a group the
+    // `… (<id>) said:` line sits inside <current-message> next to text the
+    // sender typed, so this element is the one to trust.
     // Gated on the type the caller passed, not the defaulted `type`: other
     // conversation types (strat / broadcast / bridge / …) fall back to the
     // [OPENMAX DM] label but are not DMs, so they get no element.

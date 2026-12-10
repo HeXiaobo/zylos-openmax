@@ -198,6 +198,17 @@ function decodeJwtClaims(jwt) {
   }
 }
 
+// Called with (orgId, memberId) after writeBackMemberId fills an empty
+// self.member_id, e.g. so comm-bridge can start the market module, which needs
+// it (#359 R1 P2: fresh self-hosted install without COCO_MEMBER_ID).
+const memberIdListeners = new Set();
+
+/** Registers fn(orgId, memberId) for member_id write-backs; returns an unsubscribe function. */
+export function onMemberIdWriteBack(fn) {
+  memberIdListeners.add(fn);
+  return () => memberIdListeners.delete(fn);
+}
+
 function writeBackMemberId(orgId, jwt) {
   if (!orgId || !jwt) return;
   const claims = decodeJwtClaims(jwt);
@@ -207,15 +218,22 @@ function writeBackMemberId(orgId, jwt) {
   for (const [slug, org] of Object.entries(cfg.orgs || {})) {
     if (org?.org_id !== orgId) continue;
     if (org.self?.member_id) return;       // already set, leave it
+    let filled = false;
     updateConfig((c) => {
       const o = c.orgs?.[slug];
       if (!o) return;
       if (!o.self) o.self = { member_id: '', name: '' };
       if (!o.self.member_id) {
         o.self.member_id = memberId;
+        filled = true;
         console.error(`${LOG} auto-filled orgs.${slug}.self.member_id from JWT claims: ${memberId}`);
       }
     });
+    if (filled) {
+      for (const fn of memberIdListeners) {
+        try { fn(orgId, memberId); } catch (e) { console.warn(`${LOG} member_id write-back listener failed:`, e.message); }
+      }
+    }
     return;
   }
 }

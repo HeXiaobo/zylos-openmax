@@ -205,6 +205,25 @@ test('sandbox control reports a CLI refusal without retrying', async () => {
   assert.deepEqual(warnings, ['failed to enqueue control control: Error [CROSS_CHANNEL_FORBIDDEN]']);
 });
 
+test('sandbox control follows the namespace Core assigned to the component', async () => {
+  const calls = [];
+  const options = {
+    sandboxed: true, namespace: 'openmax-2',
+    controlPath: '/c4-control.js',
+    execFile: (_bin, args, _options, callback) => {
+      calls.push(args);
+      callback(null);
+    },
+    readSettings: unexpected,
+  };
+  assert.equal(await enqueueControl('Notice', { ...options, group: 'openmax:dm-example' }), false);
+  assert.equal(await enqueueControl('Notice', { ...options, group: 'openmax-2:dm-example' }), true);
+  assert.deepEqual(calls, [[
+    options.controlPath, 'enqueue', '--content', 'Notice', '--priority', '2',
+    '--no-ack-suffix', '--group', 'openmax-2:dm-example',
+  ]]);
+});
+
 test('sandbox owner notices use the host socket without host address lookup', async () => {
   const calls = [];
   const probe = tSpy();

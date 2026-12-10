@@ -60,6 +60,7 @@ import {
 } from './lib/browser-remote-connector.js';
 import { enqueueControl } from './lib/session-control.js';
 import { isSandboxed, zylosDir } from './lib/sandbox.js';
+import { createCoreSessionGroups } from './lib/core-session-group.js';
 import { createComputerRemoteConnector, isComputerRemoteCommand } from './lib/computer-remote-connector.js';
 import { logSystemFrame } from './lib/system-events.js';
 import { createReceiptWatcher, CARD_RECORDED_EVENT } from './lib/receipt-watch.js';
@@ -68,11 +69,11 @@ import { findPendingQuestion } from './lib/pending-question.js';
 import { recordConfirmReceipt, scanExpiredConfirmCards, expiredCardNotice } from './lib/connector-confirm.js';
 import { createConnectResultQueue, CONNECT_RESULT_RESEND_INTERVAL_MS } from './lib/connect-result-queue.js';
 import { createOnlineReporter } from './lib/online-report.js';
-import { createMarketClientEnsurer } from './lib/market-client-ensure.js';
+import { createMarketSupervisor, hasSelfMemberId } from './lib/market-supervisor.js';
 import { createMarketSyncController, handleMarketSyncEvent, MARKET_SYNC_EVENT } from './lib/market-sync.js';
 import { createDefaultReadinessGate, createGatedOnlineReporter } from './lib/agent-readiness.js';
 import { createReadinessTrigger } from './lib/readiness-trigger.js';
-import { getAccessToken, getWsTicket, invalidate as invalidateToken } from './lib/token.js';
+import { getAccessToken, getWsTicket, invalidate as invalidateToken, onMemberIdWriteBack } from './lib/token.js';
 import fs from 'fs';
 import { loadOrgSession, saveOrgSession, RUNTIME_DIR } from './lib/session.js';
 import { decideOpenPath, canCatchUp, isBootstrappedFor, beginRebindReplay, markBootstrappedIfCompleted, recordSeqOrReleaseId, routeSync } from './lib/sync-bootstrap.js';
@@ -92,6 +93,7 @@ import { createDashboardClient } from './lib/dashboard-client.js';
 import { createTaskInventoryCollector, createTaskInventoryReporter } from './lib/task-inventory-reporter.js';
 import TaskRegistry from './lib/task-registry.js';
 import { startLogRotation } from './lib/log-rotate.js';
+import { settleWithin } from './lib/shutdown-deadline.js';
 import { isOrgLLMSuspended, OVERDUE_NOTICE, shouldSendOverdueNotice } from './lib/billing-status.js';
 import {
   AGENT_DIAGNOSTICS_CONFIG_EVENT,
@@ -177,8 +179,11 @@ const C4_CONTROL = path.join(
 function log(...a)  { console.log(LOG_PREFIX, ...a); }
 function warn(...a) { console.warn(LOG_PREFIX, ...a); }
 
-function enqueueSessionNotice(content, group, label, warnNotice = warn) {
-  return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, label, log, warn: warnNotice });
+const coreSessionGroups = createCoreSessionGroups({ execFile, warn });
+
+async function enqueueSessionNotice(content, group, label, warnNotice = warn) {
+  const namespace = isSandboxed() ? await coreSessionGroups.namespace() : undefined;
+  return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, namespace, label, log, warn: warnNotice });
 }
 
 function notifyOwnerSession(orgConfig, content, label) {
@@ -186,6 +191,7 @@ function notifyOwnerSession(orgConfig, content, label) {
   return enqueueOwnerSessionNotice(orgConfig, content, label, {
     enqueue: (text, group, noticeLabel) =>
       enqueueSessionNotice(text, group, noticeLabel, sandboxed ? () => {} : warn),
+    resolveGroup: coreSessionGroups.fullGroup,
     sandboxed, warn,
   });
 }
@@ -534,7 +540,7 @@ async function resolveAgentDmTarget(entry) {
   if ((conv?.type || '').toLowerCase() !== 'dm') return null;
   if (String(conv.dm?.peer_kind || '').toLowerCase() !== 'agent') return null;
   const endpoint = formatEndpoint({ conversationId: entry.conversationId, ...endpointOfRecord(conv) });
-  const group = `${CHANNEL}:${sessionGroupFromEndpoint(endpoint)}`;
+  const group = await coreSessionGroups.fullGroup(sessionGroupFromEndpoint(endpoint));
   return { orgId: orgConfig.org_id, orgSlug: orgConfig.slug, peerId: conv.dm.peer_member_id, peerName: conv.dm.peer_display_name || '', group };
 }
 
@@ -2366,20 +2372,20 @@ function periodicSync() {
     // not smuggled out early by the periodic tick.
     reportAgentOnlineWhenReady(orgConfig).catch(e =>
       warn(`[${slug}] periodic online-report failed: ${e.message}`));
-    ensureMarketClient(orgConfig).catch(e =>
-      warn(`[${slug}] periodic market-client check failed: ${e.message}`));
   }
 }
 
-const ensureMarketClient = createMarketClientEnsurer({ loadConfig, getForOrg, postForOrg, apiPath, log, warn });
+// Embedded market module (src/market), run as a forked child. Machine-wide
+// (one per host), shared by all orgs. Started once the org pool boots.
+const marketSupervisor = createMarketSupervisor({ log, warn });
+// A fresh self-hosted install has no self.member_id until the first token
+// exchange writes it back; the module exits 78 without it (#359 R1 P2).
+onMemberIdWriteBack(() => marketSupervisor.retryConfig('self.member_id was written back'));
 
-// Machine-wide (one market client per host), shared by all orgs.
 const marketSync = createMarketSyncController({
   log,
   warn,
-  onClientMissing: () => Promise.all([...activeOrgConfigs.values()].map((orgConfig) =>
-    ensureMarketClient(orgConfig).catch(e =>
-      warn(`[${orgConfig.slug}] market-client check failed: ${e.message}`)))),
+  runSync: () => marketSupervisor.requestSync(),
 });
 
 // Metrics reporting — read from zylos-dashboard, push to cws-core, every 60s.
@@ -2769,6 +2775,7 @@ if (orgs.length === 0) {
 } else {
   log(`booting WS pool: ${orgs.length} org(s) enabled`);
   activity.start();
+  marketSupervisor.start();
   // OPENM-936: keep the persisted owner-DM endpoint fresh so C4 pruning
   // cannot lose it (also refreshed on demand when a notice arrives).
   const refreshImOwner = () => refreshOwnerEndpoint().catch(() => {});
@@ -2827,6 +2834,10 @@ watchConfig((next) => {
       ownerUpdates += 1;
     }
   }
+  // A token exchange in another process (e.g. the CLI) writes self.member_id
+  // back to config.json without notifying this one; the file watcher is how
+  // the market module leaves 'config-error' then (#359 R2 P3-1).
+  if (hasSelfMemberId(next)) marketSupervisor.retryConfig('config.json changed');
   log(
     `config reloaded — applied access updates to ${accessUpdates} org(s), ` +
     `owner updates to ${ownerUpdates} org(s); ` +
@@ -2850,7 +2861,11 @@ function shutdown(signal) {
     );
   }
   activeReactions.clear();
-  Promise.allSettled(removals).then(() => {
+  // The market child gets SIGTERM, then SIGKILL after 3 s. Reaction
+  // removals are HTTP calls with no timeout of their own, so the whole wait
+  // is capped at 4.5 s to stay inside pm2's 5 s kill_timeout.
+  settleWithin([...removals, marketSupervisor.stop()]).then(({ timedOut }) => {
+    if (timedOut) warn('shutdown cleanup hit the 4.5 s deadline; exiting anyway');
     for (const c of wsClients) { try { c.ws.stop(); } catch {} }
     for (const l of inboxLedgers) { try { l.stop(); } catch {} }
     log('shutdown complete');
