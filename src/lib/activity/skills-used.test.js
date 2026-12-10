@@ -7,7 +7,8 @@ import path from 'node:path';
 import {
   registerSkillTurn, dropSkillTurn, readSkillTurn, buildSkillIdMap, feedTurnEvents, advanceScan, finalizeScan,
   decideReport, planFirstReply, readFirstReply, listSkillTurns, sweepOrphans,
-  noteSkillTurnSessionGroup, groupSessionLog, postRecordingFirstReply,
+  noteSkillTurnSessionGroup, groupSessionLog, postRecordingFirstReply, resolveTurnOutcome, readMergedVerdict,
+  MERGE_WAIT_MS,
   MAX_SKILLS_USED_IDS, TURN_END_WAIT_MS, REPLY_WAIT_MS, SKILL_TURN_RETENTION_MS,
 } from './skills-used.js';
 import { encodeProjectDir } from './collector.js';
@@ -215,17 +216,243 @@ test('a Codex-shaped interrupted turn_end (codex-rollout.js) → incomplete; the
   assert.deepEqual(scan.reasons, ['interrupted']);
 });
 
-test('merged / injected input, or another input in the turn → incomplete', () => {
+test('merged / injected input: a same-conversation message queued into the turn is one unit with it; other merges stay incomplete', () => {
+  // A same-conversation message queued mid-turn: the turn's first message keeps the whole turn's skills.
   let host = makeHost();
-  assert.deepEqual(runTurn(host, [userRec(inbound()), skillRec('weekly-report'), userRec(inbound('700000000000000002')), turnEnd()]).out.reasons, ['merged_input']);
+  let r = runTurn(host, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), turnEnd()]);
+  assert.deepEqual(r.out, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+  assert.deepEqual(r.reg.scan.members, [S2]);
+  // A second user-form input before the turn_end: a turn boundary the log did not close — unchanged.
   host = makeHost();
-  assert.deepEqual(runTurn(host, [userRec(`${inbound('700000000000000002')}\n${inbound()}`), skillRec('weekly-report'), turnEnd()]).out.reasons, ['merged_input']);
+  assert.deepEqual(runTurn(host, [userRec(inbound()), skillRec('weekly-report'), userRec(inbound(S2)), turnEnd()]).out.reasons, ['merged_input']);
+  // This message batched behind another one, or queued into another message's turn: a member, incomplete by itself.
   host = makeHost();
-  assert.deepEqual(runTurn(host, [
-    userRec(inbound('700000000000000002')),
-    { type: 'attachment', timestamp: ts(), uuid: 'q1', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: inbound() } },
-    skillRec('weekly-report'), turnEnd(),
-  ]).out.reasons, ['merged_input']);
+  assert.deepEqual(runTurn(host, [userRec(`${inbound(S2)}\n${inbound()}`), skillRec('weekly-report'), turnEnd()]).out.reasons, ['merged_input']);
+  host = makeHost();
+  r = runTurn(host, [userRec(inbound(S2)), queued(inbound()), skillRec('weekly-report'), turnEnd()]);
+  assert.deepEqual(r.out.reasons, ['merged_input']);
+  assert.equal(r.reg.scan.merged, true);
+});
+
+const S2 = '700000000000000002';
+const S3 = '700000000000000003';
+const OTHER_CONV = 'cv-dm-other';
+const queued = (prompt) => ({ type: 'attachment', timestamp: ts(), uuid: `q${clock}`, attachment: { type: 'queued_command', commandMode: 'prompt', prompt } });
+const absorbed = (content) => ({ type: 'queue-operation', operation: 'remove', reason: 'absorbed_mid_turn', timestamp: ts(), content });
+const reply = (host, id, rid) => planFirstReply({ sourceMessageId: id, convId: CONV, dir: host.stateDir }).settle('ok', rid);
+
+/** Register every id (before the turn), write the turn, advance each to its end. */
+function mergedTurn(host, records, { ids = [S, S2], selected = {}, conv = {} } = {}) {
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  for (const id of ids) {
+    assert.equal(registerSkillTurn({
+      sourceMessageId: id, conversationId: conv[id] || CONV, orgId: ORG, memberId: AGENT, selectedSkillIds: selected[id] || [],
+      dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir,
+    }), true);
+  }
+  appendLog(host, records);
+  const regs = {};
+  for (const id of ids) {
+    const { reg, ended } = advance(host, id);
+    assert.equal(ended, true, id);
+    regs[id] = reg;
+  }
+  return regs;
+}
+
+function resolveOf(host, id, now) {
+  const reg = readSkillTurn(id, { dir: host.stateDir });
+  return resolveTurnOutcome(reg, { dir: host.stateDir, now: now ?? reg.scan.ended_at, runStore: createRunStore({ dir: host.runsDir }) });
+}
+
+test('merged turn: skills before and after the insertion land on the first message, first-use order; the inserted one is incomplete', () => {
+  const host = makeHost();
+  mergedTurn(host, [
+    userRec(inbound()), skillRec('weekly-report'), absorbed(inbound(S2)), skillRec('price-grab'), skillRec('weekly-report'), turnEnd(),
+  ], { selected: { [S2]: ['sk_mkt_1'] } });
+  reply(host, S, '7400000000000000001');
+  reply(host, S2, '7400000000000000002');
+  assert.deepEqual(resolveOf(host, S), { action: 'go', outcome: { complete: true, skillIds: ['local:weekly-report', 'sk_mkt_1'], reasons: [] } });
+  const m = resolveOf(host, S2);
+  assert.deepEqual(m, { action: 'go', outcome: { complete: false, skillIds: [], reasons: ['merged_input'] } });
+});
+
+test('merged turn: batched input [msg1, msg2] → msg1 complete with the turn\'s skills, msg2 incomplete', () => {
+  const host = makeHost();
+  mergedTurn(host, [userRec(`${inbound()}\n${inbound(S2)}`), skillRec('weekly-report'), turnEnd()]);
+  reply(host, S, '7400000000000000001');
+  reply(host, S2, '7400000000000000002');
+  assert.deepEqual(resolveOf(host, S).outcome, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+  assert.deepEqual(resolveOf(host, S2).outcome, { complete: false, skillIds: [], reasons: ['merged_input'] });
+});
+
+test('merged turn: a message of another conversation (or a spilled one, conversation unknown) in the turn → the whole turn incomplete', () => {
+  for (const rec of [
+    queued(inbound(S2, OTHER_CONV)),
+    userRec(`${inbound()}\n${inbound(S2, OTHER_CONV)}`),
+    queued('[C4] ⚠️ TRUNCATED long message; message file: /home/x/zylos/comm-bridge/attachments/conv-12/message.txt\n---- reply via: node c4-send.js "openmax" "cv-dm-1|type:dm|msg:700000000000000002"'),
+    queued('[Scheduled task] something else'),
+  ]) {
+    const host = makeHost();
+    const recs = rec.type === 'user' ? [rec, skillRec('weekly-report'), turnEnd()] : [userRec(inbound()), skillRec('weekly-report'), rec, turnEnd()];
+    mergedTurn(host, recs, { ids: [S] });
+    reply(host, S, '7400000000000000001');
+    assert.deepEqual(resolveOf(host, S).outcome, { complete: false, skillIds: [], reasons: ['merged_input'] }, JSON.stringify(rec).slice(0, 80));
+  }
+});
+
+test('merged turn: interrupt / deferred work / delegated / unknown record / too many keep the whole turn incomplete, for msg1 and for a msg2 lead', () => {
+  const many = Array.from({ length: MAX_SKILLS_USED_IDS + 1 }, (_, i) => `m${i}`);
+  const cases = [
+    ['interrupted', [userRec([{ type: 'text', text: '[Request interrupted by user]' }])]],
+    ['deferred_work', [toolRec('Bash', { command: 'sleep 9', run_in_background: true })]],
+    ['delegated', [toolRec('Task', { prompt: 'x' })], { [S]: ['sk_mkt_1'], [S2]: ['sk_mkt_1'] }],
+    ['unknown_record', ['{not json']],
+  ];
+  for (const [why, recs, selected = {}] of cases) {
+    for (const lead of [S, S2]) {
+      const host = makeHost();
+      mergedTurn(host, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), ...recs, turnEnd()], { selected });
+      if (lead === S) reply(host, S, '7400000000000000001');
+      reply(host, S2, '7400000000000000002');
+      const later = readSkillTurn(S, { dir: host.stateDir }).scan.ended_at + REPLY_WAIT_MS + 1;
+      const head = resolveOf(host, S, later);
+      assert.equal(head.outcome.complete, false, `${why} head`);
+      assert.ok(head.outcome.reasons.includes(why), `${why}: ${head.outcome.reasons}`);
+      assert.equal(resolveOf(host, S2, later).outcome.complete, false, `${why} msg2 (${lead === S ? 'msg1 replied' : 'msg2 only'})`);
+    }
+  }
+  // Too many: the turn's list is too long, so nobody leads it.
+  const host = makeHost();
+  const skillsDir = path.join(host.zylosDir, '.claude/skills');
+  for (const n of many) {
+    fs.mkdirSync(path.join(skillsDir, n), { recursive: true });
+    fs.writeFileSync(path.join(skillsDir, n, 'SKILL.md'), `---\nname: ${n}\n---\n`);
+  }
+  mergedTurn(host, [userRec(inbound()), queued(inbound(S2)), ...many.map(skillRec), turnEnd()]);
+  reply(host, S2, '7400000000000000002');
+  const later = readSkillTurn(S, { dir: host.stateDir }).scan.ended_at + REPLY_WAIT_MS + 1;
+  assert.deepEqual(resolveOf(host, S, later).outcome.reasons, ['too_many']);
+  assert.equal(readMergedVerdict(S2, { dir: host.stateDir }).lead, false);
+  assert.equal(resolveOf(host, S2, later).outcome.complete, false);
+});
+
+test('merged turn: the activity run\'s merged_turn notice is waived only for the lead', () => {
+  const host = makeHost();
+  mergedTurn(host, [userRec(`${inbound()}\n${inbound(S2)}`), skillRec('weekly-report'), turnEnd()]);
+  reply(host, S, '7400000000000000001');
+  reply(host, S2, '7400000000000000002');
+  const store = createRunStore({ dir: host.runsDir });
+  store.writeActive({ v: 1, by_conversation: { [CONV]: ['r_0000000a', 'r_0000000b'] }, gate: {}, unregistered: {} });
+  store.writeRun({ run_id: 'r_0000000a', source_message_id: S, status_only: false, events: [{ kind: 'notice', code: 'merged_turn' }] });
+  store.writeRun({ run_id: 'r_0000000b', source_message_id: S2, status_only: false, events: [{ kind: 'notice', code: 'merged_turn' }] });
+  assert.deepEqual(resolveOf(host, S).outcome, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+  assert.deepEqual(resolveOf(host, S2).outcome.reasons, ['merged_input', 'merged_turn']);
+  // status_only is not waived for the lead.
+  const again = makeHost();
+  mergedTurn(again, [userRec(`${inbound()}\n${inbound(S2)}`), skillRec('weekly-report'), turnEnd()]);
+  reply(again, S, '7400000000000000001');
+  const st = createRunStore({ dir: again.runsDir });
+  st.writeActive({ v: 1, by_conversation: { [CONV]: ['r_0000000a'] }, gate: {}, unregistered: {} });
+  st.writeRun({ run_id: 'r_0000000a', source_message_id: S, status_only: true, events: [{ kind: 'notice', code: 'merged_turn' }] });
+  assert.deepEqual(resolveOf(again, S).outcome.reasons, ['status_only']);
+});
+
+test('merged turn: the lead is the earliest same-conversation message that has a reply', () => {
+  // msg1 replied → msg1 lead at once, msg2 incomplete.
+  let host = makeHost();
+  mergedTurn(host, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), skillRec('price-grab'), turnEnd()]);
+  reply(host, S, '7400000000000000001');
+  assert.equal(resolveOf(host, S2).action, 'wait', 'msg2 waits for msg1\'s decision');
+  assert.equal(resolveOf(host, S).outcome.complete, true);
+  assert.equal(resolveOf(host, S2).outcome.complete, false);
+  // Only msg2 replied → msg1 waits REPLY_WAIT_MS for its own reply, then msg2 is the lead with the whole turn.
+  host = makeHost();
+  mergedTurn(host, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), skillRec('price-grab'), turnEnd()]);
+  reply(host, S2, '7400000000000000002');
+  const end = readSkillTurn(S, { dir: host.stateDir }).scan.ended_at;
+  assert.equal(resolveOf(host, S, end + REPLY_WAIT_MS - 1).action, 'wait');
+  assert.equal(resolveOf(host, S2, end + REPLY_WAIT_MS - 1).action, 'wait');
+  assert.equal(resolveOf(host, S, end + REPLY_WAIT_MS + 1).action, 'go');
+  assert.deepEqual(resolveOf(host, S2, end + REPLY_WAIT_MS + 1).outcome, { complete: true, skillIds: ['local:weekly-report', 'sk_mkt_1'], reasons: [] });
+  // Three messages, only msg3 replied → msg3 lead; msg2 (no reply) is not.
+  host = makeHost();
+  mergedTurn(host, [userRec(inbound()), queued(inbound(S2)), skillRec('weekly-report'), queued(inbound(S3)), turnEnd()], { ids: [S, S2, S3] });
+  reply(host, S3, '7400000000000000003');
+  const e3 = readSkillTurn(S, { dir: host.stateDir }).scan.ended_at + REPLY_WAIT_MS + 1;
+  resolveOf(host, S, e3);
+  assert.equal(resolveOf(host, S2, e3).outcome.complete, false);
+  assert.deepEqual(resolveOf(host, S3, e3).outcome, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+});
+
+test('merged turn: msg2 inserted into a turn no registered message started (scheduler / other channel) → incomplete without waiting', () => {
+  const host = makeHost();
+  mergedTurn(host, [userRec('[Scheduled task] tidy up'), skillRec('weekly-report'), queued(inbound(S2)), turnEnd()], { ids: [S2] });
+  reply(host, S2, '7400000000000000002');
+  assert.deepEqual(resolveOf(host, S2), { action: 'go', outcome: { complete: false, skillIds: [], reasons: ['merged_input'] } });
+});
+
+test('merged turn: an earlier same-conversation registration that never anchors holds msg2 at most MERGE_WAIT_MS', () => {
+  const host = makeHost();
+  // S is registered but its turn never runs; msg2 is queued into an unregistered turn.
+  mergedTurn(host, [userRec('[Scheduled task] tidy up'), queued(inbound(S2)), turnEnd()], { ids: [S2] });
+  registerSkillTurn({ sourceMessageId: S, conversationId: CONV, orgId: ORG, memberId: AGENT, dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir, now: 0 });
+  reply(host, S2, '7400000000000000002');
+  const end = readSkillTurn(S2, { dir: host.stateDir }).scan.ended_at;
+  assert.equal(resolveOf(host, S2, end + 1).action, 'wait');
+  assert.equal(resolveOf(host, S2, end + MERGE_WAIT_MS + 1).outcome.complete, false);
+});
+
+test('merged turn: msg2 with a reason of its own (another conversation next to it) does not wait for any lead', () => {
+  const host = makeHost();
+  registerSkillTurn({ sourceMessageId: S, conversationId: CONV, orgId: ORG, memberId: AGENT, dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir });
+  mergedTurn(host, [userRec(`${inbound(S3, OTHER_CONV)}\n${inbound(S2)}`), skillRec('weekly-report'), turnEnd()], { ids: [S2] });
+  const end = readSkillTurn(S2, { dir: host.stateDir }).scan.ended_at;
+  assert.deepEqual(resolveOf(host, S2, end + 1).outcome.reasons, ['merged_input']);
+});
+
+test('merged turn: a verdict file goes with its registration; an orphan one is swept after retention', () => {
+  const host = makeHost();
+  mergedTurn(host, [userRec(inbound()), queued(inbound(S2)), turnEnd()]);
+  reply(host, S, '7400000000000000001');
+  resolveOf(host, S);
+  assert.deepEqual(readMergedVerdict(S2, { dir: host.stateDir }), { lead: false, head: S });
+  dropSkillTurn(S2, { dir: host.stateDir });
+  assert.equal(fs.existsSync(path.join(host.stateDir, `${S2}.merged`)), false);
+  fs.writeFileSync(path.join(host.stateDir, '9.merged'), '{}');
+  const old = (Date.now() - SKILL_TURN_RETENTION_MS - 1000) / 1000;
+  fs.utimesSync(path.join(host.stateDir, '9.merged'), old, old);
+  sweepOrphans({ dir: host.stateDir });
+  assert.equal(fs.existsSync(path.join(host.stateDir, '9.merged')), false);
+});
+
+test('merged turn: a redelivery of msg1 restarts its turn and forgets the members of the first delivery', () => {
+  const host = makeHost();
+  mergedTurn(host, [
+    userRec(inbound()), queued(inbound(S2)), skillRec('price-grab'),
+    userRec(inbound()), skillRec('weekly-report'), turnEnd(),
+  ], { ids: [S] });
+  const reg = readSkillTurn(S, { dir: host.stateDir });
+  assert.deepEqual(reg.scan.members, []);
+  reply(host, S, '7400000000000000001');
+  assert.deepEqual(resolveOf(host, S).outcome, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+});
+
+test('decide: an inserted msg2 is not dropped early without a selection; reported complete:false with a pick, dropped without', () => {
+  const host = makeHost();
+  mergedTurn(host, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), turnEnd()], { selected: { [S2]: ['sk_mkt_1'] } });
+  // A later same-conversation message still waiting for its own turn does not hold msg2.
+  registerSkillTurn({ sourceMessageId: S3, conversationId: CONV, orgId: ORG, memberId: AGENT, dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir });
+  reply(host, S, '7400000000000000001');
+  reply(host, S2, '7400000000000000002');
+  const m = readSkillTurn(S2, { dir: host.stateDir });
+  assert.deepEqual(m.scan.reasons, [], 'no reason before the lead is known: no early drop');
+  resolveOf(host, S);
+  const o = resolveOf(host, S2).outcome;
+  const d = decideReport({ reg: m, outcome: o, replyMessageId: '7400000000000000002', now: m.scan.ended_at });
+  assert.deepEqual(d, { action: 'report', complete: false, skillIds: [], replyMessageId: '7400000000000000002', reasons: ['merged_input'] });
+  const noPick = { ...m, selected_skill_ids: [] };
+  assert.deepEqual(decideReport({ reg: noPick, outcome: o, replyMessageId: '7400000000000000002', now: m.scan.ended_at }), { action: 'drop', why: 'incomplete_no_selection' });
 });
 
 test('unknown record / unparsable line, unrecognized Skill → incomplete', () => {

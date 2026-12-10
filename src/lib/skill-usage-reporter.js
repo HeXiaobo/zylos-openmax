@@ -10,6 +10,10 @@
  *     turn_end — bounded per registration (SCAN_BYTES_PER_TICK) and for all
  *     registrations together (SCAN_BYTES_PER_TICK_TOTAL); the registration
  *     the tick starts with rotates, so none waits behind the others;
+ *   - resolveTurnOutcome: the ended turn's outcome — for a merged turn
+ *     (same-conversation messages batched or queued into one turn) once its
+ *     lead is named: the first message with a reply carries the turn's
+ *     skills, the others are incomplete;
  *   - decideReport: wait, drop (nothing to show), or report;
  *   - report → PUT to the conversation's org as the Agent itself.
  *
@@ -37,7 +41,7 @@ import { REPORT_REQUEST_TIMEOUT_MS } from './metrics-reporter.js';
 import {
   SKILLS_USED_DIR, SKILL_TURN_RETENTION_MS, SCAN_BYTES_PER_TICK, SCAN_BYTES_PER_TICK_TOTAL,
   listSkillTurns, readSkillTurn, writeSkillTurn, dropSkillTurn, readFirstReply, sweepOrphans,
-  advanceScan, finalizeScan, decideReport,
+  advanceScan, resolveTurnOutcome, decideReport,
 } from './activity/skills-used.js';
 import { skillUsagePath, skillUsageBody, classifySkillUsageError } from './skill-usage-contract.js';
 import { skillPreferenceApplies } from './skill-preference.js';
@@ -161,9 +165,13 @@ export function createSkillUsageReporter({
           scanLeft -= bytes;
           if (JSON.stringify(reg.scan) !== before) writeSkillTurn(reg, { dir });
         }
-        const outcome = reg.scan.ended_at
-          ? finalizeScan(reg, runStore ? { runStore } : {})
-          : { complete: false, skillIds: [], reasons: reg.scan.reasons };
+        let outcome = { complete: false, skillIds: [], reasons: reg.scan.reasons };
+        if (reg.scan.ended_at) {
+          // A merged turn: wait until its lead is named (activity/skills-used.js).
+          const resolved = resolveTurnOutcome(reg, { dir, now: t, ...(runStore ? { runStore } : {}) });
+          if (resolved.action === 'wait') continue;
+          outcome = resolved.outcome;
+        }
         const decision = decideReport({ reg, outcome, replyMessageId: readFirstReply(id, { dir }), now: t });
         if (decision.action === 'wait') continue;
         if (decision.action === 'drop') {

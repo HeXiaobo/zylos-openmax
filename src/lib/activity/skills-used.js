@@ -16,16 +16,20 @@
  *      the turn's first delivered reply (planFirstReply → <id>.reply, 'wx').
  *   3. a background task (skill-usage-reporter.js) advances the scan of the
  *      session log incrementally (advanceScan, a stored byte offset per log)
- *      until the turn's turn_end, decides the report (finalizeScan /
- *      decideReport) and PUTs it; the registration is deleted after success or
- *      give-up.
+ *      until the turn's turn_end, decides the report (resolveTurnOutcome /
+ *      finalizeScan / decideReport) and PUTs it; the registration is deleted
+ *      after success or give-up.
  *
  * The list must be whole or absent (PRD:「不能把『没记到』显示成『没用到』」):
  * complete only when the turn's turn_end was seen and none of these happened
  * (each adds a reason; complete=false never carries skill ids):
  *   - the runtime is not Claude Code (Codex has no Skill tool);
- *   - the inbound arrived merged with another message, was injected into
- *     another message's turn, or another input entered the turn;
+ *   - another input entered the turn that is not a message of the same
+ *     conversation (another conversation or channel, a scheduler / system
+ *     input, a spilled message whose conversation is only in its file, a
+ *     second `user` input before the turn_end);
+ *   - the inbound was merged into another message's turn and is not its lead
+ *     (below);
  *   - the turn was interrupted (Claude's「[Request interrupted by user…]」
  *     input or interrupted tool result);
  *   - a log record after the inbound has an unknown shape, does not parse, is
@@ -43,10 +47,26 @@
  *     Monitor, ScheduleWakeup, CronCreate, Workflow, SendMessage): the turn
  *     that ends is not the end of the work, and a later wake-up's skills are
  *     not read;
- *   - the activity run of the message is status_only or merged (only when
- *     activity is on; nothing here depends on OPENMAX_ACTIVITY otherwise);
+ *   - the activity run of the message is status_only, or merged when the
+ *     message is not a merged turn's lead (only when activity is on; nothing
+ *     here depends on OPENMAX_ACTIVITY otherwise);
  *   - more than 50 distinct skills;
  *   - no turn_end within TURN_END_WAIT_MS.
+ *
+ * Merged turns (Mia, 12-10): messages of the same conversation batched into
+ * one input or queued into the running turn (queued_command / absorbed) are
+ * one unit. Every skill of the turn, before and after an insertion, goes to
+ * its lead: the earliest of those messages that has a reply — the turn's
+ * first message when it was replied, else (REPLY_WAIT_MS after the turn_end)
+ * the earliest later one with a reply. The lead is reported as any turn is
+ * (its own picks decide `delegated`, its own activity run `status_only`; the
+ * run's merged_turn notice is waived); every other message of the turn is
+ * incomplete (`merged_input`). The first message's registration names the
+ * lead and leaves each later one a verdict file (<id>.merged); a later
+ * message waits for it at most MERGE_WAIT_MS after its turn_end. Each report
+ * carries the message's own source and reply ids. A turn that is incomplete
+ * for any other reason (interrupt, deferred work, delegated, unknown record,
+ * too many, another conversation's message…) has no lead: all incomplete.
  *
  * A Read, or a Bash read (cat / head / sed …), of the skills/<dir>/SKILL.md of
  * a non-system skill of this host is a use of that skill (PRD v0.3.35 §6.5),
@@ -90,6 +110,11 @@ export const SKILL_TURN_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const TURN_END_WAIT_MS = 12 * 60 * 60 * 1000;
 /** After the turn_end, how long the first reply's id may still arrive. */
 export const REPLY_WAIT_MS = 5 * 60 * 1000;
+/**
+ * How long a message merged into another message's turn waits, after its own
+ * turn_end, for that turn's first message to name the turn's lead.
+ */
+export const MERGE_WAIT_MS = 3 * REPLY_WAIT_MS;
 /** Log bytes one registration reads per tick, all logs together. */
 export const SCAN_BYTES_PER_TICK = 4 * 1024 * 1024;
 /**
@@ -137,6 +162,9 @@ const SESSION_GROUP_RE = /^[a-z][a-z0-9_-]{0,31}(:[A-Za-z0-9][A-Za-z0-9_.:-]{0,9
 const SESSION_ID_RE = /^[A-Za-z0-9-]{1,128}$/;
 const regPath = (dir, id) => path.join(dir, `${id}.json`);
 const replyPath = (dir, id) => path.join(dir, `${id}.reply`);
+// A merged turn's verdict for one of its later messages, written by the
+// registration of the turn's first message (settleMergedHead).
+const mergedPath = (dir, id) => path.join(dir, `${id}.merged`);
 
 function readJson(p) {
   try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; }
@@ -257,11 +285,11 @@ export function noteSkillTurnSessionGroup(sourceMessageId, sessionGroup, { dir =
   }
 }
 
-/** Remove a turn's registration and reply record (forward failed, reported, gave up). */
+/** Remove a turn's registration, reply record and merged-turn verdict (forward failed, reported, gave up). */
 export function dropSkillTurn(sourceMessageId, { dir = SKILLS_USED_DIR } = {}) {
   const id = String(sourceMessageId ?? '');
   if (!validMessageId(id)) return;
-  for (const p of [regPath(dir, id), replyPath(dir, id)]) {
+  for (const p of [regPath(dir, id), replyPath(dir, id), mergedPath(dir, id)]) {
     try { fs.unlinkSync(p); } catch {}
   }
 }
@@ -281,14 +309,15 @@ export function listSkillTurns({ dir = SKILLS_USED_DIR } = {}) {
   return names.filter((n) => /^[0-9]{1,19}\.json$/.test(n)).map((n) => n.slice(0, -5));
 }
 
-/** Remove .reply files whose registration is gone and that are past retention. */
+/** Remove .reply / .merged files whose registration is gone and that are past retention. */
 export function sweepOrphans({ dir = SKILLS_USED_DIR, now = Date.now() } = {}) {
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return; }
   for (const n of names) {
-    if (!n.endsWith('.reply') && !n.endsWith('.tmp')) continue;
-    // A live registration's reply is removed with it (dropSkillTurn), never here.
-    if (n.endsWith('.reply') && names.includes(`${n.slice(0, -6)}.json`)) continue;
+    const ext = ['.reply', '.merged'].find((e) => n.endsWith(e));
+    if (!ext && !n.endsWith('.tmp')) continue;
+    // A live registration's files are removed with it (dropSkillTurn), never here.
+    if (ext && names.includes(`${n.slice(0, -ext.length)}.json`)) continue;
     const p = path.join(dir, n);
     try { if (now - fs.statSync(p).mtimeMs > SKILL_TURN_RETENTION_MS) fs.unlinkSync(p); } catch {}
   }
@@ -438,12 +467,39 @@ function segmentNamesSource(seg, sourceMessageId) {
 const namesSource = (ev, id) => ev?.t === 'input' && Array.isArray(ev.segments) && ev.segments.some((s) => segmentNamesSource(s, id));
 
 /**
+ * The message id of a segment from the turn's own conversation (its
+ * message-context names `conversationId` and its reply-via line is openmax),
+ * else null: another conversation or channel, a scheduler / system input, or a
+ * spilled message (its conversation is only in the spill file).
+ */
+function sameConversationMessage(seg, conversationId) {
+  const ctx = seg?.ctx || {};
+  if (!conversationId || ctx.spillConvId != null || ctx.convAttr !== conversationId) return null;
+  const rv = ctx.replyVia;
+  if (!rv || rv.channel !== 'openmax') return null;
+  const id = ctx.sourceMessageId || endpointSourceMessageId(rv.endpoint);
+  return validMessageId(id) ? id : null;
+}
+
+const inputSegments = (ev) => (Array.isArray(ev.segments) && ev.segments.length ? ev.segments : [{ head: ev.head, ctx: ev.ctx }]);
+
+/**
  * Feed parsed log events (claude-jsonl.js shapes, `{t:'unknown'}` for a record
  * that did not parse) into a turn's scan state, in log order. Mutates and
- * returns `scan`: { anchored, ids, reasons, ended, delegated }. Events before the anchor
- * (an input of a turn-starting form naming the message) are skipped; the
- * turn_end after it ends the turn and the rest is ignored. An input naming
- * the message again before that restarts the turn (a redelivery).
+ * returns `scan`: { anchored, ids, reasons, ended, delegated, members, merged }.
+ * Events before the anchor (an input of a turn-starting form naming the
+ * message) are skipped; the turn_end after it ends the turn and the rest is
+ * ignored. An input naming the message again before that restarts the turn (a
+ * redelivery).
+ * Merged turns (PRD §6.5, Mia 12-10): messages of the same conversation
+ * (`conversationId`) batched into one input or queued into the running turn
+ * (queued_command / absorbed) make one unit with the turn. The turn's first
+ * message (first segment of the turn-starting `user` input) records the later
+ * ones in `members`, in order, and keeps every skill of the turn; a later one
+ * is `merged` (its outcome comes from the first message's verdict,
+ * settleMergedHead). Any other input in the turn — another conversation, a
+ * spilled message, a scheduler / system input, a second `user` input — is
+ * `merged_input` (the whole turn incomplete).
  * `known(name)` (buildSkillIdMap): whether an unresolved Skill name is a skill
  * of this host at all; without it every unresolved name counts.
  * `isLocalSkillMd(path)`: whether a SKILL.md path read is one of this host's
@@ -456,9 +512,16 @@ const namesSource = (ev, id) => ev?.t === 'input' && Array.isArray(ev.segments) 
  * @returns {{ consumed: number }} events used up to and including the turn_end
  */
 export function feedTurnEvents(scan, events, {
-  sourceMessageId, resolve, resolveDir = resolve, known = () => true, isLocalSkillMd = () => true,
+  sourceMessageId, conversationId, resolve, resolveDir = resolve, known = () => true, isLocalSkillMd = () => true,
 }) {
   const why = (r) => { if (!scan.reasons.includes(r)) scan.reasons.push(r); };
+  // Another message in the turn: one of this conversation joins the unit, anything else spoils it.
+  const joins = (seg) => {
+    const id = sameConversationMessage(seg, conversationId);
+    if (!id) { why('merged_input'); return; }
+    if (id === sourceMessageId || scan.merged) return;
+    if (!(scan.members ||= []).includes(id)) scan.members.push(id);
+  };
   let i = 0;
   for (; i < events.length && !scan.ended; i++) {
     const ev = events[i];
@@ -467,13 +530,22 @@ export function feedTurnEvents(scan, events, {
       scan.ids = [];
       scan.reasons = [];
       scan.delegated = false;
-      if (ev.form !== 'user' || ev.segments.length !== 1) why('merged_input');
+      scan.members = [];
+      const segs = inputSegments(ev);
+      const self = segs.findIndex((s) => segmentNamesSource(s, sourceMessageId));
+      // Queued into a running turn, or batched behind another message.
+      scan.merged = ev.form !== 'user' || self > 0;
+      segs.forEach((seg, k) => { if (k !== self) joins(seg); });
       continue;
     }
     if (!scan.anchored) continue;
     if (!ev || ev.t === 'unknown') { why('unknown_record'); continue; }
     if (ev.t === 'input') {
-      if (TURN_INPUT_FORMS.has(ev.form)) why(INTERRUPT_RE.test(ev.head || '') ? 'interrupted' : 'merged_input');
+      if (!TURN_INPUT_FORMS.has(ev.form)) continue;
+      if (INTERRUPT_RE.test(ev.head || '')) { why('interrupted'); continue; }
+      // A `user` input is a turn boundary the log did not close with a turn_end.
+      if (ev.form === 'user') { why('merged_input'); continue; }
+      inputSegments(ev).forEach(joins);
       continue;
     }
     if (ev.t === 'turn_end') {
@@ -791,6 +863,7 @@ export function advanceScan(reg, {
         bytes += n;
         const state = {
           anchored: scan.anchor_log === file, ids: scan.ids, reasons: scan.reasons, ended: false, delegated: scan.delegated === true,
+          members: scan.members || [], merged: scan.merged === true,
         };
         if (skippedLine && state.anchored) addReason(scan, 'unknown_record');
         let consumedBytes = 0;
@@ -799,7 +872,7 @@ export function advanceScan(reg, {
           if (!line.trim()) continue;
           const wasAnchored = state.anchored;
           feedTurnEvents(state, parseLine(line, sessionId), {
-            sourceMessageId: reg.source_message_id, resolve, resolveDir, known, isLocalSkillMd,
+            sourceMessageId: reg.source_message_id, conversationId: reg.conversation_id, resolve, resolveDir, known, isLocalSkillMd,
           });
           if (state.anchored && !wasAnchored) {
             // Found: the other logs are not read again.
@@ -815,6 +888,8 @@ export function advanceScan(reg, {
         scan.ids = state.ids;
         scan.reasons = state.reasons;
         scan.delegated = state.delegated;
+        scan.members = state.members;
+        scan.merged = state.merged;
         if (state.ended) { scan.ended_at = now; return { ended: true, bytes }; }
       }
       if (scan.anchor_log) break;
@@ -830,8 +905,13 @@ function addReason(scan, r) {
   if (!scan.reasons.includes(r)) scan.reasons.push(r);
 }
 
-/** Degrade on the activity run of this message, when there is one. */
-export function activityReasons({ runStore = createRunStore(), convId, sourceMessageId }) {
+/**
+ * Degrade on the activity run of this message, when there is one. A merged
+ * turn's lead (`waiveMergedTurn`) ignores the run's merged_turn notice: the
+ * scan has already checked that every message merged in is of the same
+ * conversation.
+ */
+export function activityReasons({ runStore = createRunStore(), convId, sourceMessageId, waiveMergedTurn = false }) {
   const out = [];
   try {
     const ids = runStore.readActive()?.by_conversation?.[convId];
@@ -840,6 +920,7 @@ export function activityReasons({ runStore = createRunStore(), convId, sourceMes
       const run = runStore.readRun(id);
       if (!run || String(run.source_message_id) !== sourceMessageId) continue;
       if (run.status_only === true && !out.includes('status_only')) out.push('status_only');
+      if (waiveMergedTurn) continue;
       if ((run.events || []).some((e) => e?.kind === 'notice' && e.code === 'merged_turn') && !out.includes('merged_turn')) out.push('merged_turn');
     }
   } catch {}
@@ -851,23 +932,118 @@ export function activityReasons({ runStore = createRunStore(), convId, sourceMes
  * one carries no skill ids. A turn that called a subagent is incomplete
  * (`delegated`) only when a skill the user picked was not seen used in the
  * main session (the subagent may have used it; its log is not read).
+ * A message merged into another message's turn (`scan.merged`) is incomplete
+ * (`merged_input`) unless that turn's verdict names it the lead (`verdict`,
+ * readMergedVerdict): then the turn's skills and reasons are the verdict's,
+ * checked against this message's own picks and activity run.
  * @returns {{ complete: boolean, skillIds: string[], reasons: string[] }}
  */
-export function finalizeScan(reg, { runStore } = {}) {
+export function finalizeScan(reg, { runStore, verdict } = {}) {
   const scan = reg.scan;
-  const reasons = [...scan.reasons];
+  const lead = scan.merged === true && verdict?.lead === true;
+  const turn = lead ? verdict : scan;
+  const ids = Array.isArray(turn.ids) ? turn.ids : [];
+  const reasons = [...(Array.isArray(turn.reasons) ? turn.reasons : [])];
+  if (scan.merged === true && !lead && !reasons.includes('merged_input')) reasons.push('merged_input');
   if (reg.runtime === 'claude') {
-    for (const r of activityReasons({ ...(runStore ? { runStore } : {}), convId: reg.conversation_id, sourceMessageId: reg.source_message_id })) {
+    const waiveMergedTurn = lead || (scan.merged !== true && (scan.members || []).length > 0);
+    for (const r of activityReasons({
+      ...(runStore ? { runStore } : {}), convId: reg.conversation_id, sourceMessageId: reg.source_message_id, waiveMergedTurn,
+    })) {
       if (!reasons.includes(r)) reasons.push(r);
     }
-    if (scan.ids.length > MAX_SKILLS_USED_IDS && !reasons.includes('too_many')) reasons.push('too_many');
+    if (ids.length > MAX_SKILLS_USED_IDS && !reasons.includes('too_many')) reasons.push('too_many');
     const picked = reg.selected_skill_ids || [];
-    if (scan.delegated === true && picked.some((id) => !scan.ids.includes(id)) && !reasons.includes('delegated')) {
+    if (turn.delegated === true && picked.some((id) => !ids.includes(id)) && !reasons.includes('delegated')) {
       reasons.push('delegated');
     }
   }
   const complete = reasons.length === 0;
-  return { complete, skillIds: complete ? [...scan.ids] : [], reasons };
+  return { complete, skillIds: complete ? [...ids] : [], reasons };
+}
+
+// ── merged turns: which message the turn's skills belong to ───────────────────
+
+export function readMergedVerdict(sourceMessageId, { dir = SKILLS_USED_DIR } = {}) {
+  const v = readJson(mergedPath(dir, String(sourceMessageId)));
+  return v && typeof v === 'object' && typeof v.lead === 'boolean' ? v : null;
+}
+
+const olderId = (a, b) => a.length < b.length || (a.length === b.length && a < b);
+
+/**
+ * Whether a registration may still name `reg` (a merged message) the lead of
+ * its turn: an earlier message of the same conversation whose scan already
+ * lists it, or that has not ended yet (it may not have read that far).
+ */
+function mayStillLead(reg, dir) {
+  const id = reg.source_message_id;
+  for (const other of listSkillTurns({ dir })) {
+    if (other === id || !olderId(other, id)) continue;
+    const o = readSkillTurn(other, { dir });
+    if (!o?.scan || o.conversation_id !== reg.conversation_id) continue;
+    if ((o.scan.members || []).includes(id) || !o.scan.ended_at) return true;
+  }
+  return false;
+}
+
+/**
+ * The first message of a merged turn names the lead once the replies are
+ * known: itself when it has a reply, else (REPLY_WAIT_MS after the turn_end)
+ * the earliest later message with one. Each later message that is registered
+ * gets a verdict file (lead or not); the lead's carries the turn's skills and
+ * reasons. A turn already incomplete needs no reply: nobody leads it. Written
+ * once (scan.merged_settled).
+ * @returns {boolean} false while the lead cannot be named yet
+ */
+function settleMergedHead(reg, { dir, now }) {
+  const scan = reg.scan;
+  if (scan.merged_settled) return true;
+  const turnReasons = [...scan.reasons];
+  if (scan.ids.length > MAX_SKILLS_USED_IDS) turnReasons.push('too_many');
+  let lead = null;
+  if (turnReasons.length === 0) {
+    if (readFirstReply(reg.source_message_id, { dir })) {
+      lead = reg.source_message_id;
+    } else {
+      if (now - scan.ended_at < REPLY_WAIT_MS) return false;
+      lead = scan.members.find((m) => readFirstReply(m, { dir })) || null;
+    }
+  }
+  for (const m of scan.members) {
+    if (!fs.existsSync(regPath(dir, m))) continue;
+    const verdict = m === lead
+      ? { lead: true, head: reg.source_message_id, ids: [...scan.ids], reasons: [], delegated: scan.delegated === true }
+      : { lead: false, head: reg.source_message_id };
+    try { writeJson(mergedPath(dir, m), verdict); } catch { return false; }
+  }
+  scan.merged_settled = true;
+  try { writeSkillTurn(reg, { dir }); } catch {}
+  return true;
+}
+
+/**
+ * The outcome of an ended turn, or 'wait' while a merged turn's lead is not
+ * known yet. The first message of a merged turn (scan.members) first names
+ * the lead (settleMergedHead); a message merged into another's turn waits for
+ * that verdict while a registration may still give it (at most MERGE_WAIT_MS
+ * after its own turn_end), then is the lead or incomplete. Any other turn:
+ * finalizeScan as is.
+ * @returns {{ action: 'wait' } | { action: 'go', outcome: { complete, skillIds, reasons } }}
+ */
+export function resolveTurnOutcome(reg, { dir = SKILLS_USED_DIR, now = Date.now(), runStore } = {}) {
+  const scan = reg.scan;
+  const opts = runStore ? { runStore } : {};
+  if (scan.ended_at && reg.runtime === 'claude') {
+    if (scan.merged === true) {
+      const verdict = readMergedVerdict(reg.source_message_id, { dir });
+      // A reason of its own (e.g. another conversation's message next to it) spoils the whole turn: no lead to wait for.
+      if (!verdict && scan.reasons.length === 0 && now - scan.ended_at < MERGE_WAIT_MS && mayStillLead(reg, dir)) return { action: 'wait' };
+      return { action: 'go', outcome: finalizeScan(reg, { ...opts, verdict }) };
+    }
+    if ((scan.members || []).length > 0 && !settleMergedHead(reg, { dir, now })) return { action: 'wait' };
+  }
+  return { action: 'go', outcome: finalizeScan(reg, opts) };
 }
 
 /**

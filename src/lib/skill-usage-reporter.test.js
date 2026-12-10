@@ -524,3 +524,99 @@ test('forward outcomes — only a sure non-delivery drops the turn; the session 
   assert.equal(skillTurnSessionGroup({ stdout: '{"ok":true}' }, 'openmax'), null, 'single-session Core');
   assert.equal(skillTurnSessionGroup(undefined, 'openmax'), null);
 });
+
+// --- merged turns: the turn's skills go to its first replied message ------------------
+
+const S2 = '700000000000000012';
+const REPLY2 = '740000000000000012';
+const OTHER = 'cv-dm-other';
+const inboundIn = (id, conv) => `[OPENMAX DM]\n<message-context conversation-id="${conv}" source-message-id="${id}"/>\nhi\n---- reply via: node c4-send.js "openmax" "${conv}|type:dm|msg:${id}"`;
+const queuedRec = (prompt) => ({ type: 'attachment', timestamp: ts(), attachment: { type: 'queued_command', commandMode: 'prompt', prompt } });
+
+function mergedTurn(host, recs, { t, regs = [[S, CONV], [S2, CONV]], selected = {}, replies = {} }) {
+  for (const [id, conv] of regs) {
+    assert.ok(registerSkillTurn({
+      sourceMessageId: id, conversationId: conv, orgId: ORG, memberId: AGENT, selectedSkillIds: selected[id] || [],
+      dir: host.dir, homeDir: host.home, zylosDir: host.zylosDir, now: t,
+    }));
+  }
+  log(host, recs);
+  for (const [id, rid] of Object.entries(replies)) {
+    const conv = regs.find(([x]) => x === id)[1];
+    planFirstReply({ sourceMessageId: id, convId: conv, dir: host.dir }).settle('ok', rid);
+  }
+}
+const queuedTurn = () => [userRec(inbound()), skillRec('weekly-report'), queuedRec(inbound(S2)), skillRec('weekly-report'), turnEnd()];
+const bodyOf = (puts, id) => puts.find((p) => p.body.source_message_id === id)?.body;
+
+test('merged turn, only msg1 replied → msg1 complete with the turn\'s skills; msg2 not reported', async () => {
+  const host = makeHost();
+  const clockRef = { t: Date.now() };
+  mergedTurn(host, queuedTurn(), { t: clockRef.t, selected: { [S2]: ['local:weekly-report'] }, replies: { [S]: REPLY } });
+  const { r, puts } = reporter(host, { clockRef });
+  await r.tick();
+  assert.deepEqual(bodyOf(puts, S), { source_message_id: S, reply_message_id: REPLY, complete: true, skill_ids: ['local:weekly-report'] });
+  clockRef.t += 6 * 60 * 1000;
+  await r.tick();
+  assert.equal(puts.length, 1, 'msg2 without a reply: dropped');
+  assert.deepEqual(fs.readdirSync(host.dir), []);
+});
+
+test('merged turn, only msg2 replied → after the reply wait msg2 is the lead: complete with every skill of the turn; msg1 dropped', async () => {
+  const host = makeHost();
+  const clockRef = { t: Date.now() };
+  mergedTurn(host, [userRec(inbound()), skillRec('weekly-report'), queuedRec(inbound(S2)), turnEnd()], { t: clockRef.t, replies: { [S2]: REPLY2 } });
+  const { r, puts } = reporter(host, { clockRef });
+  await r.tick();
+  assert.equal(puts.length, 0, 'msg1 may still get its reply: nobody reported yet');
+  clockRef.t += 6 * 60 * 1000;
+  // This tick starts with msg2 (rotation): msg1 has not named the lead yet, so msg2 waits; msg1 then names it and is dropped.
+  await r.tick();
+  assert.equal(puts.length, 0);
+  assert.equal(exists(host, S), false);
+  await r.tick();
+  assert.equal(puts.length, 1);
+  assert.deepEqual(puts[0].body, { source_message_id: S2, reply_message_id: REPLY2, complete: true, skill_ids: ['local:weekly-report'] });
+  assert.deepEqual(fs.readdirSync(host.dir), []);
+});
+
+test('merged turn, both replied → msg1 complete; msg2 (picked skills) complete:false on its own reply — one PUT per message', async () => {
+  const host = makeHost();
+  const clockRef = { t: Date.now() };
+  mergedTurn(host, queuedTurn(), { t: clockRef.t, selected: { [S2]: ['local:weekly-report'] }, replies: { [S]: REPLY, [S2]: REPLY2 } });
+  const { r, puts } = reporter(host, { clockRef });
+  await r.tick();
+  await r.tick();
+  assert.equal(puts.length, 2);
+  assert.deepEqual(bodyOf(puts, S), { source_message_id: S, reply_message_id: REPLY, complete: true, skill_ids: ['local:weekly-report'] });
+  assert.deepEqual(bodyOf(puts, S2), { source_message_id: S2, reply_message_id: REPLY2, complete: false, skill_ids: [] });
+});
+
+test('merged turn, batched [msg1, msg2] with only msg2 replied → msg2 complete with the turn\'s skills', async () => {
+  const host = makeHost();
+  const clockRef = { t: Date.now() };
+  mergedTurn(host, [userRec(`${inbound()}\n${inbound(S2)}`), skillRec('weekly-report'), turnEnd()], { t: clockRef.t, replies: { [S2]: REPLY2 } });
+  const { r, puts } = reporter(host, { clockRef });
+  await r.tick();
+  clockRef.t += 6 * 60 * 1000;
+  await r.tick();
+  await r.tick();
+  assert.deepEqual(puts.map((p) => p.body), [{ source_message_id: S2, reply_message_id: REPLY2, complete: true, skill_ids: ['local:weekly-report'] }]);
+});
+
+test('merged turn: a message of another conversation never becomes the lead; the whole turn is incomplete', async () => {
+  const host = makeHost();
+  const clockRef = { t: Date.now() };
+  // msg2 is another Web DM of the same Agent, queued into msg1's turn; only it was replied.
+  mergedTurn(host, [userRec(inbound()), skillRec('weekly-report'), queuedRec(inboundIn(S2, OTHER)), turnEnd()], {
+    t: clockRef.t, regs: [[S, CONV], [S2, OTHER]], selected: { [S]: ['local:weekly-report'], [S2]: ['local:weekly-report'] }, replies: { [S2]: REPLY2 },
+  });
+  const { r, puts } = reporter(host, { clockRef });
+  await r.tick();
+  assert.deepEqual(puts.map((p) => p.body), [{ source_message_id: S2, reply_message_id: REPLY2, complete: false, skill_ids: [] }],
+    'msg2 waits for no other conversation\'s message');
+  clockRef.t += 6 * 60 * 1000;
+  await r.tick();
+  assert.equal(puts.length, 1, 'msg1 without a reply: dropped, and no lead handed to msg2');
+  assert.deepEqual(fs.readdirSync(host.dir), []);
+});
