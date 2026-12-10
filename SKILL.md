@@ -1,6 +1,6 @@
 ---
 name: openmax
-version: 2.40.3
+version: 2.41.0
 description: >-
   OpenMax Task Agent (Guided Autonomy). For any user message received via openmax,
   you MUST load and follow this skill before handling the task: route explicit automation-create-request and automation-update-request form handoffs to their respective workflows before generic Issue intake; otherwise first sort it: chat/Q&A; work one Agent can finish quickly in this conversation without waiting on anyone (read, summarize, answer, look up, small edits, even a short report or a small fix with its PR — do it directly, no Issue card); or work that needs other teams (including a PR another team must review), several people or Agents, or spans time (a future deadline, several days, later acceptance) — only for that work, or when the human asks to track it, resolve the missing Issue-creation and owning-Project decisions first;
@@ -23,6 +23,7 @@ lifecycle:
   hooks:
     post-install: hooks/post-install.js
     post-upgrade: hooks/post-upgrade.js
+    pre-uninstall: hooks/pre-uninstall.js
     configure:    hooks/configure.js
   preserve:
     - config.json
@@ -334,7 +335,7 @@ Workspace links need the `/workspace` prefix; for a KB page prefer the returned 
 
 ## Operation Guide Index (Layer 3, load on demand)
 
-All files are under `references/`, loaded on demand; each binds like this file.
+Each `references/` file binds like this file.
 
 | File | Read when |
 |---|---|
@@ -345,7 +346,7 @@ All files are under `references/`, loaded on demand; each binds like this file.
 | `task-lifecycle.md` | Issue-backed work: flows, states, guardrails, Lead ↔ Worker |
 | `common-mistakes.md` | CLI errors, API degradation, deleted KB |
 | `access-control.md` | DM / group policy, System Member events, mentions |
-| `tm-operations.md` · `as-operations.md` · `comm-operations.md` · `core-operations.md` · `conn-operations.md` · `channel-operations.md` · `usage-operations.md` · `billing-operations.md` | that CLI's commands |
+| `tm-operations.md` · `as-operations.md` · `comm-operations.md` · `core-operations.md` · `conn-operations.md` · `channel-operations.md` · `usage-operations.md` · `billing-operations.md` · `market-operations.md` | that CLI's commands |
 | `kb-operations.md` | KB commands; publish an HTML report or dashboard (format, 10 MB limit, sandbox); read, reply to or act on KB page comments |
 | `onboarding-lead.md` | onboarding |
 | `automation-creation.md` · `automation-update.md` · `automation-operate.md` · `automation-delivery.md` | routes above; they load `automation-common.md` · `automation-schedule.md` · `automation-webhook.md` · `automation-recovery.md` |

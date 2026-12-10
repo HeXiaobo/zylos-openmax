@@ -153,7 +153,13 @@ test('ordinary DM / group / legacy thread / malformed records → byte-identical
     const rawConv = typeof record === 'string' ? { type: record } : record;
     const id = name.startsWith('plain group') ? P : S;
     const out = envelopeFor({ id, ...rawConv }, current, lines, opts);
-    assert.equal(crypto.createHash('sha256').update(out).digest('hex'), sha, name);
+    // A group now carries the sender line too; with that one line removed the
+    // envelope is still the golden one.
+    const el = '<sender-context kind="human" member-id="m-carol"/>\n';
+    const isGroup = rawConv.type === 'group';
+    assert.equal(out.split(el).length - 1, isGroup ? 1 : rawConv.type === 'dm' ? 1 : 0, name);
+    const golden = isGroup ? out.replace(el, '') : out;
+    assert.equal(crypto.createHash('sha256').update(golden).digest('hex'), sha, name);
     assert.doesNotMatch(out, /^<subconversation-context>$/m, name);
   }
 });

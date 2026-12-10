@@ -1,39 +1,35 @@
 import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createMarketSyncController, parseMarketSyncRequest, handleMarketSyncEvent, MARKET_SYNC_EVENT, MARKET_SYNC_ARGS,
+  createMarketSyncController, parseMarketSyncRequest, handleMarketSyncEvent, MARKET_SYNC_EVENT,
 } from './market-sync.js';
+import { MarketNotRunningError } from './market-supervisor.js';
 import { classifySystemEvent } from './system-event-routing.js';
 
-const BIN = '/z/bin/market-client';
 const SELF = 'm-self';
 
-// execFile stub: each call returns a promise settled by the test.
-function fakeExec() {
+// runSync stub: each call returns a promise settled by the test.
+function fakeRunSync() {
   const calls = [];
-  const fn = (file, args, opts) => new Promise((resolve, reject) => {
-    calls.push({ file, args, opts, resolve, reject });
+  const fn = (...args) => new Promise((resolve, reject) => {
+    calls.push({ args, resolve, reject });
   });
   return { fn, calls };
 }
 
-const exitErr = (code) => Object.assign(new Error('Command failed'), { code });
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 
 function setup(overrides = {}) {
-  const exec = fakeExec();
+  const exec = fakeRunSync();
   const logs = [];
   const warns = [];
-  const missing = [];
   const ctl = createMarketSyncController({
-    execFile: exec.fn,
-    marketClientBin: BIN,
-    onClientMissing: () => { missing.push(1); return Promise.resolve(); },
+    runSync: exec.fn,
     log: (m) => logs.push(m),
     warn: (m) => warns.push(m),
     ...overrides,
   });
-  return { ctl, exec, logs, warns, missing };
+  return { ctl, exec, logs, warns };
 }
 
 beforeEach(() => { mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 }); });
@@ -64,40 +60,34 @@ test('parse: unknown reason is not passed through', () => {
   assert.equal(r.reason, 'unknown');
 });
 
-test('runs the fixed binary with fixed argv, no shell', async () => {
+test('runSync is required', () => {
+  assert.throws(() => createMarketSyncController({}), /runSync is required/);
+});
+
+test('a request calls runSync once with no arguments', async () => {
   const { ctl, exec } = setup();
   assert.equal(ctl.request('r1', { reason: 'hire' }), 'started');
   assert.equal(exec.calls.length, 1);
-  assert.equal(exec.calls[0].file, BIN);
-  assert.deepEqual(exec.calls[0].args, ['sync', '--wait', '5']);
-  assert.deepEqual(MARKET_SYNC_ARGS, ['sync', '--wait', '5']);
-  assert.ok(!exec.calls[0].opts?.shell);
-  assert.ok(exec.calls[0].opts.timeout > 5000);
+  assert.deepEqual(exec.calls[0].args, []);
 });
 
-test('frame contents never influence argv', async () => {
+test('frame contents never reach runSync', async () => {
   const { ctl, exec } = setup();
   const data = { agent_member_id: SELF, request_id: '--wait 0; touch /tmp/x', reason: 'update', changed_by: '$(id)', cmd: 'x' };
   assert.equal(parseMarketSyncRequest(data, SELF).ok, false);
   const parsed = parseMarketSyncRequest({ ...data, request_id: 'ok-1' }, SELF);
   ctl.request(parsed.requestId, { reason: parsed.reason });
   ctl.request(data.request_id, { reason: data.reason });
-  exec.calls[0].resolve({ stdout: '' });
+  exec.calls[0].resolve({ ok: true });
   await flush();
   assert.equal(exec.calls.length, 2);
-  for (const c of exec.calls) {
-    assert.equal(c.file, BIN);
-    assert.deepEqual(c.args, ['sync', '--wait', '5']);
-    assert.ok(!c.opts?.shell);
-  }
-  assert.equal(exec.calls[0].file, BIN);
-  assert.deepEqual(exec.calls[0].args, ['sync', '--wait', '5']);
+  for (const c of exec.calls) assert.deepEqual(c.args, []);
 });
 
 test('dedupe by request id', async () => {
   const { ctl, exec } = setup();
   assert.equal(ctl.request('r1'), 'started');
-  exec.calls[0].resolve({ stdout: '' });
+  exec.calls[0].resolve({ ok: true });
   await flush();
   mock.timers.tick(5000);
   assert.equal(ctl.request('r1'), 'duplicate');
@@ -107,7 +97,7 @@ test('dedupe by request id', async () => {
 test('dedupe memory expires after 10 minutes', async () => {
   const { ctl, exec } = setup();
   ctl.request('r1');
-  exec.calls[0].resolve({ stdout: '' });
+  exec.calls[0].resolve({ ok: true });
   await flush();
   mock.timers.tick(10 * 60 * 1000 + 1);
   assert.equal(ctl.request('r1'), 'started');
@@ -128,10 +118,10 @@ test('coalescing: requests during a run queue exactly one follow-up', async () =
   assert.equal(ctl.request('b'), 'queued');
   assert.equal(ctl.request('c'), 'coalesced');
   assert.equal(exec.calls.length, 1);
-  exec.calls[0].resolve({ stdout: '' });
+  exec.calls[0].resolve({ ok: true });
   await flush();
   assert.equal(exec.calls.length, 2, 'follow-up starts when the run ends');
-  exec.calls[1].resolve({ stdout: '' });
+  exec.calls[1].resolve({ ok: true });
   await flush();
   mock.timers.tick(5000);
   await flush();
@@ -141,7 +131,7 @@ test('coalescing: requests during a run queue exactly one follow-up', async () =
 test('coalescing: request within 2 s after a run starts at the end of the window', async () => {
   const { ctl, exec } = setup();
   ctl.request('a');
-  exec.calls[0].resolve({ stdout: '' });
+  exec.calls[0].resolve({ ok: true });
   await flush();
   mock.timers.tick(500);
   assert.equal(ctl.request('b'), 'queued');
@@ -158,7 +148,7 @@ test('coalescing: request within 2 s after a run starts at the end of the window
 test('coalescing: request after the 2 s window runs immediately', async () => {
   const { ctl, exec } = setup();
   ctl.request('a');
-  exec.calls[0].resolve({ stdout: '' });
+  exec.calls[0].resolve({ ok: true });
   await flush();
   mock.timers.tick(2000);
   await flush();
@@ -166,79 +156,47 @@ test('coalescing: request after the 2 s window runs immediately', async () => {
   assert.equal(exec.calls.length, 2);
 });
 
-test('exit 0 and 4 log info; other codes warn with the code', async () => {
+test('success logs info; module not running and failures warn', async () => {
   const { ctl, exec, logs, warns } = setup();
   ctl.request('a');
-  exec.calls[0].resolve({ stdout: 'ignored output' });
+  exec.calls[0].resolve({ ok: true });
   await flush();
-  assert.ok(logs.some((l) => /exit=0/.test(l)));
-  mock.timers.tick(2000);
-  ctl.request('b');
-  exec.calls[1].reject(exitErr(4));
-  await flush();
-  assert.ok(logs.some((l) => /exit=4/.test(l)));
+  assert.ok(logs.some((l) => /request=a .*done/.test(l)));
   assert.equal(warns.length, 0);
   mock.timers.tick(2000);
-  ctl.request('c');
-  exec.calls[2].reject(exitErr(1));
+  ctl.request('b');
+  exec.calls[1].reject(new MarketNotRunningError());
   await flush();
   assert.equal(warns.length, 1);
-  assert.match(warns[0], /exit=1/);
-  assert.ok(!warns[0].includes('ignored output'));
-  mock.timers.tick(2000);
-  ctl.request('d');
-  exec.calls[3].reject(Object.assign(new Error('killed'), { killed: true, signal: 'SIGTERM', code: null }));
-  await flush();
-  assert.equal(warns.length, 2);
-  assert.match(warns[1], /signal=SIGTERM/);
-});
-
-test('missing binary triggers the ensure check immediately', async () => {
-  const { ctl, exec, missing, warns } = setup();
-  ctl.request('a');
-  exec.calls[0].reject(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
-  await flush();
-  assert.equal(missing.length, 1);
-  assert.ok(warns.some((w) => /not installed/.test(w)));
-});
-
-test('missing binary: ensure is not re-entered while one is in flight', async () => {
-  let release;
-  const missing = [];
-  const { ctl, exec } = setup({
-    onClientMissing: () => { missing.push(1); return new Promise((r) => { release = r; }); },
-  });
-  const enoent = () => Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' });
-  ctl.request('a');
-  exec.calls[0].reject(enoent());
-  await flush();
-  mock.timers.tick(2000);
-  ctl.request('b');
-  exec.calls[1].reject(enoent());
-  await flush();
-  assert.equal(missing.length, 1);
-  release();
-  await flush();
+  assert.match(warns[0], /not running/);
   mock.timers.tick(2000);
   ctl.request('c');
-  exec.calls[2].reject(enoent());
+  exec.calls[2].reject(new Error('market sync timed out after 60000 ms'));
   await flush();
-  assert.equal(missing.length, 2);
+  assert.equal(warns.length, 2);
+  assert.match(warns[1], /failed \(market sync timed out/);
 });
 
-test('a throwing ensure hook or exec never escapes request()', async () => {
-  const { ctl } = setup({
-    execFile: () => { throw new Error('sync throw'); },
-    onClientMissing: () => { throw new Error('boom'); },
-  });
+test('the controller keeps working after a failed run', async () => {
+  const { ctl, exec } = setup();
+  ctl.request('a');
+  ctl.request('b');
+  exec.calls[0].reject(new MarketNotRunningError());
+  await flush();
+  assert.equal(exec.calls.length, 2, 'queued follow-up still runs');
+});
+
+test('a throwing runSync never escapes request()', async () => {
+  const { ctl, warns } = setup({ runSync: () => { throw new Error('sync throw'); } });
   assert.doesNotThrow(() => ctl.request('a'));
   await flush();
+  assert.match(warns[0], /sync throw/);
 });
 
 test('synthetic reconnect ids are never deduped', async () => {
   const { ctl, exec } = setup();
   assert.equal(ctl.requestResync('ws-open'), 'started');
-  exec.calls[0].resolve({ stdout: '' });
+  exec.calls[0].resolve({ ok: true });
   await flush();
   mock.timers.tick(2000);
   assert.equal(ctl.requestResync('ws-open'), 'started');
@@ -254,5 +212,4 @@ test('handler: other-agent frame is ignored, own frame runs once', async () => {
   handleMarketSyncEvent({ agent_member_id: SELF, request_id: 'r1', reason: 'hire' }, { selfMemberId: SELF, controller: ctl, slug: 'o' });
   handleMarketSyncEvent({ agent_member_id: SELF, request_id: 'r1', reason: 'hire' }, { selfMemberId: SELF, controller: ctl, slug: 'o' });
   assert.equal(exec.calls.length, 1);
-  assert.deepEqual(exec.calls[0].args, ['sync', '--wait', '5']);
 });
