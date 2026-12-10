@@ -36,6 +36,7 @@ import fs from 'fs';
 import { putForOrg as realPutForOrg, apiPath as realApiPath } from './client.js';
 import { createDashboardClient } from './dashboard-client.js';
 import { createCgroupCollector } from './cgroup-resources.js';
+import { isSandboxed } from './sandbox.js';
 import { getDashboardPort } from './dashboard-address.js';
 import { readinessReport } from './agent-readiness.js';
 import { readCoreVersion as readInstalledCoreVersion, coreServesObjectApis } from './core-version.js';
@@ -233,6 +234,7 @@ export function createMetricsReporter(activeOrgConfigs, {
   log,
   warn,
   dashboardApiKey = '',
+  sandboxed = isSandboxed(),
   // Readiness verdict source. Injected rather than imported so this reporter
   // stays testable without an activity monitor, and so a deployment with the
   // gate disabled simply omits the field instead of reporting a fabricated one.
@@ -262,7 +264,7 @@ export function createMetricsReporter(activeOrgConfigs, {
   let warnedStateUnavailable = false; // dashboard state fetch failing — re-armed on success
   let loggedCgroupFallback = false;   // logged once when cgroup is absent (non-containerized)
   const dashboard = dashboardClient ?? createDashboardClient({
-    log, warn, dashboardApiKey, fetch, now,
+    log, warn, dashboardApiKey, sandboxed, fetch, now,
     ...(execFile ? { execFile } : {}),
     ...(fileExists ? { fileExists } : {}),
     ...(persistKey ? { persistKey } : {}),
@@ -271,7 +273,7 @@ export function createMetricsReporter(activeOrgConfigs, {
   const dashboardGet = dashboard.get;
 
   function coreUsesObjectApis() {
-    return coreServesObjectApis(readCoreVersion());
+    return sandboxed || coreServesObjectApis(readCoreVersion());
   }
   let cgroup = coreUsesObjectApis() ? null : createCgroup();
 
@@ -309,7 +311,7 @@ export function createMetricsReporter(activeOrgConfigs, {
     const port = getDashboardPort();
     const bodies = {};
     for (const name of ['instance', 'counts', 'usage', 'origin']) {
-      if (name === 'origin' && bodies.instance.session_mode.sessionMode !== 'single') continue;
+      if (name === 'origin' && (sandboxed || bodies.instance.session_mode.sessionMode !== 'single')) continue;
       const pathname = OBJECT_API_PATHS[name];
       let res, body;
       try {

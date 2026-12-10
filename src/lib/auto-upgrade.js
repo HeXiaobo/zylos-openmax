@@ -37,11 +37,11 @@ import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { isSandboxed, openmaxDataDir, postSandboxHost } from './sandbox.js';
 
 const execFileAsync = promisify(execFile);
 
-const HOME = process.env.HOME || '/tmp';
-const RUNTIME_DIR = path.join(HOME, 'zylos/components/openmax/runtime');
+const RUNTIME_DIR = path.join(openmaxDataDir(process.env, process.env.HOME || '/tmp'), 'runtime');
 const MARKER_PATH = path.join(RUNTIME_DIR, 'upgrade-marker.json');
 const SEND_SCRIPT = path.resolve(new URL('../../scripts/send.js', import.meta.url).pathname);
 const EXECUTOR_SCRIPT = path.resolve(new URL('../../scripts/upgrade-executor.cjs', import.meta.url).pathname);
@@ -460,6 +460,7 @@ export function formatUpgradeNotification(marker) {
  * and notify owners of the outcome.
  */
 export async function notifyUpgradeComplete(enabledOrgConfigs, postForOrgFn, apiPathFn) {
+  if (isSandboxed()) return;
   const marker = readAndClearMarker();
   if (!marker) return;
 
@@ -786,28 +787,50 @@ export async function startUpgraderApp(fromVersion, toVersion, notes, releaseUrl
   }
 }
 
-export async function checkForUpdates(enabledOrgConfigs, postForOrgFn, apiPathFn) {
+export async function checkForUpdates(enabledOrgConfigs, postForOrgFn, apiPathFn, {
+  sandboxed = isSandboxed(), fetchFn = fetch, postHost = postSandboxHost, runtimeDir = RUNTIME_DIR,
+} = {}) {
   // Guard against concurrent upgrades and clear any zombie upgrader left behind
   // by a crashed previous run (which also converts a stuck marker to failed).
-  if (await upgradeInProgress(enabledOrgConfigs, postForOrgFn, apiPathFn)) {
+  if (!sandboxed && await upgradeInProgress(enabledOrgConfigs, postForOrgFn, apiPathFn)) {
     log('upgrade in progress, skipping check');
     return;
   }
 
   // The executor may have written a terminal marker after the post-restart
   // startup already ran notifyUpgradeComplete. Pick it up here.
-  await notifyUpgradeComplete(enabledOrgConfigs, postForOrgFn, apiPathFn);
+  if (!sandboxed) await notifyUpgradeComplete(enabledOrgConfigs, postForOrgFn, apiPathFn);
 
   const current = readPkgVersion();
   log(`checking for updates (current: v${current})...`);
   try {
-    const latest = await fetchLatestRelease();
+    const latest = await fetchLatestRelease({ fetchFn });
     if (!latest.tag) {
       warn('no release tag found');
       return;
     }
+    const notifiedVersionPath = path.join(runtimeDir, 'upgrade-notified-version');
     if (compareSemver(current, latest.tag) >= 0) {
+      if (sandboxed) fs.rmSync(notifiedVersionPath, { force: true });
       log(`up to date (latest: v${latest.tag})`);
+      return;
+    }
+
+    if (sandboxed) {
+      if (fs.existsSync(notifiedVersionPath) && fs.readFileSync(notifiedVersionPath, 'utf8').trim() === latest.tag) {
+        log(`v${latest.tag}: host already notified, skipping upgrade request`);
+        return;
+      }
+      const { status } = await postHost('/component/upgrade-request', {});
+      if (status === 200 || status === 202) {
+        fs.mkdirSync(runtimeDir, { recursive: true });
+        fs.writeFileSync(notifiedVersionPath, latest.tag);
+        log(`v${latest.tag}: upgrade request handed to the host`);
+      } else if (status === 403) {
+        log(`v${latest.tag} available (host auto-upgrade is unavailable)`);
+      } else {
+        warn(`v${latest.tag} available (host upgrade request returned HTTP ${status})`);
+      }
       return;
     }
 

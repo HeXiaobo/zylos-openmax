@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import WebSocket from 'ws';
 import { WsClient, createDeduper } from './ws.js';
@@ -331,6 +332,32 @@ function makeHangingClient(clientOpts = {}) {
   });
   return { client, sockets, optsSeen };
 }
+
+test('secure WebSocket dials use the global HTTPS agent only as a sandbox default', (t) => {
+  let sandboxed = true;
+  const existsSync = fs.existsSync;
+  t.mock.method(fs, 'existsSync', (file) => {
+    return file === '/zylos/sock/host.sock' ? sandboxed : existsSync(file);
+  });
+
+  function dial(options) {
+    const { client, optsSeen } = makeHangingClient(options);
+    try {
+      client.start();
+      assert.equal(optsSeen.length, 1);
+      return optsSeen[0];
+    } finally {
+      client.stop();
+    }
+  }
+
+  assert.equal(dial().agent, https.globalAgent);
+  assert.equal(dial({ url: 'https://example.test/ws' }).agent, https.globalAgent);
+  assert.equal(dial({ agent: false }).agent, false);
+  assert.equal(Object.hasOwn(dial({ url: 'ws://example.test/ws' }), 'agent'), false);
+  sandboxed = false;
+  assert.equal(Object.hasOwn(dial(), 'agent'), false);
+});
 
 test('a dial that never reaches open is terminated and retried', () => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });

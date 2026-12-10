@@ -37,13 +37,13 @@
  */
 
 import fs from 'fs';
+import { openmaxDataDir } from './sandbox.js';
 import path from 'path';
 import { loadConfig, resolveDefaultOrgId, updateConfig } from './config.js';
 import { cfAccessHeaders } from './cf-access.js';
 import { redactSecrets } from './redact.js';
 
-const HOME = process.env.HOME || '/tmp';
-const TOKEN_DIR = path.join(HOME, 'zylos/components/openmax/runtime/tokens');
+const TOKEN_DIR = path.join(openmaxDataDir(process.env, process.env.HOME || '/tmp'), 'runtime/tokens');
 const REFRESH_MARGIN_MS = 60_000;   // refresh when <60 s remain on access_token
 // Deadline for each auth request (exchange, refresh, ws-ticket). Native fetch
 // has none: a cws-core that accepts the connection and never answers held the

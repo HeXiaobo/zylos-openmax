@@ -39,7 +39,15 @@ function resolve(home, env = {}) {
     process.execPath,
     ['--input-type=module', '-e', driver],
     {
-      env: { ...process.env, HOME: home, COCO_ORG_LOG: '', COCO_ORG_ID: '', ...env },
+      env: {
+        ...process.env,
+        HOME: home,
+        ZYLOS_DIR: path.join(home, 'zylos'),
+        ZYLOS_DATA_DIR: path.join(home, 'zylos/components/openmax'),
+        COCO_ORG_LOG: '',
+        COCO_ORG_ID: '',
+        ...env,
+      },
       encoding: 'utf-8',
     },
   );

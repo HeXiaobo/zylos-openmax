@@ -32,9 +32,10 @@ import fs from 'fs';
 import path from 'path';
 import { ensureOpenmaxKb } from './lib/ensure-openmax-kb.js';
 import { setupMarket } from './lib/market-setup.js';
+import { openmaxDataDir } from '../src/lib/sandbox.js';
 
-const HOME = process.env.HOME;
-const CONFIG_PATH = path.join(HOME, 'zylos/components/openmax/config.json');
+const DATA_DIR = openmaxDataDir();
+const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 
 let raw = '';
 try {
@@ -301,7 +302,7 @@ if (legacyKeysSeen.length > 0) {
 // and runtime/group-logs/*.log were all found world-readable (0644) at
 // default umask — see 2026-07-30 token-log-leak finding.
 {
-  const RUNTIME_DIR = path.join(HOME, 'zylos/components/openmax/runtime');
+  const RUNTIME_DIR = path.join(DATA_DIR, 'runtime');
   const TOKEN_DIR = path.join(RUNTIME_DIR, 'tokens');
   const GROUP_LOGS_DIR = path.join(RUNTIME_DIR, 'group-logs');
 
