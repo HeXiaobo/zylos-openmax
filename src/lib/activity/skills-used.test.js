@@ -286,7 +286,7 @@ test('merged turn: batched input [msg1, msg2] → msg1 complete with the turn\'s
   assert.deepEqual(resolveOf(host, S2).outcome, { complete: false, skillIds: [], reasons: ['merged_input'] });
 });
 
-test('merged turn: a message of another conversation (or a spilled one, conversation unknown) in the turn → the whole turn incomplete', () => {
+test('merged turn: a message of another conversation (or a spilled one whose file cannot be read) in the turn → the whole turn incomplete', () => {
   for (const rec of [
     queued(inbound(S2, OTHER_CONV)),
     userRec(`${inbound()}\n${inbound(S2, OTHER_CONV)}`),
@@ -299,6 +299,80 @@ test('merged turn: a message of another conversation (or a spilled one, conversa
     reply(host, S, '7400000000000000001');
     assert.deepEqual(resolveOf(host, S).outcome, { complete: false, skillIds: [], reasons: ['merged_input'] }, JSON.stringify(rec).slice(0, 80));
   }
+});
+
+// OPENM-1740: C4 spills every input over 800 characters and leaves a
+// 100-character preview, so a real OpenMax DM (its <openmax-instruction> alone
+// is longer) always reaches the log spilled: the <message-context> is only in
+// the spill file. Shape as c4-utils.js truncateForDelivery writes it.
+let spillSeq = 100;
+const toolResultOf = (id) => ({ type: 'user', timestamp: ts(), message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } });
+function spilled(host, id = S, { conv = CONV, fileId = id, file = true, viaMsg = true } = {}) {
+  const dir = path.join(host.zylosDir, 'comm-bridge/attachments', `conv-${spillSeq++}`);
+  const p = path.join(dir, 'message.txt');
+  const via = ` ---- reply via: node /home/agent/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "openmax" "${conv}${viaMsg ? `|msg:${id}` : ''}"`;
+  const mc = fileId == null ? `<message-context conversation-id="${conv}"/>` : `<message-context conversation-id="${conv}" source-message-id="${fileId}"/>`;
+  const body = `[OPENMAX DM] (org: openmax_test)\n<org-context org-id="01a0a8f5-6333-747f-85bf-db4f171d258d"/>\n${mc}\n<openmax-instruction>\n${'x'.repeat(900)}\n</openmax-instruction>\n<current-message>\nAlice said: 查一下\n</current-message>`;
+  if (file) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(p, body + via);
+  }
+  return `${body.slice(0, 100)}...\n\n[C4] ⚠️ TRUNCATED — the text above is only a preview (0.1KB of 1.2KB). Before acting or replying you MUST read the complete message file: ${p}${via}`;
+}
+
+test('OPENM-1740: same picks, the second DM inserted mid-turn after the Skill call (both spilled) → msg1 complete with the turn\'s skills, msg2 已指定 only', () => {
+  const both = ['sk_mkt_1', 'local:weekly-report'];
+  for (const dropFirst of [false, true]) {
+    const host = makeHost();
+    const late = spilled(host, S2);
+    // The 杨柳堤 log (session 80e0d667, 14:48:58–14:49:30): msg1 as a user input,
+    // the agent reads its spill file; msg2 is enqueued and absorbed, the Skill
+    // call runs, its body is injected (isMeta), then msg2's queued_command
+    // attachment (timestamp of its enqueue) is logged; msg2's file is read, both replied.
+    const readSpill = (n) => toolRec('Bash', { command: `f=/home/agent/zylos/comm-bridge/attachments/conv-${n}/message.txt; tail -c 400 "$f"` });
+    const enqueue = { type: 'queue-operation', operation: 'enqueue', timestamp: ts(), content: late };
+    mergedTurn(host, [
+      userRec(spilled(host, S)), readSpill(560), toolResultOf('t-read-1'),
+      enqueue, absorbed(late), skillRec('price-grab'), { type: 'user', isMeta: true, timestamp: ts(), message: { content: [{ type: 'text', text: 'Base directory for this skill: …' }] } },
+      queued(late), readSpill(561), skillRec('weekly-report'), sendRec(), turnEnd(),
+    ], { selected: { [S]: both, [S2]: both } });
+    assert.deepEqual(readSkillTurn(S, { dir: host.stateDir }).scan.members, [S2]);
+    // The inserted message is answered first (tester's 杨柳堤 run: reply 306 before 307).
+    reply(host, S2, '7400000000000000006');
+    reply(host, S, '7400000000000000007');
+    // Reported (and dropped) in either order: msg2's picks survive in its .picks file / the head's scan.
+    if (dropFirst) dropSkillTurn(S2, { dir: host.stateDir });
+    assert.deepEqual(resolveOf(host, S).outcome, { complete: true, skillIds: both, reasons: [] }, `dropFirst=${dropFirst}`);
+    if (!dropFirst) assert.deepEqual(resolveOf(host, S2).outcome, { complete: false, skillIds: [], reasons: ['merged_input'] });
+  }
+});
+
+test('OPENM-1740: spilled insertion — msg1 picks, msg2 none → msg1 complete; msg1 none, msg2 picks → merged_picks', () => {
+  for (const [selected, head] of [
+    [{ [S]: ['sk_mkt_1'] }, { complete: true, skillIds: ['sk_mkt_1'], reasons: [] }],
+    [{ [S2]: ['sk_mkt_1'] }, { complete: false, skillIds: [], reasons: ['merged_picks'] }],
+  ]) {
+    const host = makeHost();
+    const late = spilled(host, S2);
+    mergedTurn(host, [userRec(spilled(host, S)), skillRec('price-grab'), absorbed(late), queued(late), turnEnd()], { selected });
+    reply(host, S, '7400000000000000001');
+    assert.deepEqual(resolveOf(host, S).outcome, head, JSON.stringify(selected));
+    assert.deepEqual(resolveOf(host, S2).outcome, { complete: false, skillIds: [], reasons: ['merged_input'] });
+  }
+});
+
+test('OPENM-1740: a spilled insertion whose file names another conversation, another message or no message, is gone, or whose reply-via has no msg: id → merged_input', () => {
+  const cases = [{ conv: OTHER_CONV }, { fileId: S3 }, { fileId: null }, { file: false }, { viaMsg: false }];
+  // Every case is checked (no early stop), so each one has to hold on its own.
+  const got = cases.map((opts) => {
+    const host = makeHost();
+    const late = spilled(host, S2, opts);
+    mergedTurn(host, [userRec(spilled(host, S)), skillRec('weekly-report'), queued(late), turnEnd()], { ids: [S] });
+    reply(host, S, '7400000000000000001');
+    return [JSON.stringify(opts), resolveOf(host, S).outcome];
+  });
+  const want = { complete: false, skillIds: [], reasons: ['merged_input'] };
+  assert.deepEqual(got, cases.map((opts) => [JSON.stringify(opts), want]));
 });
 
 test('merged turn: interrupt / deferred work / delegated / unknown record / too many keep the whole turn incomplete, for msg1 and for a msg2 lead', () => {
