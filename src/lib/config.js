@@ -192,6 +192,18 @@ export const DEFAULT_CONFIG = {
   //
   // `message.dm_seen_watch` ({enabled, timeout_seconds, reaction_codes}) follows
   // the same rule; defaults live in src/lib/dm-seen-watch.js (resolveDmSeenConfig).
+  //
+  // `delivery` (#372, platform messages delivered to a declared session group)
+  // follows the same rule; defaults live in src/lib/delivery-session.js
+  // (resolveDeliveryConfig), read per message (hot-reloaded):
+  //   - `delivery.allowed_sessions`: the `svc-…` session groups a System
+  //     Member `delivery` context item may name (default ["svc-wf-butler"];
+  //     `[]` turns rerouting off; invalid names are ignored);
+  //   - `delivery.legacy_wf_butler_title`: TEMPORARY fallback (default true): a
+  //     System Member butler dispatch (title token `[wf-butler <id> <id>]` and
+  //     last line `ref: event=task.assigned …`) without a delivery item goes
+  //     to svc-wf-butler when allowed. To be removed once the upstream delivery
+  //     item ships.
 };
 
 let currentConfig = null;

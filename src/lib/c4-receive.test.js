@@ -176,7 +176,7 @@ const BRIDGE = fs.readFileSync(new URL('../comm-bridge.js', import.meta.url), 'u
 test('T4: the bridge reads the capability once per message and uses that one result for the endpoint and the argv', () => {
   const handler = BRIDGE.slice(BRIDGE.indexOf('function makeOrgMessageHandler'), BRIDGE.indexOf('function shouldNoticeInboundFailure'));
   assert.equal(handler.match(/readInboundCaps\(\)/g).length, 1);
-  assert.match(handler, /const caps = readInboundCaps\(\);[\s\S]*sessionEndpoint = conversationEndpointOf\(replyConv, replyConvId\);[\s\S]*forwardInbound\(endpoint, [^\n]*, caps\)/);
+  assert.match(handler, /const caps = readInboundCaps\(\);[\s\S]*sessionEndpoint = conversationEndpointOf\(replyConv, replyConvId\);[\s\S]*forwardInbound\(endpoint, [^\n]*, caps, delivery\?\.session\)/);
   assert.doesNotMatch(BRIDGE, /thread_id|threadConversationId|parentMessageId/, 'no thread logic left');
 });
 
