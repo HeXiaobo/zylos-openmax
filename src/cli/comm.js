@@ -69,10 +69,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // counted in characters, so code points here — a longer name is a 422).
 const GROUP_NAME_MAX = 200;
 
-// A topic title an Agent writes is a short summary that fits on one line in the
-// topic list, counted in code points. The server allows a little more, for titles
-// people type.
-const TOPIC_TITLE_MAX = 20;
+// A topic title is at most 30 characters, counted in Unicode code points: the
+// platform's limit (cws-core topicTitleMaxRunes, a Go rune count; cws-fe
+// TOPIC_TITLE_MAX_LENGTH), so an Agent may write as long a title as a person.
+const TOPIC_TITLE_MAX = 30;
 
 // Ids from params that are spliced into a request path are checked against the
 // shape cws-core's route takes, before any request: a value like "../members"
@@ -1011,7 +1011,7 @@ Conversations
   comm.create_group         {name, memberIds, description?}          # POST /conversations/groups (name ≤200 characters)
   comm.get_conversation     {conversationId, org?}
   comm.update_group         {conversationId, name?, description?, org?}  # PATCH /conversations/{id} (owner/admin only; name ≤200 characters; description "" clears)
-  comm.set_topic_title      {conversationId, title, org?}            # PATCH /subconversations/{id} (a topic's title; ≤20 characters; server error code passed through as "code")
+  comm.set_topic_title      {conversationId, title, org?}            # PATCH /subconversations/{id} (a topic's title; ≤30 characters; server error code passed through as "code")
                             # ids in a request path are checked before any request: conversationId
                             #   and memberId (member_remove) must be UUIDs, messageId a string of digits
 
