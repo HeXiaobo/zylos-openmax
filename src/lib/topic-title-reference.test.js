@@ -18,7 +18,7 @@ test('topic titles are set once, only when the topic has none, and never retitle
     /If `display_title` is the whole root message \(it equals `root_message\.preview`, nothing cut off\) and reads like the name of a subject \(e\.g\. "B Workflows"\), set nothing\./,
     /\*\*Never retitle on your own\.\*\* A topic that moves on to another subject keeps its title/,
     /someone in the topic asks for a new title \("rename this topic to X"\), or the group's owner gave you a title rule for that group/,
-    /a requested title over 20 characters becomes its abbreviation/,
+    /a requested title over 30 characters becomes its abbreviation/,
   ]) assert.match(text, pattern);
   assert.doesNotMatch(text, /again when the discussion clearly turns to a different subject|next clear change of subject/);
   assert.match(flat('SKILL.md'), /Title an untitled topic once, silently; retitle only if asked: \[comm operations\]\(references\/comm-operations\.md\)/);
