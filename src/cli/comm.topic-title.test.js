@@ -68,15 +68,25 @@ test('set_topic_title → PATCH /subconversations/{id} with the trimmed title on
   assert.deepEqual(r.requests[0].body, { title: '周报格式讨论' });
 });
 
-test('a title is at most 20 characters, counted in code points; longer, blank or missing is refused before any request', async () => {
-  assert.equal((await run({ conversationId: TOPIC, title: '话'.repeat(20) })).code, 0);
-  assert.equal((await run({ conversationId: TOPIC, title: '𠀀'.repeat(20) })).code, 0);
+test('a title is at most 30 characters, counted in code points (as cws-core counts runes); longer, blank or missing is refused before any request', async () => {
+  assert.equal((await run({ conversationId: TOPIC, title: '话'.repeat(30) })).code, 0);
+  assert.equal((await run({ conversationId: TOPIC, title: '𠀀'.repeat(30) })).code, 0);
+  // 30 emoji outside the BMP: 60 UTF-16 units, 30 code points (runes) - accepted.
+  assert.equal((await run({ conversationId: TOPIC, title: '😀'.repeat(30) })).code, 0);
+  // Mixed CJK, emoji and ASCII at exactly 30 code points.
+  const mixed = '周报讨论🚀'.repeat(5) + 'Q4 ok';
+  assert.equal([...mixed].length, 30);
+  assert.equal((await run({ conversationId: TOPIC, title: mixed })).code, 0);
+  // Surrounding whitespace is trimmed before counting.
+  assert.equal((await run({ conversationId: TOPIC, title: `  ${'话'.repeat(30)}  ` })).code, 0);
 
   for (const [params, pattern] of [
-    [{ conversationId: TOPIC, title: '话'.repeat(21) }, /too long \(max 20/],
-    [{ conversationId: TOPIC, title: '𠀀'.repeat(21) }, /too long \(max 20/],
-    // 11 characters as people see them, 22 code points: the count is code points.
-    [{ conversationId: TOPIC, title: 'e\u0301'.repeat(11) }, /too long \(max 20/],
+    [{ conversationId: TOPIC, title: '话'.repeat(31) }, /too long \(max 30/],
+    [{ conversationId: TOPIC, title: '𠀀'.repeat(31) }, /too long \(max 30/],
+    [{ conversationId: TOPIC, title: '😀'.repeat(31) }, /too long \(max 30/],
+    [{ conversationId: TOPIC, title: mixed + '!' }, /too long \(max 30/],
+    // 16 characters as people see them, 32 code points: the count is code points.
+    [{ conversationId: TOPIC, title: 'e\u0301'.repeat(16) }, /too long \(max 30/],
     [{ conversationId: TOPIC, title: '   ' }, /non-empty/],
     [{ conversationId: TOPIC, title: 7 }, /non-empty/],
     [{ conversationId: TOPIC }, /non-empty/],

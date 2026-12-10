@@ -24,7 +24,7 @@
     "rule": "R-274",
     "old": "dcd3d7f10ae5",
     "file": "references/comm-operations.md",
-    "text": "- **The title:** one phrase of at most 20 characters, in the conversation's language, naming the subject of the whole topic (with a root message, cover the root message too, not just the latest turn): `comm.set_topic_title {\"conversationId\":\"<topic id>\",\"title\":\"<phrase>\"}`.",
+    "text": "- **The title:** one phrase of at most 30 characters, in the conversation's language, naming the subject of the whole topic (with a root message, cover the root message too, not just the latest turn): `comm.set_topic_title {\"conversationId\":\"<topic id>\",\"title\":\"<phrase>\"}`.",
     "why": "Topic titles are set only once, when the topic has no title yet; no retitle when the discussion shifts. Timing and the no-retitle rule moved to their own bullets in the same section."
   },
   {
