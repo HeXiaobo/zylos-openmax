@@ -917,3 +917,26 @@ test('a same-conversation message queued into a later wake-up turn is not part o
   assert.deepEqual(resolveTurnOutcome(reg2, { dir: host.stateDir, now: reg2.scan.ended_at, runStore: runStore(host) }),
     { action: 'go', outcome: { complete: false, skillIds: [], reasons: ['merged_input'] } });
 });
+
+test('merged turn with background work where the inserted message picked a skill the first did not → the first message is not followed (no lead to re-report)', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  assert.equal(register(host, { id: S, selected: [PICK] }), true);
+  assert.equal(register(host, { id: S2, selected: [PICK, 'local:weekly-report'] }), true);
+  appendLog(host, [userRec(inbound()), sendRec(), queued(inbound(S2)), bgAgent(BG_A), skillRec('行程方案规划'), sendRec(S2), turnEnd()]);
+  const { reg } = advance(host, S);
+  advance(host, S2);
+  fs.writeFileSync(path.join(host.stateDir, `${S}.reply`), JSON.stringify({ reply_message_id: REPLY }));
+  const first = resolveTurnOutcome(reg, { dir: host.stateDir, now: clock, runStore: runStore(host) });
+  assert.deepEqual(first.outcome.reasons, ['deferred_work', 'merged_picks']);
+  assert.equal(followable(reg, { runStore: runStore(host) }), false);
+  // Same picks: followed as before.
+  const h2 = makeHost();
+  appendLog(h2, [userRec('older turn'), turnEnd()]);
+  register(h2, { id: S, selected: [PICK] });
+  register(h2, { id: S2, selected: [PICK] });
+  appendLog(h2, [userRec(inbound()), sendRec(), queued(inbound(S2)), bgAgent(BG_A), turnEnd()]);
+  const { reg: r2 } = advance(h2, S);
+  resolveTurnOutcome(r2, { dir: h2.stateDir, now: clock, runStore: runStore(h2) });
+  assert.equal(followable(r2, { runStore: runStore(h2) }), true);
+});
