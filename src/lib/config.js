@@ -156,6 +156,14 @@ export const DEFAULT_CONFIG = {
   // `channelLiveness.intervalSeconds` to change the cadence.
   channelLiveness: {},
 
+  // Skill-usage reporting (periodic task in src/comm-bridge.js — reports
+  // source/reply message ids, completeness and skill ids to cws-core). A local
+  // skill id contains its directory name, which can reveal a customer name.
+  // 3ai fork: disabled unless `skillUsage.enabled: true` is explicitly set.
+  skillUsage: {
+    enabled: false,
+  },
+
   // Scheduled-task inventory (periodic tick in src/comm-bridge.js — zylos
   // scheduler tasks read from the local Dashboard plus the user crontab,
   // redacted on this machine and PUT to cws-core
@@ -200,6 +208,18 @@ export const DEFAULT_CONFIG = {
   //
   // `message.dm_seen_watch` ({enabled, timeout_seconds, reaction_codes}) follows
   // the same rule; defaults live in src/lib/dm-seen-watch.js (resolveDmSeenConfig).
+  //
+  // `delivery` (#372, platform messages delivered to a declared session group)
+  // follows the same rule; defaults live in src/lib/delivery-session.js
+  // (resolveDeliveryConfig), read per message (hot-reloaded):
+  //   - `delivery.allowed_sessions`: the `svc-…` session groups a System
+  //     Member `delivery` context item may name (default ["svc-wf-butler"];
+  //     `[]` turns rerouting off; invalid names are ignored);
+  //   - `delivery.legacy_wf_butler_title`: TEMPORARY fallback (default true): a
+  //     System Member butler dispatch (title token `[wf-butler <id> <id>]` and
+  //     last line `ref: event=task.assigned …`) without a delivery item goes
+  //     to svc-wf-butler when allowed. To be removed once the upstream delivery
+  //     item ships.
 };
 
 let currentConfig = null;

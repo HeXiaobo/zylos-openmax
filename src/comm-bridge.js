@@ -37,13 +37,20 @@ import { WsClient, createDeduper } from './lib/ws.js';
 import { resolveInboundContent } from './lib/inbound-content.js';
 import { formatInboundForC4, formatEndpoint, newClientMsgId } from './lib/message.js';
 import { isSystemSender, senderMemberFrom, inboundPriority } from './lib/system-message.js';
+import { deliverySessionOf } from './lib/delivery-session.js';
 import {
   handleImOwnerNotice, createDedup, refreshOwnerEndpoint, IM_OWNER_NOTICE_TYPE,
 } from './lib/im-owner-notice.js';
 import { classifySystemEvent, isSenderlessUpdate, routeImOwnerNotice } from './lib/system-event-routing.js';
 import { formatReceiptForModel, receiptFacts, resolveReplyTarget } from './lib/interaction-receipt.js';
 import { connectorPreferenceOf } from './lib/connector-preference.js';
+import { skillPreferenceOf, skillPreferenceApplies } from './lib/skill-preference.js';
+import { registerSkillTurn, dropSkillTurn, noteSkillTurnSessionGroup } from './lib/activity/skills-used.js';
+import {
+  createSkillUsageReporter, isSkillUsageTurn, forwardDropsSkillTurn, skillTurnSessionGroup, SKILL_USAGE_TICK_MS,
+} from './lib/skill-usage-reporter.js';
 import { workflowRefOf } from './lib/wf-context.js';
+import { answerDepthOf } from './lib/answer-depth.js';
 import { quoteExcerptOf, quotedMessageText } from './lib/quote-excerpt.js';
 import { chatHistoryOf, isChatHistory, FORWARDED_CONVERSATION } from './lib/forwarded.js';
 import { formatStructuredForModel } from './lib/structured-body.js';
@@ -58,7 +65,8 @@ import {
   NO_PUBLIC_DOMAIN_NOTICE, createRelayUrlResolver,
 } from './lib/browser-remote-connector.js';
 import { enqueueControl } from './lib/session-control.js';
-import { zylosDir } from './lib/sandbox.js';
+import { isSandboxed, zylosDir } from './lib/sandbox.js';
+import { createCoreSessionGroups } from './lib/core-session-group.js';
 import { createComputerRemoteConnector, isComputerRemoteCommand } from './lib/computer-remote-connector.js';
 import { logSystemFrame } from './lib/system-events.js';
 import { createReceiptWatcher, CARD_RECORDED_EVENT } from './lib/receipt-watch.js';
@@ -67,11 +75,11 @@ import { findPendingQuestion } from './lib/pending-question.js';
 import { recordConfirmReceipt, scanExpiredConfirmCards, expiredCardNotice } from './lib/connector-confirm.js';
 import { createConnectResultQueue, CONNECT_RESULT_RESEND_INTERVAL_MS } from './lib/connect-result-queue.js';
 import { createOnlineReporter } from './lib/online-report.js';
-import { createMarketClientEnsurer } from './lib/market-client-ensure.js';
+import { createMarketSupervisor, hasSelfMemberId } from './lib/market-supervisor.js';
 import { createMarketSyncController, handleMarketSyncEvent, MARKET_SYNC_EVENT } from './lib/market-sync.js';
 import { createDefaultReadinessGate, createGatedOnlineReporter } from './lib/agent-readiness.js';
 import { createReadinessTrigger } from './lib/readiness-trigger.js';
-import { getAccessToken, getWsTicket, invalidate as invalidateToken } from './lib/token.js';
+import { getAccessToken, getWsTicket, invalidate as invalidateToken, onMemberIdWriteBack } from './lib/token.js';
 import fs from 'fs';
 import { loadOrgSession, saveOrgSession, RUNTIME_DIR } from './lib/session.js';
 import { decideOpenPath, canCatchUp, isBootstrappedFor, beginRebindReplay, markBootstrappedIfCompleted, recordSeqOrReleaseId, routeSync } from './lib/sync-bootstrap.js';
@@ -88,6 +96,7 @@ import { createDashboardClient } from './lib/dashboard-client.js';
 import { createTaskInventoryCollector, createTaskInventoryReporter } from './lib/task-inventory-reporter.js';
 import TaskRegistry from './lib/task-registry.js';
 import { startLogRotation } from './lib/log-rotate.js';
+import { settleWithin } from './lib/shutdown-deadline.js';
 import { isOrgLLMSuspended, OVERDUE_NOTICE, shouldSendOverdueNotice } from './lib/billing-status.js';
 import {
   AGENT_DIAGNOSTICS_CONFIG_EVENT,
@@ -157,6 +166,11 @@ const WS_STALL_THRESHOLD_MS      = 90 * 1000;
 
 const tasks = new TaskRegistry();
 
+// Skills used per Web DM turn (OPENM-1396): turns are registered by the
+// message handler and reported to cws-core after their turn_end by the
+// 'skill-usage' task below. Not gated on OPENMAX_ACTIVITY.
+const skillUsage = createSkillUsageReporter({ log, warn });
+
 const handleAgentDiagnostics = createDiagnosticsHandler({
   isEnabled: () => config.diagnostics?.enabled === true,
   postForOrg,
@@ -173,11 +187,15 @@ const C4_CONTROL = path.join(
 function log(...a)  { console.log(LOG_PREFIX, ...a); }
 function warn(...a) { console.warn(LOG_PREFIX, ...a); }
 
-function enqueueSessionNotice(content, group, label) {
-  return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, label, log, warn });
+const coreSessionGroups = createCoreSessionGroups({ execFile, warn });
+
+async function enqueueSessionNotice(content, group, label) {
+  const namespace = isSandboxed() ? await coreSessionGroups.namespace() : undefined;
+  return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, namespace, label, log, warn });
 }
 
 let config = loadConfig();
+const skillUsageEnabled = config.skillUsage?.enabled === true;
 // Agent execution-process visibility (agent_activity frames + reply
 // top-level agent_run). OFF unless OPENMAX_ACTIVITY / config.activity.enabled
 // turns it on; when off this is an inert stub and nothing below changes
@@ -402,8 +420,8 @@ function conversationEndpointOf(conv, conversationId) {
   return conv ? endpointOfRecord(conv) : endpointOf(lookupConvRecord(conversationId));
 }
 
-function forwardInbound(endpoint, body, priority, caps) {
-  return forwardToC4({ channel: CHANNEL, endpoint, content: body, priority, caps }, { log, warn });
+function forwardInbound(endpoint, body, priority, caps, deliveryGroup) {
+  return forwardToC4({ channel: CHANNEL, endpoint, content: body, priority, caps, deliveryGroup }, { log, warn });
 }
 
 // =============================================================================
@@ -521,7 +539,7 @@ async function resolveAgentDmTarget(entry) {
   if ((conv?.type || '').toLowerCase() !== 'dm') return null;
   if (String(conv.dm?.peer_kind || '').toLowerCase() !== 'agent') return null;
   const endpoint = formatEndpoint({ conversationId: entry.conversationId, ...endpointOfRecord(conv) });
-  const group = `${CHANNEL}:${sessionGroupFromEndpoint(endpoint)}`;
+  const group = await coreSessionGroups.fullGroup(sessionGroupFromEndpoint(endpoint));
   return { orgId: orgConfig.org_id, orgSlug: orgConfig.slug, peerId: conv.dm.peer_member_id, peerName: conv.dm.peer_display_name || '', group };
 }
 
@@ -1227,6 +1245,39 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       displayContent = labels.join(' ') + (text ? ' ' + text : '');
     }
 
+    // Delivery session (#372): a System Member message may name the session
+    // group it is delivered to (a `delivery` context item; TEMPORARILY also a
+    // butler dispatch shape: `[wf-butler <id> <id>]` + `ref: event=task.assigned`). Only on a multi-session Core and only when every
+    // check in delivery-session.js passes; the endpoint is unchanged, so the
+    // reply address still belongs to this conversation's group. An interaction
+    // receipt answered on its card is never rerouted.
+    const delivery = replyTarget.redirected
+      ? undefined
+      : deliverySessionOf(msg, { text, caps, config: config.delivery });
+
+    // Skills picked in the input box (OPENM-1396): rendered as
+    // <skill-preference>. Every Web DM (and DM topic) turn from a human member
+    // is registered — with or without picked skills — so that after its
+    // turn_end the skills it used are reported to cws-core (skill-usage task,
+    // activity/skills-used.js). Groups, other kinds and card receipts are not.
+    // Registered before the forward, so the log offsets precede the turn.
+    // A pick is only rendered for a DM (or DM topic) from a human member.
+    const skillFacts = {
+      endpointType: conversationEndpointOf(replyConv, replyConvId)?.endpointType,
+      redirected: replyTarget.redirected,
+      senderMember: senderMemberFrom(msg),
+      systemSender: isSystemSender(msg),
+    };
+    const preferredSkills = skillPreferenceApplies(skillFacts) ? skillPreferenceOf(msg) : null;
+    const selectedSkillIds = preferredSkills ? preferredSkills.map((p) => p.skillId) : [];
+    const skillTurn = skillUsageEnabled
+      && isSkillUsageTurn(skillFacts)
+      && skillUsage.shouldRegister(orgConfig.org_id, selectedSkillIds.length > 0)
+      && registerSkillTurn({
+        sourceMessageId, conversationId: replyConvId, orgId: orgConfig.org_id,
+        memberId: orgConfig.self?.member_id, selectedSkillIds,
+      });
+
     const body = formatInboundForC4(
       { type: replyConvType, id: replyConvId, name: groupName },
       { displayName: senderName, id: msg.sender_id || msg.message?.sender_id },
@@ -1251,11 +1302,14 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
         orgId: orgConfig.org_id, orgName: orgConfig.org_name,
         receipt: receiptFacts(msg),
         preferredConnectors: connectorPreferenceOf(msg),
+        preferredSkills,
         wfRef: workflowRefOf(msg),
+        answerDepth: answerDepthOf(msg),
         systemSender: isSystemSender(msg)
           ? { memberId: msg.sender_id || msg.message?.sender_id }
           : undefined,
         senderMember: senderMemberFrom(msg),
+        deliverySession: delivery?.session,
       },
     );
 
@@ -1265,7 +1319,9 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     // input (smart mode, not @-ed) is noted for send.js's guard. An
     // interaction receipt arrives in the read-only system DM but is answered
     // in the card's conversation, so its run is shown there, anchored on the card.
-    const run = shouldRegisterRun({ enabled: activity.enabled, convType, decision })
+    // A rerouted message is handled in its delivery session, which does not
+    // reply in this conversation, so no run is opened for it (it would never end).
+    const run = !delivery && shouldRegisterRun({ enabled: activity.enabled, convType, decision })
       ? activity.registerRun({
         orgId: orgConfig.org_id,
         conversationId: replyTarget.redirected ? replyConvId : msg.conversation_id,
@@ -1282,12 +1338,25 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
 
     registerConvOrg(msg.conversation_id, orgConfig.org_id, convRecordFields(conv));
     if (replyConvId !== msg.conversation_id) registerConvOrg(replyConvId, orgConfig.org_id, convRecordFields(replyConv));
-    const result = await forwardInbound(endpoint, run ? run.marker + body : body, inboundPriority(msg), caps);
+    const result = await forwardInbound(endpoint, run ? run.marker + body : body, inboundPriority(msg), caps, delivery?.session);
+    // Skills used (OPENM-1396): a turn Core surely never got (not_stored,
+    // no_group, failed with c4-receive never started) is dropped; any other
+    // outcome (sent, stored, or unsure: uncertain / unknown / failed) keeps
+    // it — an unsure one that never ran ends unreported after
+    // TURN_END_WAIT_MS. The session group it went to tells the reporter which
+    // session log to read (multi-session Core).
+    if (skillTurn) {
+      if (forwardDropsSkillTurn(result.outcome, result)) dropSkillTurn(sourceMessageId);
+      else {
+        const group = skillTurnSessionGroup(result, CHANNEL);
+        if (group) noteSkillTurnSessionGroup(sourceMessageId, group);
+      }
+    }
     if (result.outcome === 'sent' || result.outcome === 'stored') {
       // Stored but reported as an error: Core has the message, so it is handled
       // like a success (nothing shown, nothing resent).
       if (run) activity.confirmRun(run.runId, result.stdout);
-      log(`fwd [${orgConfig.slug}] ${convType} ${msg.conversation_id} msg=${msg.id} seq=${msg.seq}${result.sessionGroup ? ` group=${result.sessionGroup}` : ''}${result.outcome === 'stored' ? ' (stored, reported failed)' : ''}`);
+      log(`fwd [${orgConfig.slug}] ${convType} ${msg.conversation_id} msg=${msg.id} seq=${msg.seq}${result.sessionGroup ? ` group=${result.sessionGroup}` : ''}${delivery && result.sessionGroup === delivery.session ? ` (${delivery.via})` : ''}${result.outcome === 'stored' ? ' (stored, reported failed)' : ''}`);
       markRead(orgConfig, msg.conversation_id, msg.seq);
       return;
     }
@@ -2351,20 +2420,20 @@ function periodicSync() {
     // not smuggled out early by the periodic tick.
     reportAgentOnlineWhenReady(orgConfig).catch(e =>
       warn(`[${slug}] periodic online-report failed: ${e.message}`));
-    ensureMarketClient(orgConfig).catch(e =>
-      warn(`[${slug}] periodic market-client check failed: ${e.message}`));
   }
 }
 
-const ensureMarketClient = createMarketClientEnsurer({ loadConfig, getForOrg, postForOrg, apiPath, log, warn });
+// Embedded market module (src/market), run as a forked child. Machine-wide
+// (one per host), shared by all orgs. Started once the org pool boots.
+const marketSupervisor = createMarketSupervisor({ log, warn });
+// A fresh self-hosted install has no self.member_id until the first token
+// exchange writes it back; the module exits 78 without it (#359 R1 P2).
+onMemberIdWriteBack(() => marketSupervisor.retryConfig('self.member_id was written back'));
 
-// Machine-wide (one market client per host), shared by all orgs.
 const marketSync = createMarketSyncController({
   log,
   warn,
-  onClientMissing: () => Promise.all([...activeOrgConfigs.values()].map((orgConfig) =>
-    ensureMarketClient(orgConfig).catch(e =>
-      warn(`[${orgConfig.slug}] market-client check failed: ${e.message}`)))),
+  runSync: () => marketSupervisor.requestSync(),
 });
 
 // Metrics reporting — read from zylos-dashboard, push to cws-core, every 60s.
@@ -2765,6 +2834,7 @@ if (orgs.length === 0) {
 } else {
   log(`booting WS pool: ${orgs.length} org(s) enabled`);
   activity.start();
+  marketSupervisor.start();
   // OPENM-936: keep the persisted owner-DM endpoint fresh so C4 pruning
   // cannot lose it (also refreshed on demand when a notice arrives).
   const refreshImOwner = () => refreshOwnerEndpoint().catch(() => {});
@@ -2823,6 +2893,10 @@ watchConfig((next) => {
       ownerUpdates += 1;
     }
   }
+  // A token exchange in another process (e.g. the CLI) writes self.member_id
+  // back to config.json without notifying this one; the file watcher is how
+  // the market module leaves 'config-error' then (#359 R2 P3-1).
+  if (hasSelfMemberId(next)) marketSupervisor.retryConfig('config.json changed');
   log(
     `config reloaded — applied access updates to ${accessUpdates} org(s), ` +
     `owner updates to ${ownerUpdates} org(s); ` +
@@ -2846,7 +2920,11 @@ function shutdown(signal) {
     );
   }
   activeReactions.clear();
-  Promise.allSettled(removals).then(() => {
+  // The market child gets SIGTERM, then SIGKILL after 3 s. Reaction
+  // removals are HTTP calls with no timeout of their own, so the whole wait
+  // is capped at 4.5 s to stay inside pm2's 5 s kill_timeout.
+  settleWithin([...removals, marketSupervisor.stop()]).then(({ timedOut }) => {
+    if (timedOut) warn('shutdown cleanup hit the 4.5 s deadline; exiting anyway');
     for (const c of wsClients) { try { c.ws.stop(); } catch {} }
     for (const l of inboxLedgers) { try { l.stop(); } catch {} }
     log('shutdown complete');
@@ -2949,6 +3027,10 @@ if (config.channelLiveness?.enabled !== false) {
     delay: CHANNEL_LIVENESS_INITIAL_DELAY_MS,
   });
 }
+// OPENM-1396: report each registered Web DM turn's skills after its turn_end.
+if (skillUsageEnabled) {
+  tasks.register('skill-usage', skillUsage.tick, SKILL_USAGE_TICK_MS, { delay: SKILL_USAGE_TICK_MS });
+}
 if (taskInventoryEnabled) {
   const reportTaskInventory = createTaskInventoryReporter(activeOrgConfigs, {
     log, warn,
@@ -2967,6 +3049,7 @@ tasks.start('connect-result-resend');
 tasks.start('frame-metrics');
 tasks.start('write-confirm-expiry');
 tasks.start('owner-config-sync');
+if (skillUsageEnabled) tasks.start('skill-usage');
 if (config.metricsReport?.enabled !== false) tasks.start('metrics-report');
 metricsReadinessTrigger?.start();
 if (config.channelLiveness?.enabled !== false) tasks.start('channel-liveness');

@@ -45,17 +45,16 @@ handles it in code (never forwarded to the model):
 
 - Accepted only when `agent_member_id` is this Agent and `request_id` is a
   non-empty id; other fields are ignored, `reason` is only logged.
-- Runs `~/zylos/bin/market-client sync --wait 5` (fixed path and argv, no
-  shell, `$ZYLOS_DIR` honoured). Nothing from the frame is executed or passed on.
+- Asks the embedded market module (a child process of the bridge) over IPC to
+  run one poll round now. Nothing from the frame is executed or passed on.
 - Deduped by `request_id` (last 256 ids, 10 minutes). The first request runs at
   once; requests during a run, or within 2 s after it, queue one follow-up run.
-- Exit 0 and 4 (client service busy, request handed over) are success; any
-  other exit is a warning. A missing binary runs the market-client install
-  check at once instead of waiting for the 5-minute cycle.
+- When the module is not running (guarded, crashed, or no org configured) the
+  request is only logged; the supervisor owns restarts.
 - Every WebSocket open triggers one sync through the same queue, since pushes
   sent while the Agent was offline are not redelivered.
 
-The client's own 5-minute poll remains the fallback.
+The module's own 5-minute poll remains the fallback.
 
 ## Development
 
@@ -121,6 +120,16 @@ unhealthy status or login history. The existing maximum wait still permits
 reporting after an explicit health failure. An explicitly absent single session
 does not fail open. Multi mode needs no session belonging to the current launch. No new
 configuration, watcher, cache or persistent state is added.
+
+## Skill-usage reporting
+
+**Off by default in this fork.** Set `"skillUsage": {"enabled": true}` in
+`config.json` to enable collection and reporting. The bridge reports `source_message_id`,
+`reply_message_id`, `complete` and `skill_ids` to the org's cws-core
+`PUT /api/v1/agents/{member_id}/skill-usage` endpoint. A `local:<dir>` skill ID
+contains the local skill directory name, which may identify a customer; keep
+this feature disabled unless that disclosure is acceptable for the deployment.
+When disabled, the bridge does not register skill turns or start the reporter.
 
 ## Scheduled-task inventory
 
