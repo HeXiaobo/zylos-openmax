@@ -37,6 +37,7 @@ import { WsClient, createDeduper } from './lib/ws.js';
 import { resolveInboundContent } from './lib/inbound-content.js';
 import { formatInboundForC4, formatEndpoint, newClientMsgId } from './lib/message.js';
 import { isSystemSender, senderMemberFrom, inboundPriority } from './lib/system-message.js';
+import { deliverySessionOf } from './lib/delivery-session.js';
 import {
   handleImOwnerNotice, createDedup, refreshOwnerEndpoint, IM_OWNER_NOTICE_TYPE,
 } from './lib/im-owner-notice.js';
@@ -408,8 +409,8 @@ function conversationEndpointOf(conv, conversationId) {
   return conv ? endpointOfRecord(conv) : endpointOf(lookupConvRecord(conversationId));
 }
 
-function forwardInbound(endpoint, body, priority, caps) {
-  return forwardToC4({ channel: CHANNEL, endpoint, content: body, priority, caps }, { log, warn });
+function forwardInbound(endpoint, body, priority, caps, deliveryGroup) {
+  return forwardToC4({ channel: CHANNEL, endpoint, content: body, priority, caps, deliveryGroup }, { log, warn });
 }
 
 // =============================================================================
@@ -1233,6 +1234,16 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       displayContent = labels.join(' ') + (text ? ' ' + text : '');
     }
 
+    // Delivery session (#372): a System Member message may name the session
+    // group it is delivered to (a `delivery` context item; TEMPORARILY also the
+    // `[wf-butler` title). Only on a multi-session Core and only when every
+    // check in delivery-session.js passes; the endpoint is unchanged, so the
+    // reply address still belongs to this conversation's group. An interaction
+    // receipt answered on its card is never rerouted.
+    const delivery = replyTarget.redirected
+      ? undefined
+      : deliverySessionOf(msg, { text, caps, config: config.delivery });
+
     const body = formatInboundForC4(
       { type: replyConvType, id: replyConvId, name: groupName },
       { displayName: senderName, id: msg.sender_id || msg.message?.sender_id },
@@ -1263,6 +1274,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
           ? { memberId: msg.sender_id || msg.message?.sender_id }
           : undefined,
         senderMember: senderMemberFrom(msg),
+        deliverySession: delivery?.session,
       },
     );
 
@@ -1272,7 +1284,9 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     // input (smart mode, not @-ed) is noted for send.js's guard. An
     // interaction receipt arrives in the read-only system DM but is answered
     // in the card's conversation, so its run is shown there, anchored on the card.
-    const run = shouldRegisterRun({ enabled: activity.enabled, convType, decision })
+    // A rerouted message is handled in its delivery session, which does not
+    // reply in this conversation, so no run is opened for it (it would never end).
+    const run = !delivery && shouldRegisterRun({ enabled: activity.enabled, convType, decision })
       ? activity.registerRun({
         orgId: orgConfig.org_id,
         conversationId: replyTarget.redirected ? replyConvId : msg.conversation_id,
@@ -1289,12 +1303,12 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
 
     registerConvOrg(msg.conversation_id, orgConfig.org_id, convRecordFields(conv));
     if (replyConvId !== msg.conversation_id) registerConvOrg(replyConvId, orgConfig.org_id, convRecordFields(replyConv));
-    const result = await forwardInbound(endpoint, run ? run.marker + body : body, inboundPriority(msg), caps);
+    const result = await forwardInbound(endpoint, run ? run.marker + body : body, inboundPriority(msg), caps, delivery?.session);
     if (result.outcome === 'sent' || result.outcome === 'stored') {
       // Stored but reported as an error: Core has the message, so it is handled
       // like a success (nothing shown, nothing resent).
       if (run) activity.confirmRun(run.runId, result.stdout);
-      log(`fwd [${orgConfig.slug}] ${convType} ${msg.conversation_id} msg=${msg.id} seq=${msg.seq}${result.sessionGroup ? ` group=${result.sessionGroup}` : ''}${result.outcome === 'stored' ? ' (stored, reported failed)' : ''}`);
+      log(`fwd [${orgConfig.slug}] ${convType} ${msg.conversation_id} msg=${msg.id} seq=${msg.seq}${result.sessionGroup ? ` group=${result.sessionGroup}` : ''}${delivery && result.sessionGroup === delivery.session ? ` (${delivery.via})` : ''}${result.outcome === 'stored' ? ' (stored, reported failed)' : ''}`);
       markRead(orgConfig, msg.conversation_id, msg.seq);
       return;
     }

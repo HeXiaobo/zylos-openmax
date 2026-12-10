@@ -9,7 +9,10 @@
  * - The session group comes from the endpoint (src/lib/session-group.js), so
  *   it always matches what `scripts/session-group.js` answers for a reply.
  *   An endpoint that cannot be mapped is not sent at all (never to the overall
- *   `openmax` group): the user gets TRY_LATER.
+ *   `openmax` group): the user gets TRY_LATER. The one exception is a platform
+ *   message that declares its delivery session (#372, delivery-session.js):
+ *   it goes to that group, while its endpoint, and so the reply owner, stays
+ *   the endpoint's group.
  * - Core's error text is written for the agent, never for the OpenMax user:
  *   users only ever see TRY_LATER or MAYBE_LOST; the raw text stays in the logs.
  * - c4-receive is killed after C4_RECEIVE_TIMEOUT_MS (30s, as before). A
@@ -24,7 +27,7 @@ import fs from 'fs';
 import path from 'path';
 import { zylosDir } from './sandbox.js';
 import { execFile } from 'child_process';
-import { sessionGroupFromEndpoint } from './session-group.js';
+import { isValidSessionGroup, sessionGroupFromEndpoint } from './session-group.js';
 
 export const TRY_LATER = '暂时无法接收这条消息，请稍后再试。\n'
   + "Sorry, I couldn't take this message right now. Please try again later.";
@@ -166,6 +169,11 @@ export function conversationKindPending(caps, record, stored) {
  * @param {string} msg.content - the C4 body
  * @param {number} [msg.priority]
  * @param {{sessionGroup:boolean}} msg.caps - readInboundCaps() of this message
+ * @param {string} [msg.deliveryGroup] - session group the message asked for
+ *   (delivery-session.js deliverySessionOf). Used as `--session-group` instead
+ *   of the endpoint's group, only on a Core that takes `--session-group`; the
+ *   endpoint is still mapped first (an unmappable one is refused as before)
+ *   and is passed unchanged, so replies stay with the endpoint's group.
  * @param {object} [opts]
  * @param {function} [opts.log] / [opts.warn]
  * @param {function} [opts.execFileImpl] - test hook (child_process.execFile)
@@ -177,7 +185,7 @@ export function conversationKindPending(caps, record, stored) {
  *   `notice` is the text to show the user (TRY_LATER / MAYBE_LOST), null when
  *   nothing should be shown ('sent', 'stored').
  */
-export async function forwardToC4({ channel, endpoint, content, priority, caps }, {
+export async function forwardToC4({ channel, endpoint, content, priority, caps, deliveryGroup }, {
   log = () => {}, warn = () => {}, execFileImpl = execFile, receivePath = getC4ReceivePath(),
   timeoutMs = C4_RECEIVE_TIMEOUT_MS, retryDelayMs = SPAWN_RETRY_DELAY_MS,
 } = {}) {
@@ -189,6 +197,10 @@ export async function forwardToC4({ channel, endpoint, content, priority, caps }
       // Never fall back to the overall group: that would mix this conversation into it.
       warn(`No session group for endpoint, not sending to C4: ${err.message}`);
       return { outcome: 'no_group', notice: TRY_LATER };
+    }
+    if (deliveryGroup) {
+      if (isValidSessionGroup(deliveryGroup)) sessionGroup = deliveryGroup;
+      else warn(`Invalid delivery session group ${JSON.stringify(String(deliveryGroup).slice(0, 64))}, using ${sessionGroup}`);
     }
   }
   const args = [receivePath, ...buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup })];

@@ -7,9 +7,12 @@
  *
  *   - type     what the item is (connectors, workflow, quote, forwarded, or
  *              another type; only those four are read here, plus phase 2's
- *              `priority`, read by system-message.js, and `answer-depth`,
- *              read by answer-depth.js);
- *   - source   who attached it, stamped by cws-comm (not read here);
+ *              `priority`, read by system-message.js, `answer-depth`,
+ *              read by answer-depth.js, and `delivery`, read by
+ *              delivery-session.js);
+ *   - source   who attached it, stamped by cws-comm (`platform` for a System
+ *              Member); kept on the parsed item, read only by
+ *              delivery-session.js (the `delivery` item must be `platform`);
  *   - audience who it is for (`agent` | `ui` | `server`); only `agent` items
  *              are read for the Agent;
  *   - attrs    a flat map of scalar values;
@@ -110,7 +113,9 @@ function metadataOf(msg) {
  * Every well-formed item of `metadata.context` on a fetched message (top-level
  * `metadata`, or the nested `message.metadata` envelope — same lookup as the
  * other metadata readers), at most MAX_CONTEXT_ITEMS. Each item is
- * `{ type, audience, attrs, data? }`. A missing or malformed context gives [];
+ * `{ type, audience, attrs, source?, data? }` (`source` only when it is a
+ * non-empty string of at most MAX_CONTEXT_ATTR_CODE_POINTS code points). A
+ * missing or malformed context gives [];
  * a malformed item, attribute or data is dropped on its own.
  */
 export function contextItemsFrom(msg) {
@@ -122,6 +127,8 @@ export function contextItemsFrom(msg) {
     if (typeof raw.type !== 'string' || !NAME_RE.test(raw.type)) continue;
     if (!AUDIENCES.has(raw.audience)) continue;
     const item = { type: raw.type, audience: raw.audience, attrs: readAttrs(raw.attrs) };
+    if (typeof raw.source === 'string' && raw.source
+      && [...raw.source].length <= MAX_CONTEXT_ATTR_CODE_POINTS) item.source = raw.source;
     const data = readData(raw.data, raw.type);
     if (data !== undefined) item.data = data;
     out.push(item);
