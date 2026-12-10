@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Sandbox control notices.** OpenMax enqueues controls through Core's `c4-control.js` with `--no-ack-suffix`. Sandbox control delivery requires a Core build that includes [zylos-core #1886](https://github.com/zylos-ai/zylos-core/pull/1886).
 - **Owner notices and control routing (#379).** In sandbox mode, OpenMax sends owner IM notices through the Core owner notice API with the existing deduplication and retry schedule. Older gateways without the route produce a warning and no retry. Browser domain and connection authorization notices target the originating organization's owner DM agent session. Outside the sandbox, a failed lookup or enqueue falls back to Origin. Single-session sandbox control delivery depends on Core #1879.
 
 ### Added
