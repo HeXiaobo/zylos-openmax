@@ -26,7 +26,7 @@ const res = (status, body = {}) => ({ ok: status >= 200 && status < 300, status,
  * Dashboard stand-in: `routes` maps "METHOD path" to a response, a function
  * returning one, or an Error to throw. Unlisted requests fail the test.
  */
-function harness({ routes = {}, launch = LAUNCH, version = '1.0.5', now } = {}) {
+function harness({ routes = {}, launch = LAUNCH, version = '1.0.5', now, namespace } = {}) {
   const calls = [];
   const launches = [];
   const warns = [];
@@ -52,6 +52,7 @@ function harness({ routes = {}, launch = LAUNCH, version = '1.0.5', now } = {}) 
     },
     now: now || (() => clock.t),
     warn: (m) => warns.push(m),
+    ...(namespace ? { namespace } : {}),
   });
   return { launcher, calls, launches, warns, clock };
 }
@@ -64,6 +65,39 @@ const PUT = `PUT ${groupApiPath(GROUP, '/config')}`;
 test('group path encodes the namespaced name', () => {
   assert.equal(groupApiPath(GROUP), `/api/groups/openmax%3Agroup-${G}`);
   assert.equal(groupApiPath(`dm-${D}:topic-${T}`, '/actions/start'), `/api/groups/openmax%3Adm-${D}%3Atopic-${T}/actions/start`);
+});
+
+test('namespace comes from Core (#387/#389): GET, start, repair config and PUT all use it', async () => {
+  const NS = 'openmax-2';
+  const at = (suffix = '') => groupApiPath(GROUP, suffix, NS);
+  assert.equal(at(), `/api/groups/openmax-2%3Agroup-${G}`);
+  let asked = 0;
+  const h = harness({
+    namespace: async () => { asked += 1; return NS; },
+    routes: {
+      [`GET ${at()}`]: res(404),
+      [`POST ${at('/actions/start')}`]: res(200, { ok: true, result: 'no_capacity' }),
+      [`GET ${at()}?include=config`]: res(200, { config: { model: { ok: true, data: { runtime: 'claude', desired: { mode: 'default' }, running: { status: 'not_running' } } } } }),
+      [`PUT ${at('/config')}`]: res(200, { ok: true }),
+    },
+  });
+  await h.launcher.prepare(GROUP, EP);
+  await h.launcher.prepare(GROUP, EP);
+  assert.deepEqual(h.calls.map((c) => `${c.method} ${c.path}`), [
+    `GET ${at()}`, `POST ${at('/actions/start')}`, `GET ${at()}?include=config`, `PUT ${at('/config')}`,
+  ]);
+  assert.ok(h.calls.every((c) => !c.path.includes('openmax%3A')));
+  const n = asked;
+  await h.launcher.prepare(GROUP, EP);
+  assert.equal(asked, n, 'a cached group asks nothing, not even the namespace');
+});
+
+test('namespace lookup that throws or answers empty falls back to openmax', async () => {
+  for (const namespace of [async () => { throw new Error('c4-db down'); }, async () => '']) {
+    const h = harness({ namespace, routes: { [GET]: res(200) } });
+    await h.launcher.prepare(GROUP, EP);
+    assert.deepEqual(h.calls.map((c) => c.path), [groupApiPath(GROUP)]);
+  }
 });
 
 test('core version gate: 1.0.5 and later only', () => {

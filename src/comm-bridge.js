@@ -443,6 +443,8 @@ function getGroupLauncher() {
     dashboard,
     dashboardPort: () => getDashboardPort(),
     readCoreVersion: () => readCoreVersion(),
+    // Core assigns this component's namespace (#387/#389); never `openmax:` + name.
+    namespace: () => coreSessionGroups.namespace(),
     log, warn,
     // The Agent's own read of the conversation's model (cws-core
     // get-agent-conversation-model-config); `launch` is only for the Agent itself.

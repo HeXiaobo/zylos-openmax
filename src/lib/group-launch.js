@@ -6,12 +6,14 @@
  * c4-receive, on a multi-session Core only. For a group this process has not
  * seen yet:
  *
- *   1. GET /api/groups/openmax%3A<G> on the local Dashboard. 200: the group
+ *   1. GET /api/groups/<ns>%3A<G> on the local Dashboard (<ns> is the
+ *      namespace Core assigned to this component, usually `openmax`; asked
+ *      from Core, never hard-coded, see core-session-group.js). 200: the group
  *      exists, remember it, nothing else. 404: a new group. Anything else:
  *      deliver as today.
  *   2. New group: read the conversation's launch model from cws-core (the
  *      Agent's own GET …/conversations/{C}/model-config, field `launch`).
- *   3. With a launch model, POST /api/groups/openmax%3A<G>/actions/start
+ *   3. With a launch model, POST /api/groups/<ns>%3A<G>/actions/start
  *      {model, effort} (zylos-core >= 1.0.5, PR #1825: the override and the
  *      start marker are committed together, so the first round runs it).
  *      accepted / already_running: done. Anything else: fall back.
@@ -42,12 +44,17 @@
  * request is bounded (Dashboard client timeout, cws-core LAUNCH_TIMEOUT_MS).
  *
  * Out of scope: `sub-<S>` app sub-conversations (Workflows etc., owner Q9:
- * keep as is), single-session Cores, Cores below 1.0.5. A Dashboard key
+ * keep as is), single-session Cores, Cores below 1.0.5, and a message
+ * rerouted to a declared delivery session (#372, e.g. `svc-wf-butler`):
+ * forwardToC4 does not call prepare for it, because that session is shared by
+ * many conversations and must not take one conversation's launch model. The
+ * next ordinary message of the same conversation is prepared as usual. A Dashboard key
  * without the groups.* permissions (403) or a Dashboard without the start
  * route (404 / 405) turns the feature off for the rest of the process.
  */
 import { parseEndpoint } from './message.js';
 import { compareCoreVersions } from './core-version.js';
+import { FALLBACK_NAMESPACE } from './core-session-group.js';
 
 /** The first zylos-core with POST /api/groups/:id/actions/start {model, effort} (#1825). */
 export const START_WITH_MODEL_MIN_CORE_VERSION = '1.0.5';
@@ -61,8 +68,8 @@ export const IDLE_REPAIR_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const IDLE_RETRY_MS = 60 * 1000;
 /** Re-read the installed Core version at most this often. */
 export const CORE_VERSION_TTL_MS = 60 * 1000;
-/** Core's namespace for this component's session groups. */
-export const GROUP_NAMESPACE = 'openmax';
+/** Used only when Core cannot name this component's namespace (core-session-group.js FALLBACK_NAMESPACE). */
+export const GROUP_NAMESPACE = FALLBACK_NAMESPACE;
 
 const START_OK = new Set(['accepted', 'already_running']);
 
@@ -72,9 +79,9 @@ export function coreStartsWithModel(version) {
   return c !== null && c >= 0;
 }
 
-/** `/api/groups/openmax%3A<G><suffix>` */
-export function groupApiPath(localGroup, suffix = '') {
-  return `/api/groups/${encodeURIComponent(`${GROUP_NAMESPACE}:${localGroup}`)}${suffix}`;
+/** `/api/groups/<namespace>%3A<G><suffix>` */
+export function groupApiPath(localGroup, suffix = '', namespace = GROUP_NAMESPACE) {
+  return `/api/groups/${encodeURIComponent(`${namespace}:${localGroup}`)}${suffix}`;
 }
 
 /**
@@ -106,11 +113,15 @@ async function bodyOf(res) {
  * @param {(args: {conversationId: string, endpoint: string, timeoutMs: number}) => Promise<object|null>} deps.fetchLaunch
  *   cws-core model-config answer for the Agent itself; throws on failure (err.status for HTTP errors)
  * @param {() => string|null} deps.readCoreVersion
+ * @param {() => Promise<string>} [deps.namespace] - this component's Core
+ *   namespace (comm-bridge passes coreSessionGroups.namespace()); a failure or
+ *   an empty answer uses GROUP_NAMESPACE
  * @param {() => number} [deps.now]
  * @param {Function} [deps.log] / [deps.warn]
  */
 export function createGroupLauncher({
   dashboard, dashboardPort = () => undefined, fetchLaunch, readCoreVersion,
+  namespace = async () => GROUP_NAMESPACE,
   now = Date.now, log = () => {}, warn = () => {},
   launchTimeoutMs = LAUNCH_TIMEOUT_MS, repairWindowMs = REPAIR_WINDOW_MS,
   idleRepairWindowMs = IDLE_REPAIR_WINDOW_MS, idleRetryMs = IDLE_RETRY_MS,
@@ -135,6 +146,14 @@ export function createGroupLauncher({
     return coreCheck.ok;
   }
 
+  async function resolveNamespace() {
+    try {
+      const ns = await namespace();
+      if (typeof ns === 'string' && ns) return ns;
+    } catch { /* fall through */ }
+    return GROUP_NAMESPACE;
+  }
+
   async function readLaunch(conversationId, endpoint) {
     try {
       const answer = await fetchLaunch({ conversationId, endpoint, timeoutMs: launchTimeoutMs });
@@ -146,7 +165,7 @@ export function createGroupLauncher({
     }
   }
 
-  async function newGroup(group, conversationId, endpoint) {
+  async function newGroup(group, conversationId, endpoint, ns) {
     const launch = await readLaunch(conversationId, endpoint);
     if (!launch.ok) {
       warn(`launch model for ${group} unavailable (${launch.error?.message || launch.error}); starting with the default, repair on the next message`);
@@ -161,7 +180,7 @@ export function createGroupLauncher({
     const { model, effort } = launch.pair;
     let res;
     try {
-      res = await dashboard.request(dashboardPort(), 'POST', groupApiPath(group, '/actions/start'),
+      res = await dashboard.request(dashboardPort(), 'POST', groupApiPath(group, '/actions/start', ns),
         { body: { model, effort }, readBody: true });
     } catch (err) {
       warn(`start ${group} with ${model}/${effort} failed (${err?.message || err}); repair on the next message`);
@@ -183,9 +202,10 @@ export function createGroupLauncher({
   }
 
   async function check(group, conversationId, endpoint) {
+    const ns = await resolveNamespace();
     let res;
     try {
-      res = await dashboard.request(dashboardPort(), 'GET', groupApiPath(group), { readBody: true });
+      res = await dashboard.request(dashboardPort(), 'GET', groupApiPath(group, '', ns), { readBody: true });
     } catch (err) {
       warn(`session group ${group} lookup failed (${err?.message || err}); delivering as before`);
       return;
@@ -194,7 +214,7 @@ export function createGroupLauncher({
     if (res.status === 200) { known.add(group); return; }
     if (res.status === 403) { disable('Dashboard key lacks groups.read (HTTP 403)'); return; }
     if (res.status !== 404) return;
-    await newGroup(group, conversationId, endpoint);
+    await newGroup(group, conversationId, endpoint, ns);
     known.add(group);
   }
 
@@ -223,8 +243,9 @@ export function createGroupLauncher({
     if (!launch.ok) { retryLater(`launch model unavailable (${launch.error?.message || launch.error})`); return; }
     if (!launch.pair?.effort) return;
     const { model, effort } = launch.pair;
+    const ns = await resolveNamespace();
     try {
-      const res = await dashboard.request(dashboardPort(), 'GET', `${groupApiPath(group)}?include=config`, { readBody: true });
+      const res = await dashboard.request(dashboardPort(), 'GET', `${groupApiPath(group, '', ns)}?include=config`, { readBody: true });
       if (!res) { warn(`repair ${group}: no Dashboard token`); return; }
       if (res.status !== 200) {
         if (res.status >= 500) retryLater(`group config unreadable (HTTP ${res.status})`);
@@ -246,7 +267,7 @@ export function createGroupLauncher({
         waitForStop();
         return;
       }
-      const put = await dashboard.request(dashboardPort(), 'PUT', groupApiPath(group, '/config'),
+      const put = await dashboard.request(dashboardPort(), 'PUT', groupApiPath(group, '/config', ns),
         { body: { kind: 'model', runtime, model, effort, confirmed: false }, readBody: true });
       if (!put) { warn(`repair ${group}: no Dashboard token`); return; }
       if (put.status === 403) { disable('Dashboard key lacks groups.settings (HTTP 403)'); return; }
@@ -268,7 +289,9 @@ export function createGroupLauncher({
   /**
    * Prepare the session group of one inbound message. Resolves when the
    * message may be delivered; never rejects.
-   * @param {string} group - the local session-group name (without `openmax:`)
+   * Not called for a message rerouted to a declared delivery session (#372,
+   * forwardToC4): that session is shared by many conversations.
+   * @param {string} group - the local session-group name (without the namespace)
    * @param {string} endpoint - the message's reply endpoint
    */
   async function prepare(group, endpoint) {
