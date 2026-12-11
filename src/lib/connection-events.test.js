@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { handleConnectionEvent, handleConnectionEventSerialized, serializeConnectionEvent, connectionEventKey, acquireCredential, signRequestCall, isEventForMe, sendOwnerReauthDm, buildConnectionAuthorizedNotice } from './connection-events.js';
+import {
+  handleConnectionEvent, handleConnectionEventSerialized, serializeConnectionEvent, connectionEventKey,
+  acquireCredential, signRequestCall, isEventForMe, sendOwnerReauthDm, buildConnectionAuthorizedNotice,
+  enqueueOwnerSessionNotice, browserNoticeOrg,
+} from './connection-events.js';
 import { readIndex, indexPathForOrg, upsertConnection, writeCatalog, catalogPath } from './connect-store.js';
 
 // A manually-resolvable promise, to park a handler mid-flight (e.g. suspended at
@@ -17,6 +21,88 @@ function deferred() {
 // Drain all pending microtasks so a dispatched-but-not-awaited handler advances
 // to its next real await (macrotask boundary).
 const flush = () => new Promise((r) => setImmediate(r));
+
+test('browser notices require the originating organization, even with only one enabled org', () => {
+  const org = { slug: 'acme', org_id: 'org-2' };
+  assert.equal(browserNoticeOrg({ slug: 'acme', orgId: 'org-2' }, [org]), org);
+  assert.equal(browserNoticeOrg({ slug: 'other', orgId: 'org-2' }, [org]), undefined);
+  assert.equal(browserNoticeOrg({ slug: 'acme', orgId: 'org-1' }, [org]), undefined);
+});
+
+test('owner session notices resolve the triggering organization DM and accept sent or stored', async () => {
+  for (const sandboxed of [false, true]) {
+    for (const outcome of ['sent', 'stored']) {
+      const calls = [];
+      const post = async (...args) => { calls.push(args); return { id: 'owner-chat' }; };
+      const receive = async (msg) => { calls.push(msg); return { outcome }; };
+      const org = { org_id: 'org-2', owner: { member_id: 'owner-2' } };
+      const caps = { sessionGroup: true };
+      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+        sandboxed, post, receive, readCaps: () => caps,
+        enqueue: () => assert.fail('unexpected Origin fallback'),
+        warn: () => assert.fail('unexpected warning'),
+      }), true);
+      assert.deepEqual(calls, [
+        ['org-2', '/api/v1/conversations/dm', { peer_member_id: 'owner-2' }],
+        { channel: 'openmax', endpoint: 'owner-chat|type:dm', content: 'notice', caps, noReply: true },
+      ]);
+    }
+  }
+});
+
+test('owner session notices fall back only when delivery was ruled out and outside the sandbox', async () => {
+  for (const sandboxed of [false, true]) {
+    for (const stage of ['no owner', 'no DM', 'lookup error', 'not_stored', 'no_group']) {
+      const reason = `${sandboxed ? 'sandbox' : 'host'}: ${stage}`;
+      const calls = [];
+      const warnings = [];
+      const org = { org_id: 'org-2', owner: stage === 'no owner' ? undefined : { member_id: 'owner-2' } };
+      const post = async () => {
+        if (stage === 'lookup error') throw new Error('unavailable');
+        return stage === 'no DM' ? {} : { conversation_id: 'owner-chat' };
+      };
+      const receive = async () => {
+        calls.push('receive');
+        return { outcome: stage };
+      };
+      const enqueue = async (...args) => {
+        calls.push(args);
+        return true;
+      };
+      const warn = message => warnings.push(message);
+      const expectsDm = stage === 'not_stored' || stage === 'no_group';
+      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+        sandboxed, post, enqueue, receive, readCaps: () => ({ sessionGroup: false }), warn,
+      }), !sandboxed, reason);
+      assert.deepEqual(calls, [...(expectsDm ? ['receive'] : []), ...(sandboxed ? [] : [['notice', 'origin', 'label']])], reason);
+      assert.equal(warnings.length, sandboxed ? 1 : 0, reason);
+    }
+  }
+});
+
+test('owner session notices with an unconfirmed result only warn once in either mode', async () => {
+  for (const sandboxed of [false, true]) {
+    for (const outcome of ['uncertain', 'unknown', 'failed', 'throw']) {
+      let calls = 0;
+      const warnings = [];
+      const org = { org_id: 'org-2', owner: { member_id: 'owner-2' } };
+      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+        sandboxed,
+        post: async () => ({ id: 'owner-chat' }),
+        readCaps: () => ({ sessionGroup: true }),
+        receive: async () => {
+          calls += 1;
+          if (outcome === 'throw') throw new Error('unavailable');
+          return { outcome };
+        },
+        enqueue: () => assert.fail('unexpected Origin fallback'),
+        warn: message => warnings.push(message),
+      }), false, outcome);
+      assert.equal(calls, 1, outcome);
+      assert.equal(warnings.length, 1, outcome);
+    }
+  }
+});
 
 // Regression coverage for the 2026-08-04 security fix: cws-core no longer
 // accepts a client-supplied agent_member_id, and its

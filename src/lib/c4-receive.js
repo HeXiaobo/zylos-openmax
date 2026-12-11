@@ -75,7 +75,7 @@ export function readInboundCaps(receivePath = getC4ReceivePath()) {
  * (--channel / --endpoint / --content / --json / --priority).
  * @returns {string[]}
  */
-export function buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup }) {
+export function buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup, noReply = false }) {
   const args = ['--channel', channel, '--endpoint', endpoint, '--json'];
   // System events map urgent/high/normal → 1/2/3 so urgent platform messages
   // (e.g. approval unblock) jump ahead of normal chat. Omit for normal/chat so
@@ -84,6 +84,7 @@ export function buildC4ReceiveArgs({ channel, endpoint, content, priority, sessi
     args.push('--priority', String(priority));
   }
   args.push('--content', content);
+  if (noReply) args.push('--no-reply');
   if (sessionGroup) args.push('--session-group', sessionGroup);
   return args;
 }
@@ -168,6 +169,7 @@ export function conversationKindPending(caps, record, stored) {
  * @param {string} msg.endpoint - the reply endpoint (message.js formatEndpoint)
  * @param {string} msg.content - the C4 body
  * @param {number} [msg.priority]
+ * @param {boolean} [msg.noReply] - omit the stored reply address
  * @param {{sessionGroup:boolean}} msg.caps - readInboundCaps() of this message
  * @param {string} [msg.deliveryGroup] - session group the message asked for
  *   (delivery-session.js deliverySessionOf). Used as `--session-group` instead
@@ -189,7 +191,7 @@ export function conversationKindPending(caps, record, stored) {
  *   `notice` is the text to show the user (TRY_LATER / MAYBE_LOST), null when
  *   nothing should be shown ('sent', 'stored').
  */
-export async function forwardToC4({ channel, endpoint, content, priority, caps, deliveryGroup }, {
+export async function forwardToC4({ channel, endpoint, content, priority, caps, deliveryGroup, noReply = false }, {
   log = () => {}, warn = () => {}, execFileImpl = execFile, receivePath = getC4ReceivePath(),
   timeoutMs = C4_RECEIVE_TIMEOUT_MS, retryDelayMs = SPAWN_RETRY_DELAY_MS,
 } = {}) {
@@ -207,7 +209,7 @@ export async function forwardToC4({ channel, endpoint, content, priority, caps, 
       else warn(`Invalid delivery session group ${JSON.stringify(String(deliveryGroup).slice(0, 64))}, using ${sessionGroup}`);
     }
   }
-  const args = [receivePath, ...buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup })];
+  const args = [receivePath, ...buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup, noReply })];
   const group = sessionGroup ?? 'none';
   const run = () => new Promise((resolve) => {
     execFileImpl(process.execPath, args, { timeout: timeoutMs }, (error, stdout, stderr) => {

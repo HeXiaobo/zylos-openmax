@@ -159,50 +159,84 @@ test('sandbox auto-upgrade only remembers versions accepted by the host until up
   }
 });
 
-test('sandbox control posts to the host only for plain OpenMax group notices', async () => {
+test('sandbox control runs the Core CLI only for plain OpenMax group notices', async () => {
   const calls = [];
   const warnings = [];
   const group = 'openmax:dm-example';
   const options = {
     sandboxed: true,
-    postHost: mockHost(200, { ok: true, exitCode: 0 }, calls),
-    execFile: unexpected,
+    controlPath: '/zylos/.claude/skills/comm-bridge/scripts/c4-control.js',
+    execFile: (bin, args, options, callback) => {
+      calls.push({ bin, args, options });
+      callback(null, 'Enqueued control #1', '');
+    },
     readSettings: unexpected,
     warn: (message) => warnings.push(message),
   };
   assert.equal(await enqueueControl('Notice', { ...options, group }), true);
   assert.equal(await enqueueControl(' [KEYSTROKE]Enter', { ...options, group }), false);
   assert.equal(await enqueueControl('Notice', { ...options, group: 'telegram:other' }), false);
-  assert.equal(warnings.length, 2);
+  assert.equal(await enqueueControl('Notice', options), false);
+  assert.equal(await enqueueControl('  ', { ...options, group }), false);
+  assert.equal(warnings.length, 4);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], {
-    socket: '/zylos/sock/host.sock', method: 'POST', route: '/c4/control',
-    body: { action: 'enqueue', group, content: 'Notice' },
+    bin: process.execPath,
+    args: [options.controlPath, 'enqueue', '--content', 'Notice', '--priority', '2', '--no-ack-suffix', '--group', group],
+    options: { timeout: 10_000 },
   });
+});
+
+test('sandbox control reports a CLI refusal without retrying', async () => {
+  const warnings = [];
+  let calls = 0;
+  assert.equal(await enqueueControl('Notice', {
+    sandboxed: true,
+    group: 'openmax:dm-example',
+    controlPath: '/c4-control.js',
+    execFile: (_bin, _args, _options, callback) => {
+      calls += 1;
+      callback(new Error('CLI refused'), '', 'Error [CROSS_CHANNEL_FORBIDDEN]');
+    },
+    readSettings: unexpected,
+    warn: (message) => warnings.push(message),
+  }), false);
+  assert.equal(calls, 1);
+  assert.deepEqual(warnings, ['failed to enqueue control control: Error [CROSS_CHANNEL_FORBIDDEN]']);
 });
 
 test('sandbox control follows the namespace Core assigned to the component', async () => {
   const calls = [];
   const options = {
     sandboxed: true, namespace: 'openmax-2',
-    postHost: mockHost(200, { ok: true, exitCode: 0 }, calls),
-    execFile: unexpected, readSettings: unexpected,
+    controlPath: '/c4-control.js',
+    execFile: (_bin, args, _options, callback) => {
+      calls.push(args);
+      callback(null);
+    },
+    readSettings: unexpected,
   };
   assert.equal(await enqueueControl('Notice', { ...options, group: 'openmax:dm-example' }), false);
   assert.equal(await enqueueControl('Notice', { ...options, group: 'openmax-2:dm-example' }), true);
-  assert.deepEqual(calls.map((call) => call.body.group), ['openmax-2:dm-example']);
+  assert.deepEqual(calls, [[
+    options.controlPath, 'enqueue', '--content', 'Notice', '--priority', '2',
+    '--no-ack-suffix', '--group', 'openmax-2:dm-example',
+  ]]);
 });
 
-test('sandbox owner notices skip host attribution and retry work', async () => {
-  const logs = [];
+test('sandbox owner notices use the host socket without host address lookup', async () => {
+  const calls = [];
   const probe = tSpy();
   assert.equal(await refreshOwnerEndpoint({ sandboxed: true, readRows: probe, loadConfig: probe }), null);
   assert.equal(await handleImOwnerNotice({ event_id: 'example', text: 'Notice' }, {
     sandboxed: true, resolveEndpoint: probe, send: probe, setTimer: probe,
-    log: (message) => logs.push(message),
-  }), 'no_address');
+    postHost: mockHost(200, { ok: true }, calls),
+  }), 'sent');
   assert.equal(probe.calls, 0);
-  assert.equal(logs.length, 1);
+  assert.deepEqual(calls, [{
+    socket: '/zylos/sock/host.sock', route: '/c4/owner-notice', method: 'POST',
+    body: { text: 'Notice' },
+  }]);
 });
 
 function tSpy() {

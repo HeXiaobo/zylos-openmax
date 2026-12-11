@@ -199,6 +199,18 @@ test('prepare: only a missing public URL notifies the session; core errors and m
   assert.equal(notices.length, 0);
 });
 
+test('prepare: a missing public URL forwards the triggering organization to the notice callback', async () => {
+  const notices = [];
+  const env = makeEnv({
+    relay: async () => { throw Object.assign(new Error('missing'), { code: PUBLIC_URL_MISSING }); },
+    onNoPublicDomain: meta => { notices.push(meta); return true; },
+  });
+  await env.connector.handleCommand(ORG, frame('prepare'));
+  assert.deepEqual(notices.map(({ slug, orgId }) => ({ slug, orgId })), [
+    { slug: ORG.slug, orgId: ORG.org_id },
+  ]);
+});
+
 test('prepare: the no-public-URL notice is rate-limited after successful enqueue', async () => {
   let t = Date.parse('2026-11-17T12:00:00Z');
   const results = [false, true, true, true];
