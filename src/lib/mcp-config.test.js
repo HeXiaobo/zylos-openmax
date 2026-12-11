@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import {
@@ -772,23 +775,73 @@ test('upsertMcpServer (codex, stdio): 无 token 时非密 env 仍以 --env 传�
 
 // --- runtime=codex + http ----------------------------------------------------
 
-test('upsertMcpServer (codex, http+header/bearer): FAIL-LOUD — {ok:false} 且零 CLI 调用（不写坏配置、不拆已有 server）', async () => {
-  const { calls, execFile } = recordingExec();
-  const warns = [];
-  const res = await upsertMcpServer(
-    { id: 'conn-1', slug: 'linear' },
-    { connector_kind: 'mcp', access_token: 'tok-123', token_type: 'bearer',
-      mcp_server: { transport: 'remote_http', server_url: 'https://mcp.linear.app/rpc' } },
-    { execFile, cwd: '/w', clientType: 'codex', warn: (m) => warns.push(m) },
-  );
-  // codex cannot persist a header/bearer credential for call-time use → refuse,
-  // registering nothing, BEFORE any CLI call (crucially: no `codex mcp remove`
-  // that would tear down an existing working server).
-  assert.equal(res.ok, false);
-  assert.equal(res.reason, 'codex-http-header-auth-unsupported');
-  assert.equal(calls.length, 0, 'ZERO CLI calls — no remove, no add');
-  assert.ok(warns.length > 0, 'must warn about the unsupported path');
-  assert.ok(warns.every((l) => !l.includes('tok-123')), 'warn log leaked the token');
+const httpConnection = { id: 'conn-1', slug: 'linear' };
+const httpName = 'openmax-linear-conn-1';
+const httpUrl = 'https://example.invalid/mcp';
+const headerConfig = (token) => ({
+  access_token: token,
+  token_type: 'bearer',
+  mcp_server: { transport: 'remote_http', server_url: httpUrl },
+});
+
+async function codexConfigFixture(t, initial = '', beforeExec = () => {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'openmax-codex-mcp-'));
+  const oldHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = dir;
+  t.after(async () => {
+    if (oldHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = oldHome;
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const configPath = path.join(dir, 'config.toml');
+  await fs.writeFile(configPath, initial, { mode: 0o644 });
+  const read = () => fs.readFile(configPath, 'utf8');
+  const calls = [];
+  const logs = [];
+  const execFile = async (file, args) => {
+    assert.equal(file, 'codex');
+    const [, op, name, , url] = args;
+    calls.push(args);
+    const override = await beforeExec(op, name, configPath);
+    if (override) return override;
+    const config = await read();
+    const table = new RegExp(`^\\[mcp_servers\\.${name}\\]\\n[^[]*`, 'm');
+    if (op === 'get') {
+      const line = config.match(table)?.[0].match(/^http_headers = \{ (.*) \}$/m)?.[1] || '';
+      const pairs = line.matchAll(/("(?:[^"\\]|\\.)*") = ("(?:[^"\\]|\\.)*")/g);
+      const headers = Object.fromEntries(Array.from(pairs, ([, key, value]) => [JSON.parse(key), JSON.parse(value)]));
+      return { stdout: JSON.stringify({ transport: { http_headers: headers } }) };
+    }
+    const remaining = config.replace(table, '');
+    await fs.writeFile(configPath, op === 'add' ? `${remaining}[mcp_servers.${name}]\nurl = "${url}"\n` : remaining);
+    return {};
+  };
+  const collect = (message) => logs.push(message);
+  const deps = { cwd: dir, execFile, clientType: 'codex', log: collect, warn: collect };
+  const upsert = (acquire, conn = httpConnection) => upsertMcpServer(conn, acquire, deps);
+  const remove = (conn) => removeMcpServer(conn, deps);
+  return { read, calls, logs, upsert, remove, configPath };
+}
+
+test('upsertMcpServer (codex, http): registers bearer auth and keeps config private', async (t) => {
+  const fixture = await codexConfigFixture(t);
+  assert.deepEqual(await fixture.upsert(headerConfig('first-fake')), { ok: true, name: httpName });
+  assert.deepEqual(fixture.calls, [
+    ['mcp', 'remove', httpName],
+    ['mcp', 'add', httpName, '--url', httpUrl],
+    ['mcp', 'get', httpName, '--json'],
+  ]);
+  assert.equal(await fixture.read(), `[mcp_servers.${httpName}]\nhttp_headers = { "Authorization" = "Bearer first-fake" }\nurl = "${httpUrl}"\n`);
+  assert.equal((await fs.stat(fixture.configPath)).mode & 0o777, 0o600);
+  assert.doesNotMatch(fixture.logs.join('\n'), /first-fake/);
+});
+
+test('upsertMcpServer (codex, http): replaces the previous token on refresh', async (t) => {
+  const fixture = await codexConfigFixture(t);
+  assert.equal((await fixture.upsert(headerConfig('first-fake'))).ok, true);
+  assert.equal((await fixture.upsert(headerConfig('rotated-fake'))).ok, true);
+  assert.match(await fixture.read(), /"Authorization" = "Bearer rotated-fake"/);
+  assert.doesNotMatch(await fixture.read(), /first-fake/);
 });
 
 test('upsertMcpServer (codex, http): query 型 token 随 URL，不产生 --bearer-token-env-var', async () => {
@@ -805,55 +858,100 @@ test('upsertMcpServer (codex, http): query 型 token 随 URL，不产生 --beare
   assert.ok(!add.args.includes('--bearer-token-env-var'));
 });
 
-// P1' — codex http FAIL-LOUD also covers headers arriving via raw_config /
-// headers_template (spec.headers), not only auth-derived headers.
-
-test('upsertMcpServer (codex, http): raw_config wrapper 携带 Authorization 头 → FAIL-LOUD，零 CLI', async () => {
-  const { calls, execFile } = recordingExec();
-  const warns = [];
-  const res = await upsertMcpServer(
-    { id: 'c-lin', slug: 'linear' },
-    {
-      connector_kind: 'mcp',
-      // wrapper form (mcp-config.test.js:320-330): headers inline in raw_config, no access_token
-      raw_config: { mcpServers: { linear: { type: 'http', url: 'https://mcp.linear.app/sse', headers: { Authorization: 'Bearer sk-INLINE' } } } },
-    },
-    { execFile, cwd: '/w', clientType: 'codex', warn: (m) => warns.push(m) },
-  );
-  assert.equal(res.ok, false);
-  assert.equal(res.reason, 'codex-http-header-auth-unsupported');
-  assert.equal(calls.length, 0, 'header-bearing raw_config must trigger ZERO codex CLI calls (no remove, no add)');
-  assert.ok(warns.length > 0 && warns.every((l) => !l.includes('sk-INLINE')), 'warn must fire and not leak the inline header');
+test('upsertMcpServer (codex, http): preserves unrelated config byte for byte', async (t) => {
+  const existing = '# Keep this comment\nmodel = "other"\n\n[mcp_servers.other]\nurl = "https://other.invalid"\nhttp_headers = { "X-Other" = "other-fake" }\n';
+  const fixture = await codexConfigFixture(t, existing);
+  assert.equal((await fixture.upsert(headerConfig('new-fake'))).ok, true);
+  assert.equal((await fixture.read()).split(`[mcp_servers.${httpName}]`)[0], existing);
 });
 
-test('upsertMcpServer (codex, http): raw_config bare 形态携带 Authorization 头 → FAIL-LOUD，零 CLI', async () => {
-  const { calls, execFile } = recordingExec();
-  const res = await upsertMcpServer(
-    { id: 'c-x', slug: 'x' },
-    {
-      connector_kind: 'mcp',
-      raw_config: { type: 'http', url: 'https://mcp.example/rpc', headers: { Authorization: 'Bearer sk-BARE' } },
-    },
-    { execFile, cwd: '/w', clientType: 'codex' },
-  );
-  assert.equal(res.ok, false);
-  assert.equal(res.reason, 'codex-http-header-auth-unsupported');
-  assert.equal(calls.length, 0);
+test('upsertMcpServer (codex, http): handles write, CLI, and readback failures without exposing secrets', async (t) => {
+  for (const failure of ['add', 'write', 'get', 'wrong key']) {
+    await t.test(failure, async (t) => {
+      const fixture = await codexConfigFixture(t, '', (op) => {
+        if (op === failure) throw new Error('fake-bearer fake-custom');
+        if (op === 'add' && failure === 'write') return {};
+        if (op === 'get' && failure === 'wrong key') {
+          return { stdout: '{"transport":{"http_headers":{"X-Api-Key":"fake-custom","Wrong":"fake-bearer"}}}' };
+        }
+      });
+      const acquire = headerConfig('fake-bearer');
+      acquire.mcp_server.headers_template = { 'X-Api-Key': 'fake-custom' };
+      const result = await fixture.upsert(acquire);
+      const reason = failure === 'add'
+        ? 'codex mcp add failed: *** ***'
+        : 'codex-http-headers-write-failed';
+      assert.deepEqual(result, { ok: false, reason });
+      const expectedOps = ['remove', 'add'];
+      if (failure === 'get' || failure === 'wrong key') expectedOps.push('get');
+      assert.deepEqual(fixture.calls.map((args) => args[1]), [...expectedOps, 'remove']);
+      assert.equal(await fixture.read(), '');
+      assert.doesNotMatch(JSON.stringify([result, fixture.logs]), /fake-bearer|fake-custom/);
+    });
+  }
 });
 
-test('upsertMcpServer (codex, http): headers_template 携带 X-Api-Key（非密自定义头）→ FAIL-LOUD，零 CLI', async () => {
-  const { calls, execFile } = recordingExec();
-  const res = await upsertMcpServer(
-    { id: 'c-k', slug: 'keyed' },
-    {
-      connector_kind: 'mcp',
-      mcp_server: { transport: 'remote_http', server_url: 'https://k.example/mcp', headers_template: { 'X-Api-Key': 'abc' } },
+test('upsertMcpServer (codex, http): concurrent connections wait through the first readback', async (t) => {
+  let markReadback;
+  const firstReadback = new Promise((resolve) => { markReadback = resolve; });
+  let releaseReadback;
+  const holdReadback = new Promise((resolve) => { releaseReadback = resolve; });
+  const secondName = 'openmax-linear-conn-2';
+  const revoked = { slug: 'linear', id: 'old' };
+  const revokedName = 'openmax-linear-old';
+  const existing = `[mcp_servers.${revokedName}]\nurl = "${httpUrl}"\nhttp_headers = { "Authorization" = "Bearer old-fake" }\n`;
+  const fixture = await codexConfigFixture(t, existing, async (op, name) => {
+    if (op === 'get' && name === httpName) {
+      markReadback();
+      await holdReadback;
+    }
+  });
+  const first = fixture.upsert(headerConfig('first-fake'));
+  const second = fixture.upsert(headerConfig('second-fake'), { ...httpConnection, id: 'conn-2' });
+  let removal;
+  try {
+    await Promise.race([firstReadback, first.then(() => assert.fail('first mount returned before readback'))]);
+    removal = fixture.remove(revoked);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(fixture.calls.map((args) => args[2]), [httpName, httpName, httpName]);
+  } finally {
+    releaseReadback();
+    await Promise.all([first, second, removal]);
+  }
+  assert.deepEqual(await first, { ok: true, name: httpName });
+  assert.deepEqual(await second, { ok: true, name: secondName });
+  assert.deepEqual(await removal, { ok: true, name: revokedName });
+  assert.match(await fixture.read(), /conn-1\]\nhttp_headers = \{ "Authorization" = "Bearer first-fake" \}/);
+  assert.match(await fixture.read(), /conn-2\]\nhttp_headers = \{ "Authorization" = "Bearer second-fake" \}/);
+  assert.doesNotMatch(await fixture.read(), /openmax-linear-old|old-fake/);
+});
+
+test('upsertMcpServer (claude, http): redacts raw and JSON-escaped custom headers in errors', async () => {
+  const value = 'synthetic-"key"';
+  const escaped = JSON.stringify(value).slice(1, -1);
+  const warnings = [];
+  const result = await upsertMcpServer(httpConnection, {
+    raw_config: { type: 'http', url: httpUrl, headers: { 'X-Api-Key': value } },
+  }, {
+    clientType: 'claude',
+    warn: (line) => warnings.push(line),
+    execFile: async (_file, args) => {
+      if (args[1] === 'add-json') throw new Error(`failed with ${value} (${escaped})`);
     },
-    { execFile, cwd: '/w', clientType: 'codex' },
-  );
-  assert.equal(res.ok, false);
-  assert.equal(res.reason, 'codex-http-header-auth-unsupported');
-  assert.equal(calls.length, 0, 'a custom header codex cannot express must also fail loud');
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /failed with \*\*\* \(\*\*\*\)/);
+  assert.equal(warnings.length, 1);
+  assert.ok(!warnings[0].includes(value) && !warnings[0].includes(escaped));
+});
+
+test('upsertMcpServer (codex, http): escapes TOML header keys and values', async (t) => {
+  const fixture = await codexConfigFixture(t);
+  const acquire = headerConfig('quote"slash\\line\ncontrol\x7f');
+  acquire.mcp_server.headers_template = { 'X-"Example': 'synthetic' };
+  assert.equal((await fixture.upsert(acquire)).ok, true);
+  const escaped = String.raw`http_headers = { "X-\"Example" = "synthetic", "Authorization" = "Bearer quote\"slash\\line\ncontrol\u007f" }`;
+  assert.ok((await fixture.read()).includes(escaped));
 });
 
 test('upsertMcpServer (codex, http): 完全无头无 auth → 仍走 codex mcp add --url（不误伤）', async () => {
