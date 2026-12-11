@@ -587,21 +587,31 @@ export async function sendOwnerReauthDm(orgConfig, info = {}, { post = postForOr
 
 export async function enqueueOwnerSessionNotice(orgConfig, content, label, {
   enqueue, receive = forwardToC4, readCaps = readInboundCaps, post = postForOrg,
-  sandboxed = isSandboxed(), warn = () => {}, prepareGroup,
+  sandboxed = isSandboxed(), warn = () => {}, prepareGroup, registerConv = () => {},
 } = {}) {
   let reason = 'owner unavailable';
   let conversationId;
+  let conv;
   const ownerId = orgConfig?.owner?.member_id;
   if (orgConfig?.org_id && ownerId) {
     reason = 'owner DM unavailable';
     try {
-      const conv = await post(orgConfig.org_id, apiPath('/conversations/dm'), { peer_member_id: ownerId });
+      conv = await post(orgConfig.org_id, apiPath('/conversations/dm'), { peer_member_id: ownerId });
       conversationId = conv?.id || conv?.conversation_id;
     } catch {
       // The owner DM can be unavailable while the organization is disconnected.
     }
   }
   if (conversationId) {
+    // Record the owner DM's organization before delivery, as inbound
+    // messages do, so the launch step can read this conversation's model on a
+    // multi-organization Agent (comm-bridge passes registerConvOrg). A failure
+    // here only costs the launch model, never the notice.
+    try {
+      registerConv(conversationId, orgConfig.org_id, conv);
+    } catch (err) {
+      warn(`Owner session notice ${label}: conversation organization not recorded: ${err?.message || err}`);
+    }
     let outcome;
     try {
       const caps = readCaps();

@@ -207,6 +207,7 @@ function notifyOwnerSession(orgConfig, content, label) {
     // notice is the first message of the owner DM group, the group starts with
     // the conversation's launch model instead of the default (#382).
     prepareGroup: (sessionGroup, ep) => getGroupLauncher().prepare(sessionGroup, ep),
+    registerConv: (conversationId, orgId, conv) => registerConvOrg(conversationId, orgId, convRecordFields(conv)),
     warn,
   });
 }
