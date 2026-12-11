@@ -1,6 +1,6 @@
 /**
  * MCP connector sink (Route A) — materialize a cws-connect `connector_kind="mcp"`
- * connection into a live LOCAL Claude Code MCP server the agent's runtime can use.
+ * connection into a local MCP registration for the agent's runtime.
  *
  * Route A means the agent connects to the remote MCP server DIRECTLY (cws-connect
  * is not on the tools/list · tools/call path); the platform only authorizes the
@@ -61,6 +61,7 @@
  */
 
 import { execFile as execFileCb } from 'child_process';
+import { randomUUID } from 'crypto';
 import { promisify } from 'util';
 import fs from 'fs';
 import path from 'path';
@@ -542,17 +543,7 @@ const claudeAdapter = {
  *   - http + query-located token: `codex mcp add <name> --url <URL>` where the
  *     token already rides inside <URL> as a query param — codex persists the URL,
  *     so the credential survives to call time — fully supported.
- *   - http carrying ANY header: INTENTIONALLY UNSUPPORTED (deferred). This covers
- *     both a header/bearer-located credential AND a non-secret custom header (e.g.
- *     X-Api-Key) arriving via raw_config / headers_template. codex http has no flag
- *     for arbitrary headers, and its only auth flag (`--bearer-token-env-var <ENV>`)
- *     persists just the env var NAME, read from codex's OWN runtime env at MCP-call
- *     time — which we cannot populate for later codex sessions from here. Emitting a
- *     bare `--url` would SILENTLY DROP the header and register an unauthenticatable
- *     server. So the caller FAILS LOUD in its pre-CLI validation phase (registers
- *     nothing, zero CLI calls) rather than ship a broken config — real runtime-env
- *     injection is a follow-up. This adapter therefore never sees a header-bearing
- *     http spec (spec.headers is always empty by the time it reaches here).
+ *   - HTTP headers are persisted after add because the CLI has no header flag.
  *   - remove: `codex mcp remove <name>`.
  */
 const codexAdapter = {
@@ -560,6 +551,8 @@ const codexAdapter = {
   file: 'codex',
   mountOp: 'add',
   removeOp: 'remove',
+  sharedConfigLock: true,
+  headerWriteFailure: 'codex-http-headers-write-failed',
   buildMountPlan(spec) {
     const args = ['mcp', 'add', spec.name];
     if (spec.transport === 'stdio') {
@@ -572,13 +565,27 @@ const codexAdapter = {
     }
     // http (also covers sse/ws-over-http): just the URL. A query-located token
     // already rides inside spec.url (built by buildMcpServerJson) and codex
-    // persists the URL verbatim. A header/bearer-located credential never reaches
-    // this adapter — upsertMcpServer rejects it up front (see the doc above).
+    // persists the URL verbatim. The sink writes any headers after this call.
     args.push('--url', spec.url);
     return { args };
   },
   buildRemovePlan(name) {
     return { args: ['mcp', 'remove', name] };
+  },
+  async persistHeaders({ cwd, name, headers, run }) {
+    const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+    const configPath = path.resolve(cwd, home, 'config.toml');
+    await writeHttpHeaders(configPath, name, headers);
+
+    // stdout can contain plaintext credentials. Compare only the header names.
+    const { stdout } = await run(['mcp', 'get', name, '--json']);
+    const actual = JSON.parse(stdout).transport?.http_headers;
+    const expected = Object.keys(headers);
+    if (!actual || typeof actual !== 'object' || Array.isArray(actual) ||
+        Object.keys(actual).length !== expected.length ||
+        !expected.every((key) => Object.hasOwn(actual, key))) {
+      throw new Error('Codex MCP headers failed verification');
+    }
   },
 };
 
@@ -589,9 +596,41 @@ function adapterFor(clientType) {
   return ADAPTERS[clientType] || claudeAdapter;
 }
 
+// Different connections can share one config even when their events run in parallel.
+let configQueue = Promise.resolve();
+function withConfigLock(adapter, operation) {
+  if (!adapter.sharedConfigLock) return operation();
+  const result = configQueue.then(operation);
+  configQueue = result.catch(() => {});
+  return result;
+}
+
+function tomlString(value) {
+  return JSON.stringify(String(value)).replace(/\x7f/g, '\\u007f');
+}
+
+async function writeHttpHeaders(configPath, name, headers) {
+  const config = await fs.promises.readFile(configPath, 'utf8');
+  // The CLI emits this literal table name for our sanitized server name.
+  const table = new RegExp(`^\\[mcp_servers\\.${name}\\][ \\t]*(\\r?\\n)`, 'gm');
+  const matches = [...config.matchAll(table)];
+  if (matches.length !== 1) throw new Error('Expected one Codex MCP table');
+  const [match] = matches;
+  const offset = match.index + match[0].length;
+  const entries = Object.entries(headers).map(([key, value]) => `${tomlString(key)} = ${tomlString(value)}`);
+  const updated = `${config.slice(0, offset)}http_headers = { ${entries.join(', ')} }${match[1]}${config.slice(offset)}`;
+  const temporaryPath = `${configPath}.${randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(temporaryPath, updated, { flag: 'wx', mode: 0o600 });
+    await fs.promises.chmod(temporaryPath, 0o600);
+    await fs.promises.rename(temporaryPath, configPath);
+  } finally {
+    await fs.promises.unlink(temporaryPath).catch(() => {});
+  }
+}
+
 /**
- * Register/refresh a connection's MCP server in the agent's local Claude Code
- * config via the UNIFIED `claude mcp add-json` path. Idempotent: removes any
+ * Register/refresh a connection's MCP server in the active runtime. Idempotent: removes any
  * same-named server first (so a token refresh cleanly replaces the old one),
  * then adds. Best-effort — returns { ok:false, reason } instead of throwing.
  *
@@ -617,6 +656,7 @@ export async function upsertMcpServer(conn, acquireResponse, deps = {}) {
   // The FINAL assembled mount URL, captured before the exec so the catch block can
   // scrub a query-located token that lives in the URL itself (see urlQuerySecrets).
   let mountUrl;
+  let headerSecrets = [];
   try {
     const mcp = acquireResponse && acquireResponse.mcp_server;
     // raw_config may ride on mcp_server (preferred) or at the response root.
@@ -654,37 +694,40 @@ export async function upsertMcpServer(conn, acquireResponse, deps = {}) {
       return { ok: false, reason: 'no-mcp-server' };
     }
 
-    // FAIL LOUD (deferred capability): the codex http adapter can only express a
-    // bare `--url` — it CANNOT carry ANY HTTP header (an Authorization/bearer
-    // credential OR a non-secret custom header like X-Api-Key). codex only stores
-    // the bearer-token ENV VAR NAME and reads its value from its own runtime env,
-    // which we can't populate for later sessions from here, and it has no flag for
-    // arbitrary headers at all. So a remote-http config that carries headers —
-    // whether the header comes from the injected credential (spec.auth.location
-    // === 'header') OR from raw_config / headers_template (already assembled into
-    // spec.headers by buildMcpServerJson) — would be SILENTLY DROPPED, registering
-    // an unauthenticatable server. Refuse here in the PRE-CLI phase — BEFORE the
-    // remove-then-add — so we run ZERO CLI calls and never tear down an existing
-    // working server. (codex stdio and codex http+query-token — token rides in the
-    // URL, spec.headers empty — still work.)
-    const hasHeaders = spec.headers && typeof spec.headers === 'object' && Object.keys(spec.headers).length > 0;
-    if (clientType === 'codex' && spec.transport === 'http'
-        && ((spec.auth && spec.auth.location === 'header') || hasHeaders)) {
-      warn(`[mcp-config] upsert skipped conn=${connId}: codex remote http cannot carry headers (auth or custom) — unsupported (deferred), refusing to register a broken server`);
-      return { ok: false, reason: 'codex-http-header-auth-unsupported' };
-    }
-
+    headerSecrets = Object.values(spec.headers).flatMap((value) => [
+      String(value), tomlString(value).slice(1, -1), JSON.stringify(String(value)).slice(1, -1),
+    ]);
+    const persistHeaders = adapter.persistHeaders && !isStdio && Object.keys(spec.headers).length > 0;
     const mount = adapter.buildMountPlan(spec);
     mountUrl = spec.url; // capture for failure-path redaction (query token in URL)
-
-    // Remove-then-add so a refresh replaces the prior credential cleanly (a bare
-    // add of an existing name can be rejected). The remove is best-effort — a
-    // first-time add has nothing to remove.
-    try {
-      await execFile(adapter.file, adapter.buildRemovePlan(name).args, { cwd, timeout: timeoutMs });
-    } catch { /* no prior server registered — fine */ }
-
-    await execFile(adapter.file, mount.args, { cwd, timeout: timeoutMs });
+    const run = (args) => execFile(adapter.file, args, { cwd, timeout: timeoutMs });
+    const remove = adapter.buildRemovePlan(name).args;
+    const failure = await withConfigLock(adapter, async () => {
+      try {
+        await run(remove);
+      } catch { /* first-time registration has nothing to remove */ }
+      let added = false;
+      try {
+        await run(mount.args);
+        added = true;
+        if (persistHeaders) {
+          await adapter.persistHeaders({ cwd, name, headers: spec.headers, run });
+        }
+      } catch (error) {
+        if (!persistHeaders) throw error;
+        try {
+          await run(remove);
+        } catch {
+          warn(`[mcp-config] MCP rollback failed (${adapter.clientType}) conn=${connId}`);
+        }
+        if (!added) throw error;
+        return adapter.headerWriteFailure;
+      }
+    });
+    if (failure) {
+      warn(`[mcp-config] upsertMcpServer failed conn=${connId}: ${failure}`);
+      return { ok: false, reason: failure };
+    }
     // NEVER log the payload — it carries the injected credential (env value / header /
     // URL query). Name + type + command-or-host + cwd only (host = url with any
     // query stripped).
@@ -699,13 +742,14 @@ export async function upsertMcpServer(conn, acquireResponse, deps = {}) {
     // won't catch the encoded value otherwise). encodeURIComponent is per-char, so
     // encodeURIComponent(token) is always a substring of the encoded URL value.
     // Secrets to scrub: the access_token (raw + URL-encoded) AND any query-string
-    // value in the FINAL assembled URL — a query token can live in the URL even
-    // when access_token is empty (e.g. a raw_config url already carrying ?key=…).
+    // value in the final assembled URL and all header values (including escaped
+    // forms). Raw config can contain credentials even without an access_token.
     const tok = acquireResponse && acquireResponse.access_token;
     const secrets = [...new Set([
       ...(tok ? [String(tok), encodeURIComponent(String(tok))] : []),
       ...urlQuerySecrets(mountUrl),
-    ])];
+      ...headerSecrets,
+    ])].sort((a, b) => b.length - a.length);
     const reason = safeExecFailure(adapter.clientType, adapter.mountOp, e, secrets);
     warn(`[mcp-config] upsertMcpServer failed conn=${connId}: ${reason}`);
     return { ok: false, reason };
@@ -735,7 +779,9 @@ export async function removeMcpServer(conn, deps = {}) {
   const adapter = adapterFor(clientType);
   try {
     const name = mcpServerName(conn && conn.slug, connId);
-    await execFile(adapter.file, adapter.buildRemovePlan(name).args, { cwd, timeout: timeoutMs });
+    await withConfigLock(adapter, () => execFile(
+      adapter.file, adapter.buildRemovePlan(name).args, { cwd, timeout: timeoutMs },
+    ));
     log(`[mcp-config] MCP server removed (${adapter.clientType}) name=${name} cwd=${cwd}`);
     return { ok: true, name };
   } catch (e) {

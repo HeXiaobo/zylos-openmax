@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
-import { createDefaultReadinessGate } from './agent-readiness.js';
+import { createDefaultReadinessGate, READINESS_DEFAULTS } from './agent-readiness.js';
 import { createChannelLivenessReporter } from './channel-liveness-reporter.js';
 import { checkForUpdates } from './auto-upgrade.js';
 import { getDashboardPort } from './dashboard-address.js';
@@ -159,50 +159,84 @@ test('sandbox auto-upgrade only remembers versions accepted by the host until up
   }
 });
 
-test('sandbox control posts to the host only for plain OpenMax group notices', async () => {
+test('sandbox control runs the Core CLI only for plain OpenMax group notices', async () => {
   const calls = [];
   const warnings = [];
   const group = 'openmax:dm-example';
   const options = {
     sandboxed: true,
-    postHost: mockHost(200, { ok: true, exitCode: 0 }, calls),
-    execFile: unexpected,
+    controlPath: '/zylos/.claude/skills/comm-bridge/scripts/c4-control.js',
+    execFile: (bin, args, options, callback) => {
+      calls.push({ bin, args, options });
+      callback(null, 'Enqueued control #1', '');
+    },
     readSettings: unexpected,
     warn: (message) => warnings.push(message),
   };
   assert.equal(await enqueueControl('Notice', { ...options, group }), true);
   assert.equal(await enqueueControl(' [KEYSTROKE]Enter', { ...options, group }), false);
   assert.equal(await enqueueControl('Notice', { ...options, group: 'telegram:other' }), false);
-  assert.equal(warnings.length, 2);
+  assert.equal(await enqueueControl('Notice', options), false);
+  assert.equal(await enqueueControl('  ', { ...options, group }), false);
+  assert.equal(warnings.length, 4);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], {
-    socket: '/zylos/sock/host.sock', method: 'POST', route: '/c4/control',
-    body: { action: 'enqueue', group, content: 'Notice' },
+    bin: process.execPath,
+    args: [options.controlPath, 'enqueue', '--content', 'Notice', '--priority', '2', '--no-ack-suffix', '--group', group],
+    options: { timeout: 10_000 },
   });
+});
+
+test('sandbox control reports a CLI refusal without retrying', async () => {
+  const warnings = [];
+  let calls = 0;
+  assert.equal(await enqueueControl('Notice', {
+    sandboxed: true,
+    group: 'openmax:dm-example',
+    controlPath: '/c4-control.js',
+    execFile: (_bin, _args, _options, callback) => {
+      calls += 1;
+      callback(new Error('CLI refused'), '', 'Error [CROSS_CHANNEL_FORBIDDEN]');
+    },
+    readSettings: unexpected,
+    warn: (message) => warnings.push(message),
+  }), false);
+  assert.equal(calls, 1);
+  assert.deepEqual(warnings, ['failed to enqueue control control: Error [CROSS_CHANNEL_FORBIDDEN]']);
 });
 
 test('sandbox control follows the namespace Core assigned to the component', async () => {
   const calls = [];
   const options = {
     sandboxed: true, namespace: 'openmax-2',
-    postHost: mockHost(200, { ok: true, exitCode: 0 }, calls),
-    execFile: unexpected, readSettings: unexpected,
+    controlPath: '/c4-control.js',
+    execFile: (_bin, args, _options, callback) => {
+      calls.push(args);
+      callback(null);
+    },
+    readSettings: unexpected,
   };
   assert.equal(await enqueueControl('Notice', { ...options, group: 'openmax:dm-example' }), false);
   assert.equal(await enqueueControl('Notice', { ...options, group: 'openmax-2:dm-example' }), true);
-  assert.deepEqual(calls.map((call) => call.body.group), ['openmax-2:dm-example']);
+  assert.deepEqual(calls, [[
+    options.controlPath, 'enqueue', '--content', 'Notice', '--priority', '2',
+    '--no-ack-suffix', '--group', 'openmax-2:dm-example',
+  ]]);
 });
 
-test('sandbox owner notices skip host attribution and retry work', async () => {
-  const logs = [];
+test('sandbox owner notices use the host socket without host address lookup', async () => {
+  const calls = [];
   const probe = tSpy();
   assert.equal(await refreshOwnerEndpoint({ sandboxed: true, readRows: probe, loadConfig: probe }), null);
   assert.equal(await handleImOwnerNotice({ event_id: 'example', text: 'Notice' }, {
     sandboxed: true, resolveEndpoint: probe, send: probe, setTimer: probe,
-    log: (message) => logs.push(message),
-  }), 'no_address');
+    postHost: mockHost(200, { ok: true }, calls),
+  }), 'sent');
   assert.equal(probe.calls, 0);
-  assert.equal(logs.length, 1);
+  assert.deepEqual(calls, [{
+    socket: '/zylos/sock/host.sock', route: '/c4/owner-notice', method: 'POST',
+    body: { text: 'Notice' },
+  }]);
 });
 
 function tSpy() {
@@ -250,7 +284,41 @@ test('sandbox readiness stays unknown when the gateway is unavailable', async ()
   assert.equal((await gate.evaluate()).reason, 'core_version_unknown');
 });
 
-test('sandbox channel liveness maps Dashboard service statuses without running PM2', async () => {
+test('sandbox readiness with a forbidden Dashboard probe permits fail-open at the wait cap', { timeout: 1000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { maxWaitMs } = READINESS_DEFAULTS;
+  const gate = createDefaultReadinessGate({
+    options: () => ({ poll_ms: maxWaitMs }),
+    sandboxed: true,
+    env: { HOME: '/nonexistent', ZYLOS_DIR: '/nonexistent' },
+    async fetch(url) {
+      if (url === 'http://127.0.0.1:18765/api/instance') {
+        return Response.json({ versions: { zylos: { installed: '1.1.0-beta.4' } } });
+      }
+      assert.equal(url, 'http://127.0.0.1:18765/api/health/ready');
+      return Response.json({ error: 'forbidden' }, { status: 403 });
+    },
+  });
+
+  let pendingVerdict;
+  const firstWait = new Promise(resolve => {
+    pendingVerdict = gate.waitUntilReady({ onWait: resolve });
+  });
+  const initial = await firstWait;
+  assert.equal(initial.reason, 'dashboard_unavailable');
+  assert.equal(initial.detail.http_status, 403);
+  assert.equal(initial.waitedMs, 0);
+
+  t.mock.timers.tick(maxWaitMs);
+  const verdict = await pendingVerdict;
+  assert.equal(verdict.ready, false);
+  assert.equal(verdict.reason, 'dashboard_unavailable');
+  assert.equal(verdict.waitedMs, maxWaitMs);
+  assert.equal(verdict.timedOut, true);
+  assert.equal(verdict.failOpenAllowed, true);
+});
+
+test('sandbox channel liveness reports a null status offline alongside online services', async () => {
   const puts = [];
   const dashboardClient = createDashboardClient({
     sandboxed: true,
@@ -259,7 +327,7 @@ test('sandbox channel liveness maps Dashboard service statuses without running P
       return Response.json({
         services: { online: 1, total: 2, channels: [
           { service: 'zylos-lark', status: 'online' },
-          { service: 'zylos-telegram', status: 'stopped' },
+          { service: 'zylos-telegram', status: null },
         ] },
       });
     },
@@ -277,12 +345,36 @@ test('sandbox channel liveness maps Dashboard service statuses without running P
   assert.equal(byType.get('discord'), false);
 });
 
+test('sandbox channel liveness reports all channels offline when Dashboard lists no channels', async () => {
+  const puts = [];
+  const dashboardClient = createDashboardClient({
+    sandboxed: true,
+    async fetch(url) {
+      assert.equal(url, 'http://127.0.0.1:18765/api/instance');
+      return Response.json({ services: { total: 1, channels: [] } });
+    },
+  });
+  const report = createChannelLivenessReporter(new Map([['org', { org_id: 'org', self: { member_id: 'agent' } }]]), {
+    sandboxed: true, dashboardClient, readPm2Statuses: unexpected, warn: unexpected,
+    putForOrg: async (_org, _route, payload) => puts.push(payload),
+    apiPath: route => route,
+  });
+  await report();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].channels.length, 13);
+  assert.ok(puts[0].channels.every(({ online }) => online === false));
+});
+
 test('sandbox channel liveness suppresses all-offline reports when observations are unavailable', async () => {
   const warnings = [];
   const replies = [
     () => Response.json({}),
     () => Response.json({ services: { total: 2, channels: null } }),
     () => Response.json({ services: { total: 0, channels: [{ service: 'zylos-lark', status: 'online' }] } }),
+    () => Response.json({ services: { total: 2, channels: [
+      { service: '', status: null },
+      { service: 'zylos-lark', status: 'online' },
+    ] } }),
     () => { throw new Error('offline'); },
   ];
   const dashboardClient = createDashboardClient({ sandboxed: true, fetch: async () => replies.shift()() });
@@ -292,7 +384,8 @@ test('sandbox channel liveness suppresses all-offline reports when observations 
     warn: message => warnings.push(message),
     putForOrg: async () => { puts++; },
   });
-  for (let attempt = 0; attempt < 4; attempt++) await report();
+  const attempts = replies.length;
+  for (let attempt = 0; attempt < attempts; attempt++) await report();
   assert.equal(replies.length, 0);
   assert.equal(puts, 0);
   assert.equal(warnings.length, 1);

@@ -1376,6 +1376,55 @@ New `conn.invoke` params:
    `confirm`, `required: true`, `allow_other: false`, options `确认执行` /
    `取消` — and `meta`) and `instruction`. Put all writes of one task in one
    call, so they go on one card.
+   The params of the actions that need confirmation are stored on this host
+   by digest, in ONE place: `confirm-params.json` beside
+   `pending-questions.json` (mode 0600, compact JSON). The card record keeps
+   only the digests, and neither the card (whose text lands in C4) nor
+   `comm.pending` / `comm.answered` ever shows the params. An entry follows
+   the cards that reference it: it is dropped once no card still in use
+   (unanswered, stale, or inside its execution window; at most 30 days)
+   references it, and an entry prepared for a card that was never sent is
+   dropped on the next write after 1 hour. One action's params over 64 KB, or all of one
+   prepare over 256 KB → 413 `PARAMS_TOO_LARGE` and no card: tell the user the
+   change is too large and split it into smaller batches, each confirmed on
+   its own. Params that look like they carry a credential are not stored
+   (`params_not_stored`, `warning`); the card is still made, and after the
+   tap you re-supply exactly the same params yourself. Looked for: key names
+   whose last part names a credential (token, secret, password / passwd /
+   pwd / pass, passphrase, passcode, auth, oauth, authorization, cookie,
+   credential(s), jwt, signature, sig, hmac, pin, otp, dsn, `sessionid`, and
+   `api_key` / `client_key` / `access_key` / `AccountKey`-style keys; case,
+   separators, camelCase and full-width letters ignored) with a value other
+   than empty / true / false / null. Any other key ending in token is a
+   credential too, except the exact Lark / Feishu resource tokens
+   (`app_token`, `obj_token`, `page_token`, `next_page_token`, `file_token`,
+   `folder_token`, `node_token`, `wiki_token`, `doc_token`, `sheet_token`,
+   `spreadsheet_token`, `table_token`, `base_token`, `minute_token`, … and
+   their plurals), cursors (`sync_token`, `continuation_token`) and counts
+   (`max_tokens`, `input_tokens`, `max_output_tokens`, `budget_tokens`, …), which are
+   stored, as are `session_id`, `auth_required`, `signing_date`;
+   `slack_app_token`, `upload_token` are not. Also: name / value pairs
+   `{name|key|header, value|content}` (a `content` only when it is one
+   word, not body text, except for Authorization / Proxy-Authorization /
+   Cookie / Set-Cookie) and header tuples `[name, value]` with
+   such a name; values the shared secret detectors flag (text-redact /
+   activity privacy: inline `Authorization:` / `Cookie:` headers, Bearer /
+   Basic, JWT, PEM keys, GitHub / GitLab / Slack / `sk-` / Google `AIza` /
+   AWS `AKIA…` tokens, `password=` and other secret `key=value`, URLs with
+   `user:password@` or a secret query parameter) plus Stripe `sk_live_…`,
+   Slack `xapp-…`, Azure `AccountKey=`, and a value that is only
+   `Bearer|Basic|Token|Digest <credential-looking word>` ("Token ring" is
+   prose); JSON or base64-encoded text inside a string is checked the same
+   way; nesting deeper than 20 levels counts as credential-like.
+   `reconfirmOf: "<card id>"` builds the re-confirmation card for a stale tap
+   (step 4): only for a card the requester confirmed more than 30 minutes
+   after it was sent and that is not used up (else 400 `not_stale`). Same
+   actions — rebuilt from the stored params when `actions` is omitted (400
+   `params_missing` when some are not stored: pass the original `actions`
+   with identical params); passed `actions` must have exactly the original
+   card's digests (else 400 `digest_mismatch`) — same requester, the question
+   「这张卡发出已超过 30 分钟（发出时间 X），是否仍按以下内容执行？」 and the
+   options `继续执行` / `取消`.
 2. **Send the card**, as a `[CARD]` through the reply command (see
    comm-operations.md "Asking a question you intend to act on"). Copy `kind`,
    `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. Add a
@@ -1390,7 +1439,8 @@ New `conn.invoke` params:
    wrong: it must be a form (not a quick-reply card with `options`), with one
    `askedOf`, `answerers` exactly `[askedOf]`, no `group`, exactly one
    question keyed `confirm` (single choice, `required: true`,
-   `allow_other: false`, options exactly `["确认执行","取消"]` in that order),
+   `allow_other: false`, options exactly `["确认执行","取消"]` — or
+   `["继续执行","取消"]` on a re-confirmation card — in that order),
    and every `meta.actions[i]` carrying `app`, `action`, `connectionId`,
    `summary` and a `sha256:<hex>` `digest`. The requester must be a human
    member of the conversation (the platform refuses the send otherwise, 400). Keep the `message_id` the send prints: it
@@ -1410,8 +1460,26 @@ New `conn.invoke` params:
    member (receipt actor kind `human_member`); an Agent's tap never confirms
    (`answerer_not_human`). The
    gate uses only this record. `comm.answered` on this card writes nothing and
-   only shows it (`receiptOutcome`), so you don't need it.
-4. **Execute.** For each action on the card, in order, call
+   only shows it (`receiptOutcome`), so you don't need it. Once the
+   requester's confirm is recorded, the receipt you receive ends with one
+   line naming `conn.confirm_actions` for this card.
+4. **Read back the actions.** Run `conn.confirm_actions {"card":"<card message id>"}`.
+   It returns per action `app`, `action`, `connectionId`, `summary`,
+   `digest`, the original `params` (`params_available: false` for a card an
+   older plugin sent, or credential-bearing params: re-supply the identical
+   params yourself) and `used`; plus `sent_at` / `sent_at_local`,
+   `elapsed_minutes`, `answered_at`, `tapped_after_minutes`, `answer` and
+   `stale`, and an `instruction`.
+   - `stale: false` → execute (step 5).
+   - `stale: true` (tapped more than 30 minutes after the card was sent) → the
+     original card's actions are not released (`conn.invoke` answers
+     `stale_reconfirm_required`). Do not read the target's current state —
+     ask the requester: `conn.confirm_prepare {"reconfirmOf":"<card id>","requesterMemberId":…}`,
+     send the re-confirmation card it returns (as in step 2), end the turn.
+     继续执行 on that card → steps 4–5 with the new card id; 取消 → do
+     nothing (「已取消（未确认）」). A re-confirmation card tapped more than 30
+     minutes after it was sent is asked again the same way.
+5. **Execute.** For each action on the card, in order, call
    `conn.invoke {…same app/connectionId, action and params…, confirmation:"<card message id>", requesterMemberId}`.
    Each card action is used up when the gate passes, before the request is
    sent, so it can never authorize a second call. If a call fails (an error,
@@ -1419,24 +1487,28 @@ New `conn.invoke` params:
    actions need a new card. After every action has run or been refused, you
    may `comm.pending_clear` the card. Clearing it earlier makes the remaining
    actions fail with `card_not_found`.
-5. **Receipt** (below).
+6. **Receipt** (below).
 
-**Expiry — two 30-minute windows.**
-- **To confirm:** the requester must submit 确认执行 within 30 minutes of the card
-  being sent. A later tap is refused (`expired`).
+**Timing (OPENM-1668).**
+- **No answer deadline:** a confirmation card can be answered for as long as
+  the platform keeps it clickable (30 days). There is no expiry scan and no
+  「已取消」 notice for an unanswered card.
+- **Stale after 30 minutes:** a tap more than 30 minutes after the card was
+  sent does not release the card's actions; ask again with a
+  re-confirmation card (step 4).
 - **To execute:** after a valid tap, the card's actions may run for 30
   minutes counted from the tap, not from the send. The tap time is the one
   the bridge recorded from the system receipt, never a time you pass. So a
   tap at minute 29 still leaves 30 minutes for slow actions (e.g. large
   uploads). A `conn.invoke` more than 30 minutes after the tap is refused
   (`execution_window_expired`), and nothing is sent.
-
-Every minute the bridge marks unanswered cards older than 30 minutes as
-`expired`.
-It then sends a `[Connector Confirmation Expired]` notice (sender `System`)
-into the card's conversation, once per card. Tell the requester
-「已取消（30 分钟内未确认）」. Only the gate decides whether an action may run;
-the notice text never authorizes or blocks anything.
+- **Retention:** card records are dropped 30 days after the card was sent
+  (they hold only digests; the params in `confirm-params.json` go once no
+  card still in use references them, see `conn.confirm_prepare`). Confirmation cards are counted on their own, at most
+  200: past that, cards that can no longer lead to anything (used, stopped,
+  cancelled, execution window over) go first, then the oldest; other pending
+  questions keep their own cap of 50. A dropped card tapped later is refused as `card_not_found`: tell the
+  requester and send a new card.
 
 **External IM** (Lark, Feishu, … — no card). Only for a request that came
 from an external IM: in a Workspace conversation a card is the only
@@ -1536,7 +1608,8 @@ in plain words; never show codes.
 | `… / answerer_not_asked` | someone other than `askedOf` answered and the requester has not (only possible in a DM or on an older quick-reply confirmation card) → if the card is still open, ask the requester to answer it; if that answer closed it, `conn.confirm_prepare` again and send a new card |
 | `… / not_requester` | the card was asked of someone other than `requesterMemberId` → new card to the requester |
 | `… / not_confirmed` | the requester chose 取消 → do not execute; 「已取消（未确认）」 |
-| `… / expired` | not confirmed within 30 minutes of the card being sent → 「已过期，未执行」, new card if still wanted |
+| `… / stale_reconfirm_required` | the card was tapped more than 30 minutes after it was sent → do not execute; `conn.confirm_actions`, then `conn.confirm_prepare {reconfirmOf}` and send the re-confirmation card (继续执行 / 取消) |
+| `… / expired` | external-IM confirmation only: no accepted reply within 30 minutes of the prepare → 「已过期，未执行」, prepare and ask again if still wanted |
 | `… / execution_window_expired` | confirmed in time, but this call came more than 30 minutes after the tap → 「确认后 30 分钟内未执行，已失效」, new card if still wanted |
 | `… / action_not_listed` | app / action / connection not on the card → new card |
 | `… / digest_mismatch` | params differ from what was confirmed → send `user_message` 「参数和你确认的不一致，需要重新确认」 and a new card; never adjust params silently |

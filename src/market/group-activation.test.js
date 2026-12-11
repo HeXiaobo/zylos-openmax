@@ -904,9 +904,37 @@ test('single mode: the Origin group is the one target and the DM group of a star
   await f.write(a);
   const hold = await a.welcome(A1);
   assert.equal(hold.group, 'origin');
-  assert.equal(dmGroupId('single', null), 'origin');
-  assert.equal(dmGroupId('multi', 'c9'), 'openmax:dm-c9');
-  assert.equal(dmGroupId('multi', null), null);
+  const core = { fullGroup: async (g) => `openmax-2:${g}` };
+  assert.equal(await dmGroupId('single', null, core), 'origin');
+  assert.equal(await dmGroupId('multi', 'c9', core), 'openmax-2:dm-c9', 'the full name comes from Core');
+  assert.equal(await dmGroupId('multi', null, core), null);
+});
+
+test('starter message: the DM group is named by Core, so a namespace other than openmax is held and confirmed (#390)', async (t) => {
+  const f = await harness(t);
+  const DM2 = 'openmax-2:dm-cv-1';
+  const asked = [];
+  const sessionGroups = { fullGroup: async (g) => { asked.push(g); return `openmax-2:${g}`; } };
+  f.dash.groups.set(DM2, idle(DM2));
+  const a = f.make({ sessionGroups });
+  await f.write(a);
+  const hold = await a.welcome(A1, { conversationId: 'cv-1' });
+  assert.deepEqual(asked, ['dm-cv-1']);
+  assert.deepEqual(hold, { until: f.clock.t + CONFIRM_WAIT_MS, group: DM2 }, 'held for the running group, not sent at once');
+  assert.equal(a.welcomeHold(A1), 'held');
+  f.advance(3000);
+  f.marker(DM, [[A1, S1]]);
+  assert.equal(a.welcomeHold(A1), 'held', 'a marker under openmax: is not this group');
+  f.marker(DM2, [[A1, S1]]);
+  assert.equal(a.welcomeHold(A1), 'confirmed');
+});
+
+test('starter message: without Core c4-db.js the DM group falls back to the openmax: prefix', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(DM, idle(DM));
+  const a = f.make();
+  await f.write(a);
+  assert.deepEqual(await a.welcome(A1, { conversationId: 'cv-1' }), { until: f.clock.t + CONFIRM_WAIT_MS, group: DM });
 });
 
 test('starter message: sent at once when its DM group is not running; held while it runs until its marker shows the template', async (t) => {

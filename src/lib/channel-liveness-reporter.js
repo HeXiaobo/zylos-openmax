@@ -173,7 +173,9 @@ export function createChannelLivenessReporter(activeOrgConfigs, {
       if (!response?.ok) return null;
       const { services } = await response.json();
       if (!(services?.total > 0) || !Array.isArray(services.channels)) return null;
-      if (services.channels.some(({ service, status }) => typeof service !== 'string' || !service || typeof status !== 'string')) {
+      if (services.channels.some(({ service, status }) =>
+        typeof service !== 'string' || !service || (status !== null && typeof status !== 'string')
+      )) {
         return null;
       }
       return new Map(services.channels.map(({ service, status }) => [service, status === 'online']));
@@ -220,9 +222,9 @@ export function createChannelLivenessReporter(activeOrgConfigs, {
         ticksSinceDisabled = 0; // this tick is a re-probe attempt
       }
 
-      // An unavailable or empty snapshot cannot establish that all channels are offline.
+      // Dashboard can confirm that no channels are installed. An empty PM2 list is ambiguous.
       const byName = await (sandboxed ? readSandboxStatuses() : readPm2Statuses());
-      if (!byName || byName.size === 0) {
+      if (!byName || (!sandboxed && byName.size === 0)) {
         if (!warnedStatusUnavailable) {
           warnedStatusUnavailable = true;
           const source = sandboxed ? 'sandbox Dashboard channel statuses' : 'pm2 jlist';

@@ -15,7 +15,7 @@
  *   the endpoint's group.
  * - Core's error text is written for the agent, never for the OpenMax user:
  *   users only ever see TRY_LATER or MAYBE_LOST; the raw text stays in the logs.
- * - c4-receive is killed after C4_RECEIVE_TIMEOUT_MS (30s, as before). A
+ * - c4-receive is killed after C4_RECEIVE_TIMEOUT_MS (45s). A
  *   timeout is an unknown outcome: MAYBE_LOST, nothing resent. Only a call that
  *   never started (spawn failure) is retried, once; a stored or unknown outcome
  *   is never resent, and a rejected group is never resent without the group.
@@ -39,6 +39,11 @@ export const CARD_RETRY = '这次卡片操作暂时没能处理，请稍后重�
 
 export const C4_RECEIVE_TIMEOUT_MS = 45_000;
 export const SPAWN_RETRY_DELAY_MS = 2000;
+/**
+ * Upper bound on preparing a new session group (group-launch.js) before the
+ * message is handed to c4-receive anyway. Its own requests are bounded too.
+ */
+export const PREPARE_GROUP_TIMEOUT_MS = 20_000;
 
 /**
  * c4-receive.js of the deployment this component runs in.
@@ -75,7 +80,7 @@ export function readInboundCaps(receivePath = getC4ReceivePath()) {
  * (--channel / --endpoint / --content / --json / --priority).
  * @returns {string[]}
  */
-export function buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup }) {
+export function buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup, noReply = false }) {
   const args = ['--channel', channel, '--endpoint', endpoint, '--json'];
   // System events map urgent/high/normal → 1/2/3 so urgent platform messages
   // (e.g. approval unblock) jump ahead of normal chat. Omit for normal/chat so
@@ -84,6 +89,7 @@ export function buildC4ReceiveArgs({ channel, endpoint, content, priority, sessi
     args.push('--priority', String(priority));
   }
   args.push('--content', content);
+  if (noReply) args.push('--no-reply');
   if (sessionGroup) args.push('--session-group', sessionGroup);
   return args;
 }
@@ -160,6 +166,21 @@ export function conversationKindPending(caps, record, stored) {
   return !!caps?.sessionGroup && !record && !(stored && stored.type);
 }
 
+/** Run `fn` for at most `ms`; a throw or the deadline only calls `onSkip`. */
+async function runBounded(fn, ms, onSkip) {
+  let timer;
+  try {
+    await Promise.race([
+      Promise.resolve().then(fn),
+      new Promise((resolve) => { timer = setTimeout(() => { onSkip(`timed out after ${ms}ms`); resolve(); }, ms); }),
+    ]);
+  } catch (err) {
+    onSkip(err?.message || String(err));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Hand one inbound message to Core.
  *
@@ -168,6 +189,7 @@ export function conversationKindPending(caps, record, stored) {
  * @param {string} msg.endpoint - the reply endpoint (message.js formatEndpoint)
  * @param {string} msg.content - the C4 body
  * @param {number} [msg.priority]
+ * @param {boolean} [msg.noReply] - omit the stored reply address
  * @param {{sessionGroup:boolean}} msg.caps - readInboundCaps() of this message
  * @param {string} [msg.deliveryGroup] - session group the message asked for
  *   (delivery-session.js deliverySessionOf). Used as `--session-group` instead
@@ -180,6 +202,11 @@ export function conversationKindPending(caps, record, stored) {
  * @param {string} [opts.receivePath]
  * @param {number} [opts.timeoutMs]
  * @param {number} [opts.retryDelayMs]
+ * @param {(sessionGroup: string, endpoint: string) => Promise<void>} [opts.prepareGroup]
+ *   multi-session only: runs after the session group is known and before
+ *   c4-receive (group-launch.js: start a new group with its launch model).
+ *   Its outcome never changes delivery; it is cut off after prepareTimeoutMs.
+ * @param {number} [opts.prepareTimeoutMs]
  * @returns {Promise<{outcome:'sent'|'stored'|'not_stored'|'uncertain'|'unknown'|'failed'|'no_group',
  *   notice:string|null, stdout?:string, sessionGroup?:string, neverStarted?:true}>}
  *   `neverStarted` (only on 'failed'): neither attempt started c4-receive, so
@@ -189,9 +216,10 @@ export function conversationKindPending(caps, record, stored) {
  *   `notice` is the text to show the user (TRY_LATER / MAYBE_LOST), null when
  *   nothing should be shown ('sent', 'stored').
  */
-export async function forwardToC4({ channel, endpoint, content, priority, caps, deliveryGroup }, {
+export async function forwardToC4({ channel, endpoint, content, priority, caps, deliveryGroup, noReply = false }, {
   log = () => {}, warn = () => {}, execFileImpl = execFile, receivePath = getC4ReceivePath(),
   timeoutMs = C4_RECEIVE_TIMEOUT_MS, retryDelayMs = SPAWN_RETRY_DELAY_MS,
+  prepareGroup, prepareTimeoutMs = PREPARE_GROUP_TIMEOUT_MS,
 } = {}) {
   let sessionGroup;
   if (caps?.sessionGroup) {
@@ -202,12 +230,19 @@ export async function forwardToC4({ channel, endpoint, content, priority, caps, 
       warn(`No session group for endpoint, not sending to C4: ${err.message}`);
       return { outcome: 'no_group', notice: TRY_LATER };
     }
+    let declared = false;
     if (deliveryGroup) {
-      if (isValidSessionGroup(deliveryGroup)) sessionGroup = deliveryGroup;
+      if (isValidSessionGroup(deliveryGroup)) { sessionGroup = deliveryGroup; declared = true; }
       else warn(`Invalid delivery session group ${JSON.stringify(String(deliveryGroup).slice(0, 64))}, using ${sessionGroup}`);
     }
+    // A declared delivery group (#372, e.g. svc-wf-butler) is shared by many
+    // conversations, so it never takes this conversation's launch model.
+    if (sessionGroup && !declared && typeof prepareGroup === 'function') {
+      await runBounded(() => prepareGroup(sessionGroup, endpoint), prepareTimeoutMs,
+        (why) => warn(`session group ${sessionGroup} not prepared (${why}), delivering as before`));
+    }
   }
-  const args = [receivePath, ...buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup })];
+  const args = [receivePath, ...buildC4ReceiveArgs({ channel, endpoint, content, priority, sessionGroup, noReply })];
   const group = sessionGroup ?? 'none';
   const run = () => new Promise((resolve) => {
     execFileImpl(process.execPath, args, { timeout: timeoutMs }, (error, stdout, stderr) => {

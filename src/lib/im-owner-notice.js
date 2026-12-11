@@ -48,7 +48,7 @@
  */
 
 import fs from 'node:fs';
-import { isSandboxed, openmaxDataDir, zylosDir } from './sandbox.js';
+import { isSandboxed, openmaxDataDir, postSandboxHost, zylosDir } from './sandbox.js';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -612,10 +612,26 @@ const inFlight = new Set();
 /** Test hook. */
 export function _resetInFlight() { inFlight.clear(); }
 
+async function sendSandboxNotice(text, postHost) {
+  try {
+    const { status } = await postHost('/c4/owner-notice', { text });
+    switch (status) {
+      case 200: return 'sent';
+      case 404: return 'unsupported';
+      case 403: return 'forbidden';
+      case 400:
+      case 413: return 'invalid';
+      default: return 'failed';
+    }
+  } catch {
+    return 'failed';
+  }
+}
+
 /**
  * Handle one im_owner_notice systemEvent. Never throws.
  * Returns the outcome of the first attempt: 'sent' | 'no_address' | 'failed' |
- * 'duplicate' | 'in_flight' | 'invalid' | 'gave_up'.
+ * 'duplicate' | 'in_flight' | 'invalid' | 'unsupported' | 'forbidden' | 'gave_up'.
  *
  * The upstream push is fire-and-forget (no redelivery on a local failure), so
  * a 'failed' / 'no_address' attempt is retried locally with in-process timers
@@ -630,6 +646,7 @@ export function _resetInFlight() { inFlight.clear(); }
 export async function handleImOwnerNotice(se, {
   dedup,
   sandboxed = isSandboxed(),
+  postHost = postSandboxHost,
   resolveEndpoint = () => refreshOwnerEndpoint(),
   send = c4Send,
   log = () => {},
@@ -638,10 +655,6 @@ export async function handleImOwnerNotice(se, {
   retryDelaysMs = RETRY_DELAYS_MS,
   setTimer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
 } = {}) {
-  if (sandboxed) {
-    log('[im-owner-notice] cross-channel owner notices are disabled in sandbox');
-    return 'no_address';
-  }
   const eventId = se?.event_id ? String(se.event_id) : '';
   const text = typeof se?.text === 'string' ? se.text.trim() : '';
   if (!eventId) {
@@ -678,19 +691,27 @@ export async function handleImOwnerNotice(se, {
       const attempt = dedup ? dedup.attempt(eventId) : 1;
       let status;
       let target = null;
-      try { target = await resolveEndpoint(); } catch (e) { warn(`[im-owner-notice] resolve endpoint: ${e.message}`); }
-      if (!target) {
-        status = 'no_address';
+      if (sandboxed) {
+        status = await sendSandboxNotice(se.text, postHost);
       } else {
-        let ok = false;
-        try { ok = await send(target.channel, stripMessageParams(target.endpoint), text); } catch { ok = false; }
-        status = ok ? 'sent' : 'failed';
+        try { target = await resolveEndpoint(); } catch (e) { warn(`[im-owner-notice] resolve endpoint: ${e.message}`); }
+        if (!target) {
+          status = 'no_address';
+        } else {
+          let ok = false;
+          try { ok = await send(target.channel, stripMessageParams(target.endpoint), text); } catch { ok = false; }
+          status = ok ? 'sent' : 'failed';
+        }
       }
       log(`[im-owner-notice] event_id=${eventId} kind=${se.kind || '?'} status=${status} attempt=${attempt}/${maxAttempts}` +
         (target ? ` channel=${target.channel}` : ''));
-      if (status === 'sent') {
+      if (status === 'sent' || status === 'unsupported' || status === 'forbidden' || status === 'invalid') {
         dedup?.add(eventId);
         inFlight.delete(eventId);
+        if (status !== 'sent') {
+          const hint = status === 'unsupported' ? ' (upgrade Core to enable sandbox owner notices)' : '';
+          warn(`[im-owner-notice] event_id=${eventId} status=${status}${hint}`);
+        }
       } else if (attempt < maxAttempts) {
         const delay = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)] ?? 0;
         setTimer(run, delay);

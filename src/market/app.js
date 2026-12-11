@@ -1,6 +1,7 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ConfigError, EXIT_CONFIG, EXIT_GUARDED, loadRuntimeConfig, resolveDataDir, zylosDirOf } from './config.js';
+import { ConfigError, EXIT_CONFIG, EXIT_GUARDED, SETUP_PENDING_FILE, loadRuntimeConfig, resolveDataDir, zylosDirOf } from './config.js';
 import { checkStandaloneGuard, describeGuard, guardFailure, recordGuard } from './guard.js';
 import { CLIENT_VERSION } from './version.js';
 import { createLogger } from './logger.js';
@@ -289,7 +290,20 @@ export async function passesGuard({ dataDir, logger, guard = checkStandaloneGuar
   return false;
 }
 
-export async function main({ dataDir, guard } = {}) {
+// Finishes the setup openmax's install/upgrade hook deferred while the standalone client was present
+// (cws-marketplace #158). Loads the hook code only when <dataDir>/setup-pending.json exists; never throws.
+export async function finishPendingSetup({ dataDir, logger, env = process.env }) {
+  if (!fs.existsSync(path.join(dataDir, SETUP_PENDING_FILE))) return null;
+  try {
+    const { runPendingSetup } = await import('../../hooks/lib/market-setup.js');
+    return await runPendingSetup({ env, dataDir, log: (l) => logger.info(l), error: (l) => logger.warn(l) });
+  } catch (err) {
+    logger.warn(`deferred market setup could not run (${err.message}); it is tried again at the next start`);
+    return 'failed';
+  }
+}
+
+export async function main({ dataDir, guard, pendingSetup = finishPendingSetup } = {}) {
   scrubInstallEnv(process.env, createLogger());
   dataDir ??= resolveDataDir(process.env);
   let config;
@@ -305,6 +319,7 @@ export async function main({ dataDir, guard } = {}) {
   }
   const logger = createLogger(config.log_level);
   if (!(await passesGuard({ dataDir, logger, guard }))) return EXIT_GUARDED;
+  await pendingSetup({ dataDir, logger });
 
   let runtime = null;
   let scheduler = null;
