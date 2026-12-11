@@ -449,3 +449,24 @@ test('a failing new-session request never stops a revocation: the copy is quaran
   assert.equal(h.state.read('installs', {})[SKILL].state, 'revoked_disabled');
   assert.match(h.lines.join('\n'), /revoke of skill .*: new session not asked for \(state locked\)/);
 });
+
+test('an uninstall that fails locally asks for no new session; the failure surfaces as before and a later success asks once', async (t) => {
+  const h = await skillHarness(t);
+  const changes = [];
+  const s = h.make(h.state, { onSkillsChanged: (c) => changes.push(c) });
+  await h.queue(['install', 1]);
+  await s.runRound();
+  // The trash must share the skills filesystem; a non-directory there fails every uninstall.
+  const trash = path.join(h.dataDir, 'trash');
+  fs.rmSync(trash, { recursive: true, force: true });
+  fs.writeFileSync(trash, '');
+  const [it] = await h.queue(['uninstall']);
+  assert.deepEqual(await s.runRound(), ['deferred']);
+  await assert.rejects(s.uninstall(SKILL));
+  assert.match(h.state.read('status', { alerts: {} }).alerts[`intent_failed:${it.id}`].message, /uninstall of skill .* failed locally/);
+  assert.ok(fs.existsSync(h.target));
+  assert.deepEqual(changes, []);
+  fs.rmSync(trash);
+  assert.deepEqual(await s.runRound(), ['done']);
+  assert.deepEqual(changes.map((c) => c.op), ['uninstall']);
+});
