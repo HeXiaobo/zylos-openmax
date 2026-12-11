@@ -180,6 +180,7 @@ const isList = Array.isArray;
 export function createActivation({
   state, dataDir, zylosDir, logger, im = null, flush = async () => null, now = Date.now,
   statusFile = defaultStatusFile(zylosDir), control = createControl(zylosDir), mode = () => sessionMode(zylosDir), dashboard = null,
+  sessionGroups,
 }) {
   const iso = () => new Date(now()).toISOString();
   const times = (x) => (isList(x) ? x.filter((t) => Number.isFinite(Date.parse(t))) : []);
@@ -209,7 +210,7 @@ export function createActivation({
     return d;
   });
   const credential = createCredentialAlert({ state, logger, now });
-  const groups = createGroupActivation({ state, dataDir, zylosDir, logger, dashboard, mode, credential, flush, now });
+  const groups = createGroupActivation({ state, dataDir, zylosDir, logger, dashboard, mode, credential, flush, now, sessionGroups });
   // Writes and removals recorded while the session mode could not be read; recorded at the next tick that reads it.
   let deferred = [];
   const defer = (kind, args) => {

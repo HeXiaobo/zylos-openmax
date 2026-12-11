@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { createCoreSessionGroups } from '../lib/core-session-group.js';
 import { isCanonicalUuid, isSha256Hex } from './ids.js';
 import { enqueueUrgent } from './reconcile.js';
 import { credentialUnavailable, requestBlocker } from './dashboard.js';
@@ -43,8 +45,19 @@ export const RETRY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const RESTARTED = new Set(['accepted', 'already_stopped']);
 export const STATE_DOC = 'group_activation';
 
-// The DM group of an OpenMax conversation: the one Origin group in single mode.
-export const dmGroupId = (mode, conversationId) => (mode === 'single' ? 'origin' : mode === 'multi' && conversationId ? `openmax:dm-${conversationId}` : null);
+// The DM group of an OpenMax conversation: the one Origin group in single mode. In multi mode its full name comes from
+// Core (sessionGroups: createCoreSessionGroups), since Core owns the namespace and it may not be `openmax` (#390).
+export async function dmGroupId(mode, conversationId, sessionGroups) {
+  if (mode === 'single') return 'origin';
+  if (mode !== 'multi' || !conversationId) return null;
+  return sessionGroups.fullGroup(`dm-${conversationId}`);
+}
+
+// Core's session group names, asked through the c4-db.js of this zylos directory.
+export const marketSessionGroups = (zylosDir, logger) => createCoreSessionGroups({
+  dbPath: path.join(zylosDir, '.claude/skills/comm-bridge/scripts/c4-db.js'),
+  warn: (message) => logger.warn(`activation: ${message}`),
+});
 
 // A state alert whose warning is logged at most once per ALERT_PUSH_MS per type; otherwise it is logged at info level.
 export function createDailyAlerts({ state, logger, now = Date.now }) {
@@ -65,6 +78,7 @@ export function createDailyAlerts({ state, logger, now = Date.now }) {
 // credential: the Dashboard credential alert (createCredentialAlert); mode(): the zylos session mode.
 export function createGroupActivation({
   state, dataDir, zylosDir, logger, dashboard, mode, credential, flush = async () => null, now = Date.now,
+  sessionGroups = marketSessionGroups(zylosDir, logger),
 }) {
   const alerts = createDailyAlerts({ state, logger, now });
   // Whether GIVEN_UP_ALERT may be set (it may be left from an earlier run).
@@ -511,7 +525,7 @@ export function createGroupActivation({
         logger.info(`activation: starter message of ${tag(ev)} sent at once: session groups cannot be restarted`);
         return null;
       }
-      const group = dmGroupId(mode(), conversationId);
+      const group = await dmGroupId(mode(), conversationId, sessionGroups);
       if (!group) {
         alerts.raise(WELCOME_ALERT, `starter message of ${tag(ev)} sent before its template was confirmed (dm_unresolved)`);
         return null;

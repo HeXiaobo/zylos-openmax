@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Market: the DM session group of a starter message is also named by Core (#390).** `dmGroupId` in `src/market/group-activation.js` built `openmax:dm-<conversation>` itself. With a namespace other than `openmax`, a running DM group was taken as not running and its template marker was never found, so the starter message went out at once, before the session had the new template, and without an alert. It now asks Core through the same helper (`fullGroup`), with the same `openmax` fallback.
+
 ## [2.41.0] - 2026-12-11
 
 ### Summary
