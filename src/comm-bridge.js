@@ -72,7 +72,7 @@ import { logSystemFrame } from './lib/system-events.js';
 import { createReceiptWatcher, CARD_RECORDED_EVENT } from './lib/receipt-watch.js';
 import { createDmSeenWatcher, resolveDmSeenConfig, drainSentMarkers, buildUnseenPrompt, SENT_DIR } from './lib/dm-seen-watch.js';
 import { findPendingQuestion } from './lib/pending-question.js';
-import { recordConfirmReceipt, confirmReceiptHint } from './lib/connector-confirm.js';
+import { recordConfirmReceiptWithHint } from './lib/connector-confirm.js';
 import { createConnectResultQueue, CONNECT_RESULT_RESEND_INTERVAL_MS } from './lib/connect-result-queue.js';
 import { createOnlineReporter } from './lib/online-report.js';
 import { createMarketSupervisor, hasSelfMemberId } from './lib/market-supervisor.js';
@@ -947,14 +947,12 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     let confirmHint = null;
     if (answeredCard) {
       try {
-        const outcome = recordConfirmReceipt(receiptFacts(msg));
+        // The hint comes only with the requester's answer recorded just now:
+        // a redelivered receipt or a bystander's tap gets none.
+        const { outcome, hint } = recordConfirmReceiptWithHint(receiptFacts(msg));
         if (outcome?.ignored) log(`[${orgConfig.slug}] connector confirm card ${answeredCard}: tap by ${outcome.actorMemberId || '?'} not accepted as the answer (not the member it was asked of)`);
-        else if (outcome) {
-          log(`[${orgConfig.slug}] connector confirm card ${answeredCard} answered by ${outcome.actorMemberId || '?'} option=${outcome.optionIndex}`);
-          // Only for the requester's answer recorded just now: a redelivered
-          // receipt or a bystander's tap gets no hint.
-          confirmHint = confirmReceiptHint(answeredCard);
-        }
+        else if (outcome) log(`[${orgConfig.slug}] connector confirm card ${answeredCard} answered by ${outcome.actorMemberId || '?'} option=${outcome.optionIndex}`);
+        confirmHint = hint;
       } catch (e) {
         warn(`[${orgConfig.slug}] connector confirm receipt for card ${answeredCard} not recorded: ${e.message}`);
       }

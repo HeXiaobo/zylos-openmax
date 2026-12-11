@@ -923,6 +923,20 @@ export function confirmReceiptHint(cardMessageId, { file = PENDING_QUESTIONS_PAT
 }
 
 /**
+ * The bridge's receipt step (OPENM-1668): record the answer
+ * (`recordConfirmReceipt`) and return `{outcome, hint}`. `hint` is the
+ * confirmReceiptHint line only when THIS receipt recorded the requester's
+ * confirm: a redelivered receipt (nothing written), a bystander's tap
+ * (`ignored`) or a cancel gets none, so the Agent is pointed at
+ * conn.confirm_actions once.
+ */
+export function recordConfirmReceiptWithHint(facts, { now = Date.now(), file = PENDING_QUESTIONS_PATH } = {}) {
+  const outcome = recordConfirmReceipt(facts, { now, file });
+  const hint = outcome && !outcome.ignored ? confirmReceiptHint(facts.cardMessageId, { file }) : null;
+  return { outcome, hint };
+}
+
+/**
  * What conn.confirm_actions returns for a confirmation card record: each
  * action with its original params (looked up by digest with `paramsOf`, from
  * confirm-params.json — the record itself holds only digests), when the card was sent and

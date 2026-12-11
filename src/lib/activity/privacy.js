@@ -44,6 +44,12 @@ const SENSITIVE_QUERY_RE = new RegExp(
   `^(?:${KEY_RE_SRC}|key|code|x-amz-(?:signature|credential|security-token)|x-goog-(?:signature|credential)|sv|se|sp|skoid|sktid|access_token|id_token|refresh_token)$`, 'i',
 );
 
+// Well-known token shapes (rule 3), Authorization schemes (rule 5) and
+// header lines (rule 7); rules 3 and 7 are also used by containsSecretShape().
+const TOKEN_SHAPE_RE = /\b(?:sk-(?:proj-|ant-[a-z0-9]*-?)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|cwsk_[A-Za-z0-9_-]{8,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})/g;
+const AUTH_SCHEME_VALUE_RE = /\b(Bearer|Basic|Token|Digest)\s+(?!\[已隐藏\])[A-Za-z0-9._~+/=:-]{6,}/g;
+const HEADER_LINE_RE = /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)(\s*:\s*)[^\r\n"']+/gi;
+
 const RULES = [
   // 1. PEM private key blocks (an unterminated one runs to the end of the text).
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, REDACTED],
@@ -51,16 +57,16 @@ const RULES = [
   [/data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=\s]+/g, ENCODED],
   [/[A-Za-z0-9+/]{256,}={0,2}/g, ENCODED],
   // 3. Well-known token shapes.
-  [/\b(?:sk-(?:proj-|ant-[a-z0-9]*-?)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|cwsk_[A-Za-z0-9_-]{8,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})/g, REDACTED],
+  [TOKEN_SHAPE_RE, REDACTED],
   // 4. JWT.
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, REDACTED],
   // 5. Authorization schemes.
-  [/\b(Bearer|Basic|Token|Digest)\s+(?!\[已隐藏\])[A-Za-z0-9._~+/=:-]{6,}/g, `$1 ${REDACTED}`],
+  [AUTH_SCHEME_VALUE_RE, `$1 ${REDACTED}`],
   // 6. Credentials in a URL / connection string: scheme://user:password@ (a
   //    bare user — git@ — is not a secret).
   [/\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@:"'`<>]*:[^\s/@"'`<>]+@/g, `$1${REDACTED}@`],
   // 7. Header lines.
-  [/\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)(\s*:\s*)[^\r\n"']+/gi, `$1$2${REDACTED}`],
+  [HEADER_LINE_RE, `$1$2${REDACTED}`],
   // 8. KEY=value / "key": "value" / key: value of a secret-looking key
   //    (.env lines, JSON, YAML, URL queries, connection strings).
   [new RegExp(`(["']?)\\b(${KEY_RE_SRC})\\1(\\s*[:=]\\s*)(\\[已隐藏\\]|"(?:[^"\\\\\\n]|\\\\.)*"|'[^'\\n]*'|(?:\\[已隐藏\\]|[^\\s,;&}\\[\\]"'\`<>])+)`, 'gi'),
@@ -90,6 +96,23 @@ export function redactDisplay(text) {
   let s = String(text ?? '').replace(INVISIBLE_RE, '');
   for (const [re, rep] of RULES) s = s.replace(re, rep);
   return s;
+}
+
+/**
+ * True when `text` holds a well-known token shape or a credential header line
+ * (Authorization, Cookie, X-Api-Key, …) — rules 3 and 7 of redactDisplay().
+ * Invisible characters are removed first, as in redactDisplay(). Only these
+ * rules: they are linear in the input, and they do not match prose (rule 5
+ * does: "Basic information").
+ */
+export function containsSecretShape(text) {
+  const s = String(text ?? '').replace(INVISIBLE_RE, '');
+  return [TOKEN_SHAPE_RE, HEADER_LINE_RE].some((re) => {
+    re.lastIndex = 0;
+    const hit = re.test(s);
+    re.lastIndex = 0;
+    return hit;
+  });
 }
 
 /** True when nothing but placeholders / punctuation / whitespace is left. */

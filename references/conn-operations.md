@@ -1384,21 +1384,27 @@ New `conn.invoke` params:
    the cards that reference it: it is dropped once no card still in use
    (unanswered, stale, or inside its execution window; at most 30 days)
    references it, and an entry prepared for a card that was never sent is
-   dropped after 1 hour. One action's params over 64 KB, or all of one
+   dropped on the next write after 1 hour. One action's params over 64 KB, or all of one
    prepare over 256 KB → 413 `PARAMS_TOO_LARGE` and no card: tell the user the
    change is too large and split it into smaller batches, each confirmed on
    its own. Params that look like they carry a credential are not stored
    (`params_not_stored`, `warning`); the card is still made, and after the
    tap you re-supply exactly the same params yourself. Looked for: key names
-   containing token, secret, passw, pwd, apikey, auth (not in author…),
-   cookie, credential, privatekey, signing, session, jwt, passphrase or
-   accesskey (case and separators ignored, e.g. `X-Api-Key`,
-   `aws_secret_access_key`, `session_id`); header pairs `{name|key, value}`
-   with such a name; values that are a `Bearer` / `Basic` header, a JWT, a PEM
-   key block, a GitHub / Slack / `sk-` / AWS `AKIA…` key, a URL with
-   `user:password@`, or a URL with `access_token=` / `api_key=` / `token=`;
-   JSON inside a string is checked the same way; nesting deeper than 20
-   levels counts as credential-like.
+   whose last part names a credential (token, secret, password / passwd /
+   pwd / pass, passphrase, passcode, auth, oauth, authorization, cookie,
+   credential(s), jwt, signature, sig, hmac, pin, otp, dsn, and `api_key` /
+   `client_key` / `access_key` / `AccountKey`-style keys; case, separators
+   and camelCase ignored) with a value other than empty / true / false /
+   null — so `max_tokens`, `page_token`, `app_token`, `obj_token`,
+   `session_id`, `auth_required`, `signing_date` are data and stored; header
+   pairs `{name|key, value}` and header tuples `[name, value]` with such a
+   name; values the shared secret detectors flag (text-redact / activity
+   privacy: inline `Authorization:` / `Cookie:` headers, Bearer / Basic,
+   JWT, PEM keys, GitHub / GitLab / Slack / `sk-` / Google `AIza` / AWS
+   `AKIA…` tokens, `password=` and other secret `key=value`, URLs with
+   `user:password@` or a secret query parameter) plus Stripe `sk_live_…`,
+   Slack `xapp-…` and Azure `AccountKey=`; JSON inside a string is checked
+   the same way; nesting deeper than 20 levels counts as credential-like.
    `reconfirmOf: "<card id>"` builds the re-confirmation card for a stale tap
    (step 4): only for a card the requester confirmed more than 30 minutes
    after it was sent and that is not used up (else 400 `not_stale`). Same
@@ -1485,8 +1491,9 @@ New `conn.invoke` params:
   tap at minute 29 still leaves 30 minutes for slow actions (e.g. large
   uploads). A `conn.invoke` more than 30 minutes after the tap is refused
   (`execution_window_expired`), and nothing is sent.
-- **Retention:** card records (with their params) are dropped 30 days after
-  the card was sent. Confirmation cards are counted on their own, at most
+- **Retention:** card records are dropped 30 days after the card was sent
+  (they hold only digests; the params in `confirm-params.json` go once no
+  card still in use references them, see `conn.confirm_prepare`). Confirmation cards are counted on their own, at most
   200: past that, cards that can no longer lead to anything (used, stopped,
   cancelled, execution window over) go first, then the oldest; other pending
   questions keep their own cap of 50. A dropped card tapped later is refused as `card_not_found`: tell the

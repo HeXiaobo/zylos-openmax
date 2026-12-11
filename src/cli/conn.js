@@ -36,8 +36,8 @@ import {
   confirmCardTemplate, describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
-import { askedOfList, confirmParamDigestsInUse, findPendingQuestion, listPendingQuestions } from '../lib/pending-question.js';
-import { readConfirmParams, storeConfirmParams } from '../lib/confirm-params.js';
+import { askedOfList, findPendingQuestion, storeConfirmParamsForCards } from '../lib/pending-question.js';
+import { readConfirmParams } from '../lib/confirm-params.js';
 import { capabilityHeaders, CAPABILITIES_HEADER_VALUE } from '../lib/request-spec/capabilities.js';
 
 const [command, ...rest] = process.argv.slice(2);
@@ -2015,11 +2015,11 @@ async function runConfirmPrepare() {
     // confirms are kept on this host by digest (never in the card, which
     // lands in C4) and handed back by conn.confirm_actions after the tap.
     // Over 64 KB → PARAMS_TOO_LARGE and no card.
-    const { refused } = storeConfirmParams(out
+    // The cards-in-use set is read under the pending lock (R2 #1).
+    const { refused } = storeConfirmParamsForCards(out
       .map((x, i) => ({ x, i }))
       .filter(({ x }) => x.needs_confirmation)
-      .map(({ x, i }) => ({ digest: x.digest, params: paramsOf[i], where: `actions[${i}]` })),
-    { inUse: confirmParamDigestsInUse(listPendingQuestions()) });
+      .map(({ x, i }) => ({ digest: x.digest, params: paramsOf[i], where: `actions[${i}]` })));
     // A one-question form only the requester can answer (OPENM-1667): in a
     // group, the platform refuses anyone else's submit and the card stays open.
     res.card = confirmCardTemplate(requester, metaActions, original ? { reconfirm: { sentAt: original.askedAt } } : {});

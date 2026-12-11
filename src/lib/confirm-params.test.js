@@ -6,9 +6,12 @@ import path from 'node:path';
 
 import {
   CONFIRM_PARAMS_CARD_MAX_BYTES, CONFIRM_PARAMS_MAX_BYTES, CONFIRM_PARAMS_TTL_MS, CONFIRM_PARAMS_UNATTACHED_TTL_MS,
-  CREDENTIAL_MAX_DEPTH, attachConfirmParams, confirmParamsPathFor, credentialPath, listConfirmParams,
+  CREDENTIAL_MAX_DEPTH, attachConfirmParams, confirmParamsPathFor, credentialKey, credentialPath, listConfirmParams,
   readConfirmParams, storeConfirmParams,
 } from './confirm-params.js';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { CONNECTOR_CONFIRM_KIND, listPendingQuestions } from './pending-question.js';
 
 const T0 = Date.parse('2026-12-01T10:00:00.000Z');
 const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'confirm-params-')), 'confirm-params.json');
@@ -68,8 +71,11 @@ test('T5: retention follows the cards — unattached entries go after 1 hour; at
 test('credential detection: every listed key shape is refused', () => {
   const keys = [
     'X-Api-Key', 'api_token', 'apiToken', 'oauth_token', 'x-auth-token', 'aws_secret_access_key', 'access_key_id',
-    'db_password', 'pwd', 'passphrase', 'webhook_secret', 'jwt', 'session_id', 'Set-Cookie', 'signing_key',
+    'db_password', 'pwd', 'passphrase', 'webhook_secret', 'jwt', 'session_token', 'Set-Cookie', 'signing_key',
     'Authorization', 'client_secret', 'private_key', 'credentials',
+    // R2 #3: short / one-word credential names.
+    'pin', 'otp', 'signature', 'client_key', 'hmac', 'AccountKey', 'refreshToken', 'app_access_token',
+    'tenant_access_token', 'basic_auth', 'connection_string', 'sessionKey', 'cookies', 'passcode',
   ];
   for (const k of keys) assert.equal(credentialPath({ data: { [k]: 'v' } }), `params.data.${k}`, k);
   assert.equal(credentialPath({ password: '' }), null, 'an empty value carries nothing');
@@ -128,4 +134,101 @@ test('credential-looking params are refused (not stored); others in the same cal
   assert.deepEqual(out.stored, ['sha256:ok']);
   assert.deepEqual(out.refused, [{ digest: 'sha256:cred', path: 'params.client_secret' }]);
   assert.equal(readConfirmParams('sha256:cred', { now: T0, file }), undefined);
+});
+
+test('R2 #4: benign key names are data (key-name endings, not substrings)', () => {
+  const benign = [
+    'max_tokens', 'input_tokens', 'token_count', 'page_token', 'next_page_token', 'nextPageToken', 'pageToken',
+    'session_id', 'sessionId', 'app_token', 'obj_token', 'file_token', 'folder_token', 'node_token',
+    'spreadsheet_token', 'wiki_token', 'parent_token', 'auth_required', 'signing_date', 'coauthor', 'author',
+    'authority', 'authorized_at', 'sort_key', 'primary_key', 'idempotency_key', 'password_hint_shown', 'bypass',
+  ];
+  for (const k of benign) assert.equal(credentialKey(k), false, k);
+  const params = Object.fromEntries(benign.map((k) => [k, 'bascnAbcDef123']));
+  assert.equal(credentialPath(params), null);
+  // Lark / Feishu style params keep "tap any time later".
+  const file = tmpFile();
+  const lark = { app_token: 'bascnAbCdEf123', table_id: 'tblX1', page_token: 'p2', obj_token: 'doxcnQ1w2e3r', session_id: 's-1' };
+  assert.deepEqual(storeConfirmParams([{ digest: 'sha256:lark', params: lark }], { now: T0, file }).stored, ['sha256:lark']);
+});
+
+test('R2 #4: a credential key with true / false / null (or such a string) carries nothing', () => {
+  assert.equal(credentialPath({ auth: false, password: null, token: 'true', otp: 'off', secret: true }), null);
+  assert.equal(credentialPath({ auth: 'x' }), 'params.auth');
+  assert.equal(credentialPath({ pin: 1234 }), 'params.pin', 'a number is a value');
+});
+
+test('R2 #3: credential shapes the shared detectors (text-redact / privacy) and the extras catch', () => {
+  const values = {
+    inlineBearer: 'curl -H "Authorization: Bearer abc" https://x.example',
+    inlineBasic: 'Authorization: Basic dXNlcjpw',
+    cookie: 'Cookie: sid=abc; theme=dark',
+    shortBearer: 'Bearer abc',
+    shortBasic: 'Basic YTpi',
+    stripe: 'sk_live_abcdefgh12345678',
+    stripeTest: 'rk_test_abcdefgh12345678',
+    google: 'AIzaSyA1234567890abcdefghijklmnopqrstu',
+    gitlab: 'glpat-abcdefghij1234567890',
+    slackApp: 'xapp-1-A0123-4567-abcdef',
+    azure: 'DefaultEndpointsProtocol=https;AccountName=x;AccountKey=abcd1234efgh5678==;',
+    dsnPassword: 'Server=db;User Id=sa;password=hunter2;',
+    zhPassword: '密码：hunter2',
+  };
+  for (const [name, v] of Object.entries(values)) assert.equal(credentialPath({ note: v }), 'params.note', name);
+  // Header tuples.
+  assert.equal(credentialPath({ headers: [['Authorization', 'Bearer x']] }), 'params.headers[0][1]');
+  assert.equal(credentialPath({ headers: [['X-Api-Key', 'k']] }), 'params.headers[0][1]');
+  assert.equal(credentialPath({ headers: [['Accept', 'application/json']] }), null);
+  // Prose and ids stay storable.
+  for (const v of ['Basic configuration of the team', 'Token counting is fine', 'commit 0123456789abcdef0123456789abcdef01234567', 'doxcnAbCdEfGh1234567890XyZ']) {
+    assert.equal(credentialPath({ note: v }), null, v);
+  }
+});
+
+test('R2 #2: credential detection stays linear on hostile 256 KB params', () => {
+  const N = 256 * 1024;
+  const shapes = ['a-', 'a:', 'a:a@', 'x://a:', 'eyJ-', 'token=', 'a.', 'Bearer ', 'x-', 'w-', 'mysql -p', ' -u a:', '/hooks/', '"a":"'];
+  for (const p of shapes) {
+    const s = p.repeat(Math.ceil(N / p.length)).slice(0, N);
+    const t = process.hrtime.bigint();
+    credentialPath({ s });
+    const ms = Number(process.hrtime.bigint() - t) / 1e6;
+    assert.ok(ms < 500, `${JSON.stringify(p)} x ${N}: ${ms.toFixed(1)} ms`);
+  }
+  // A whole card: four 64 KB strings.
+  const card = Object.fromEntries([0, 1, 2, 3].map((i) => [`f${i}`, 'a-'.repeat(32 * 1024)]));
+  const t = process.hrtime.bigint();
+  credentialPath(card);
+  assert.ok(Number(process.hrtime.bigint() - t) / 1e6 < 500);
+});
+
+test('R2 #1: concurrent prepares never drop the params of a card another process just recorded', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'confirm-params-race-'));
+  const pendingFile = path.join(dir, 'pending-questions.json');
+  const mod = path.join(path.dirname(fileURLToPath(import.meta.url)), 'pending-question.js');
+  const PER = 40;
+  // Each worker: prepare (store params) then record the card, PER times.
+  const script = `
+    const { storeConfirmParamsForCards, recordPendingQuestion, CONNECTOR_CONFIRM_KIND } = await import(${JSON.stringify(mod)});
+    const [file, tag, per] = process.argv.slice(1);
+    for (let i = 0; i < Number(per); i += 1) {
+      const digest = 'sha256:' + tag + '-' + i;
+      storeConfirmParamsForCards([{ digest, params: { n: i, tag } }], { file });
+      recordPendingQuestion({
+        kind: CONNECTOR_CONFIRM_KIND, cardMessageId: tag + '-' + i, conversationId: 'c1', actionIds: ['a', 'b'],
+        askedAt: new Date().toISOString(), meta: { actions: [{ digest }] },
+      }, { file });
+    }`;
+  const run = (tag) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, pendingFile, tag, String(PER)], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`worker ${tag}: ${code} ${err}`))));
+  });
+  await Promise.all(['w1', 'w2', 'w3'].map(run));
+  const cards = listPendingQuestions({ file: pendingFile }).filter((r) => r.kind === CONNECTOR_CONFIRM_KIND);
+  assert.equal(cards.length, 3 * PER);
+  const entries = listConfirmParams({ file: confirmParamsPathFor(pendingFile) });
+  const lost = cards.filter((r) => !entries[r.meta.actions[0].digest]?.params).map((r) => r.cardMessageId);
+  assert.deepEqual(lost, [], 'every live card still has its params');
 });

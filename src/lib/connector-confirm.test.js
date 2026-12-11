@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import {
   validateScope, resolveConfirmPolicy, inScope, gateDecision, confirmCardProblem,
-  checkConfirmation as rawCheckConfirmation, markConfirmStopped, recordConfirmReceipt, confirmReceiptHint, confirmActionsView,
+  checkConfirmation as rawCheckConfirmation, markConfirmStopped, recordConfirmReceipt, recordConfirmReceiptWithHint, confirmReceiptHint, confirmActionsView,
   CONFIRM_OPTIONS, RECONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_CARD_STALE_MS, CONFIRM_EXEC_WINDOW_MS, DIGEST_MISMATCH_USER_TEXT,
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
   EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
@@ -599,6 +599,30 @@ test('recordConfirmReceipt: writes source:"receipt" outcome; first receipt wins;
   assert.equal(recordConfirmReceipt(facts({ actorMemberId: 'u-other', selectedActionIds: ['opt_2'] }), { file: f }), null);
   assert.equal(findPendingQuestion('m1', { file: f }).outcome.actorMemberId, 'u-req');
   assert.equal(checkConfirmation({ confirmation: 'm1', call: call(P1), now: T0 + 100_000, file: f }).mode, 'card');
+});
+
+test('R2 #7: the receipt hint comes only with the requester answer recorded just now', () => {
+  // First receipt from the requester: hint naming conn.confirm_actions.
+  let f = tmpFile(); card(f);
+  const first = recordConfirmReceiptWithHint(facts(), { now: T0 + 91_000, file: f });
+  assert.equal(first.outcome.optionIndex, 0);
+  assert.match(first.hint, /conn\.confirm_actions \{"card":"m1"\}/);
+  // The same receipt delivered again (sync replay): nothing written, no hint.
+  assert.deepEqual(recordConfirmReceiptWithHint(facts(), { now: T0 + 95_000, file: f }), { outcome: null, hint: null });
+  // A bystander's tap after the requester confirmed: no hint either.
+  assert.deepEqual(recordConfirmReceiptWithHint(facts({ actorMemberId: 'u-other' }), { now: T0 + 96_000, file: f }), { outcome: null, hint: null });
+
+  // A bystander's tap before any answer: noted as ignored, no hint.
+  f = tmpFile(); card(f);
+  const by = recordConfirmReceiptWithHint(facts({ actorMemberId: 'u-other' }), { now: T0 + 91_000, file: f });
+  assert.equal(by.outcome.ignored, true);
+  assert.equal(by.hint, null);
+  // The requester's later confirm still gets it.
+  assert.match(recordConfirmReceiptWithHint(facts(), { now: T0 + 92_000, file: f }).hint, /conn\.confirm_actions/);
+
+  // A cancel gets none.
+  f = tmpFile(); card(f);
+  assert.equal(recordConfirmReceiptWithHint(facts({ selectedActionIds: ['opt_2'] }), { now: T0 + 91_000, file: f }).hint, null);
 });
 
 test('recordConfirmReceipt: cancel → optionIndex 1; other kinds, forms, unknown cards and wrong conversation are untouched', () => {

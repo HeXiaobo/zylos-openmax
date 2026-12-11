@@ -25,8 +25,9 @@
  *     PARAMS_TOO_LARGE and no card is made — every write rewrites the whole
  *     file.
  *   - retention follows the cards: an entry a card references is kept while
- *     some card still in use references it (the caller passes that digest set,
- *     see pending-question.js `confirmParamDigestsInUse`) and never longer than
+ *     some card still in use references it (that digest set is read under the
+ *     pending-questions lock, see pending-question.js
+ *     `storeConfirmParamsForCards` / `recordPendingQuestion`) and never longer than
  *     30 days after it was attached (the platform's card window). An entry no
  *     card was recorded for is dropped CONFIRM_PARAMS_UNATTACHED_TTL_MS (1
  *     hour) after it was stored: prepare and send happen in the same turn,
@@ -42,6 +43,8 @@ import fs from 'fs';
 import path from 'path';
 import { RUNTIME_DIR } from './session.js';
 import { LOCK_STALE_MS, withFileLock } from './file-lock.js';
+import { containsSecretText } from './text-redact.js';
+import { containsSecretShape } from './activity/privacy.js';
 
 // Not imported from pending-question.js: that module imports this one
 // (recording a card attaches the entries it references).
@@ -80,76 +83,146 @@ export function paramsTooLargeError(where, bytes, limit = CONFIRM_PARAMS_MAX_BYT
 //  Credential detection
 // ---------------------------------------------------------------------------
 
-/**
- * Key-name fragments (after lowercasing and dropping every non-alphanumeric
- * character) that name a credential. Matched as SUBSTRINGS, so `X-Api-Key`,
- * `apiToken`, `oauth_token`, `aws_secret_access_key`, `db_password`,
- * `webhook_secret`, `session_id`, `Set-Cookie`, `signing_key` … all match.
- *
- * Accepted false positives (the params are then just not stored — the card
- * still works and the Agent re-supplies them after the tap): `session…`
- * fields of ordinary data, `token…` counts, `…pwd…` inside a longer word.
- * `auth` inside `author` / `authority` / `authorized…` is NOT counted (product
- * and content data use those a lot); `authorization` and `oauth` always are.
+/*
+ * Detection reuses the two existing secret detectors instead of a third
+ * implementation: text-redact.js `containsSecretText` (Authorization /
+ * Bearer / Basic, secret-ish `key=value` incl. `password=` in DSNs, URL
+ * user:password@ with a bounded scheme, secret query parameters, command
+ * password flags, sk- / ghp_ / github_pat_ / glpat- / xox?- / AKIA / AIza /
+ * npm_ / hf_ / zylos_ak_ tokens, JWTs, PEM keys) and activity/privacy.js
+ * `containsSecretShape` (its token shapes and `Authorization:` / `Cookie:` /
+ * `X-Api-Key:` header lines). Both are linear in the input (anchored or
+ * bounded patterns), so a 256 KB card is checked in milliseconds. Only the
+ * shapes neither of them knows are added here (EXTRA_VALUE_RES).
  */
-export const CREDENTIAL_KEY_FRAGMENTS = Object.freeze([
-  'token', 'secret', 'passw', 'pwd', 'apikey', 'auth', 'cookie', 'credential', 'privatekey', 'signing',
-  'session', 'jwt', 'passphrase', 'accesskey',
-]);
 
-function credentialKey(key) {
-  let k = String(key).toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (!k) return false;
-  if (k.includes('authorization') || k.includes('oauth')) return true;
-  k = k.replace(/author/g, '');
-  return CREDENTIAL_KEY_FRAGMENTS.some((f) => k.includes(f));
+/**
+ * Key names that name a credential, judged on the key's LAST part (the key
+ * split on non-alphanumerics and camelCase: `X-Api-Key` → x / api / key,
+ * `nextPageToken` → next / page / token), like privacy.js matches on the end
+ * of a key. So `max_tokens`, `auth_required`, `signing_date`, `session_id`,
+ * `coauthor` are data; `db_password`, `webhook_secret`, `refreshToken`,
+ * `Set-Cookie`, `pin`, `otp`, `signature` are not.
+ */
+const CREDENTIAL_LAST = new Set([
+  'token', 'secret', 'secrets', 'password', 'passwd', 'pwd', 'pass', 'passphrase', 'passcode',
+  'auth', 'oauth', 'authorization', 'cookie', 'cookies', 'credential', 'credentials', 'jwt', 'bearer',
+  'signature', 'sig', 'hmac', 'pin', 'otp', 'totp', 'dsn',
+]);
+/** A last part ending in one of these is a credential too (`dbpassword`, `accesstoken`, `setcookie`). */
+const CREDENTIAL_LAST_ENDINGS = Object.freeze([
+  'password', 'passwd', 'passphrase', 'secret', 'apikey', 'accesskey', 'secretkey', 'privatekey',
+  'clientkey', 'signingkey', 'accountkey', 'credential', 'credentials', 'cookie', 'authorization', 'token',
+]);
+/** `<qualifier>_key` is a credential for these qualifiers (`api_key`, `client_key`, `AccountKey`); `sort_key`, `primary_key` are not. */
+const CREDENTIAL_KEY_QUALIFIERS = new Set([
+  'api', 'access', 'secret', 'private', 'client', 'signing', 'account', 'encryption', 'master', 'auth',
+  'session', 'ssh', 'shared', 'storage', 'sas', 'app', 'hmac', 'license', 'consumer',
+]);
+/**
+ * `<resource>_token` names a document / page, not a credential (Lark / Feishu
+ * operations pass `app_token`, `obj_token`, `file_token`, `page_token`, …):
+ * the part before `token` is one of these. `app_access_token`,
+ * `tenant_access_token` end in access + token and stay credentials.
+ */
+const RESOURCE_TOKEN_QUALIFIERS = new Set([
+  'page', 'app', 'obj', 'file', 'folder', 'node', 'doc', 'docx', 'document', 'spreadsheet', 'sheet', 'wiki',
+  'space', 'parent', 'table', 'bitable', 'base', 'block', 'minute', 'minutes', 'root', 'src', 'dst', 'source',
+  'target', 'origin', 'continuation', 'cursor', 'sync', 'pagination', 'upload', 'media', 'image', 'attachment',
+  'drive', 'board', 'whiteboard', 'mindnote', 'slides', 'view', 'form', 'record', 'object', 'chat', 'shortcut',
+]);
+/** Keys written as one lower-case word that are data (`pagetoken`). */
+const BENIGN_KEYS = new Set([...RESOURCE_TOKEN_QUALIFIERS].map((q) => `${q}token`).concat(['nextpagetoken']));
+
+/** The parts of a key name, lower-cased: `X-Api-Key` → [x, api, key], `nextPageToken` → [next, page, token]. */
+export function keyParts(key) {
+  return String(key)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
 }
 
-/** String values that carry a credential whatever their key. */
-const CREDENTIAL_VALUE_RES = Object.freeze([
-  /^\s*(?:bearer|basic)\s+\S{8,}/i, // an Authorization header value
-  /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/, // JWT
-  /-----BEGIN [A-Z0-9 ]*(?:PRIVATE )?KEY-----/, // PEM key block
-  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/, // GitHub tokens
-  /\bxox[abpr]-[A-Za-z0-9-]{8,}/, // Slack tokens
-  /\bsk-[A-Za-z0-9_-]{16,}/, // OpenAI / Stripe-style secret keys
-  /\bAKIA[0-9A-Z]{16}\b/, // AWS access key id
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/?#@:]+:[^\s/?#@]+@/i, // URL with user:password@
-  /[?&#](?:access_token|api_key|apikey|token|auth_token|client_secret|password)=[^&\s]+/i, // credential query param
+/** True when a key / header name names a credential (see CREDENTIAL_LAST). */
+export function credentialKey(key) {
+  const parts = keyParts(key);
+  if (!parts.length) return false;
+  const last = parts[parts.length - 1];
+  const prev = parts[parts.length - 2];
+  if (BENIGN_KEYS.has(parts.join(''))) return false;
+  if (last === 'token' && prev && RESOURCE_TOKEN_QUALIFIERS.has(prev)) return false;
+  if (CREDENTIAL_LAST.has(last)) return true;
+  if (last === 'key' && prev && CREDENTIAL_KEY_QUALIFIERS.has(prev)) return true;
+  if ((last === 'string' && prev === 'connection') || (last === 'str' && prev === 'conn')) return true;
+  if (parts.join('').endsWith('accesskeyid')) return true; // aws_access_key_id
+  return CREDENTIAL_LAST_ENDINGS.some((e) => last.endsWith(e)) && !last.endsWith('tokens');
+}
+
+/**
+ * Values that never carry a credential, whatever the key (`auth: false`,
+ * `password: null`, `token: "true"`).
+ */
+const PLAIN_VALUE_RE = /^(?:true|false|null|none|undefined|yes|no|on|off|required|optional)$/i;
+const plainValue = (v) => typeof v === 'boolean' || (typeof v === 'string' && PLAIN_VALUE_RE.test(v.trim()));
+
+/**
+ * Credential shapes neither shared detector knows. Each is anchored at the
+ * start of a run (lookbehind) or of the string, with bounded quantifiers.
+ */
+const EXTRA_VALUE_RES = Object.freeze([
+  // A header value on its own: "Bearer abc", "Basic dXNlcjpw" (any length).
+  /^\s*(?:bearer|basic|token|digest)\s+[A-Za-z0-9._~+/=:-]+\s*$/i,
+  // Stripe secret / restricted keys (sk_live_, sk_test_, rk_live_ …).
+  /(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{8,}/,
+  // Slack app-level tokens.
+  /(?<![A-Za-z0-9_-])xapp-[A-Za-z0-9-]{8,}/,
+  // Azure storage connection strings.
+  /(?<![A-Za-z0-9])(?:AccountKey|SharedAccessKey|SharedAccessSignature)\s*=\s*[^;\s]{8,}/i,
 ]);
+
+/** True when a string looks like it carries a credential. */
+function credentialText(s) {
+  return EXTRA_VALUE_RES.some((re) => re.test(s)) || containsSecretShape(s) || containsSecretText(s);
+}
 
 /** Deeper than this cannot be checked: treated as credential-like (not stored). */
 export const CREDENTIAL_MAX_DEPTH = 20;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const present = (v) => v !== null && v !== undefined && v !== '';
+const present = (v) => v !== null && v !== undefined && v !== '' && !plainValue(v);
 
 /**
  * The path of the first credential-looking part of `params`, or null:
- *   - a key whose name contains a CREDENTIAL_KEY_FRAGMENTS fragment, with a
- *     non-empty value;
- *   - a header pair `{name|key: "<credential name>", value: …}`;
- *   - a string value matching CREDENTIAL_VALUE_RES;
+ *   - a key credentialKey() names a credential, with a value that is not
+ *     empty, true / false / null (or such a string);
+ *   - a header pair `{name|key: "<credential name>", value: …}`, or a header
+ *     tuple `["<credential name>", "<value>"]`;
+ *   - a string value credentialText() flags;
  *   - a string that is itself JSON (an object / array), checked the same way;
  *   - anything nested deeper than CREDENTIAL_MAX_DEPTH (cannot be checked, so
  *     not stored).
+ * False positives are accepted (the params are then just not stored — the
+ * card still works and the Agent re-supplies them after the tap).
  */
 export function credentialPath(params, depth = 0, at = 'params') {
   if (depth > CREDENTIAL_MAX_DEPTH) return `${at} (nested deeper than ${CREDENTIAL_MAX_DEPTH} levels)`;
   if (typeof params === 'string') {
-    if (CREDENTIAL_VALUE_RES.some((re) => re.test(params))) return at;
     const t = params.trim();
     if ((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))) {
       let parsed;
       try { parsed = JSON.parse(t); } catch { parsed = undefined; }
-      if (parsed !== undefined) return credentialPath(parsed, depth + 1, `${at}<json>`);
+      if (parsed !== undefined && parsed !== null && typeof parsed === 'object') return credentialPath(parsed, depth + 1, `${at}<json>`);
     }
-    return null;
+    return credentialText(params) ? at : null;
   }
   if (params === null || typeof params !== 'object') return null;
   if (isObj(params)) {
     const name = typeof params.name === 'string' ? params.name : typeof params.key === 'string' ? params.key : null;
     if (name !== null && 'value' in params && present(params.value) && credentialKey(name)) return `${at}.value`;
+  } else if (params.length === 2 && typeof params[0] === 'string' && typeof params[1] === 'string'
+    && present(params[1]) && credentialKey(params[0])) {
+    return `${at}[1]`;
   }
   for (const [k, v] of Object.entries(params)) {
     const here = Array.isArray(params) ? `${at}[${k}]` : `${at}.${k}`;
@@ -216,11 +289,20 @@ export function pruneConfirmParams(entries, now = Date.now(), { inUse = null } =
  * Store params under their digest. `items` = [{digest, params, where?}] (one
  * prepare = one card). Throws PARAMS_TOO_LARGE (nothing stored) when one is
  * over 64 KB or all together over 256 KB. Items whose params look like they
- * carry a credential are skipped and reported. `inUse` (optional) lets the
- * write also drop entries no card in use references.
+ * carry a credential are skipped and reported.
+ *
+ * `inUse` (optional) lets the write also drop attached entries no card in use
+ * references. It must be read under the pending-questions lock, or a card
+ * recorded by another process in between loses its params (R2 #1): pass it as
+ * a function together with `around`, a wrapper that takes that lock around
+ * the write (lock order: pending, then params — the same as
+ * recordPendingQuestion). pending-question.js `storeConfirmParamsForCards`
+ * does both. Without `inUse` only unattached entries past their hour go.
  * @returns {{stored: string[], refused: {digest: string, path: string}[]}}
  */
-export function storeConfirmParams(items, { now = Date.now(), file = CONFIRM_PARAMS_PATH, inUse = null } = {}) {
+export function storeConfirmParams(items, {
+  now = Date.now(), file = CONFIRM_PARAMS_PATH, inUse = null, around = (fn) => fn(),
+} = {}) {
   const list = (Array.isArray(items) ? items : []).filter((x) => x && typeof x.digest === 'string');
   let total = 0;
   list.forEach((x, i) => {
@@ -238,8 +320,9 @@ export function storeConfirmParams(items, { now = Date.now(), file = CONFIRM_PAR
     else keep.push(x);
   }
   if (!keep.length) return { stored, refused };
-  withParamsLock(file, () => {
-    const entries = pruneConfirmParams(readAll(file), now, { inUse });
+  around(() => withParamsLock(file, () => {
+    const use = typeof inUse === 'function' ? inUse() : inUse;
+    const entries = pruneConfirmParams(readAll(file), now, { inUse: use });
     const at = new Date(now).toISOString();
     for (const x of keep) {
       const prev = isObj(entries[x.digest]) ? entries[x.digest] : {};
@@ -247,7 +330,7 @@ export function storeConfirmParams(items, { now = Date.now(), file = CONFIRM_PAR
       stored.push(x.digest);
     }
     writeAll(file, entries);
-  });
+  }));
   return { stored, refused };
 }
 

@@ -34,7 +34,7 @@ import fs from 'fs';
 import path from 'path';
 import { RUNTIME_DIR } from './session.js';
 import { LOCK_STALE_MS, withFileLock } from './file-lock.js';
-import { attachConfirmParams, confirmParamsPathFor } from './confirm-params.js';
+import { attachConfirmParams, confirmParamsPathFor, storeConfirmParams } from './confirm-params.js';
 
 export const PENDING_QUESTIONS_PATH = path.join(RUNTIME_DIR, 'pending-questions.json');
 
@@ -303,6 +303,23 @@ export function recordPendingQuestion(record, { file = PENDING_QUESTIONS_PATH, p
     }
   });
   return record;
+}
+
+/**
+ * conn.confirm_prepare's params write (OPENM-1668): confirm-params.js
+ * `storeConfirmParams`, with the digests of the cards still in use read
+ * under the pending-questions lock and the params written while it is held
+ * (lock order: pending, then params — as in recordPendingQuestion). Read
+ * without the lock, a card another process records in between would be
+ * missing from that set and its params would be dropped.
+ */
+export function storeConfirmParamsForCards(items, { file = PENDING_QUESTIONS_PATH, paramsFile = confirmParamsPathFor(file), now = Date.now() } = {}) {
+  return storeConfirmParams(items, {
+    now,
+    file: paramsFile,
+    around: (fn) => withPendingLock(file, fn),
+    inUse: () => confirmParamDigestsInUse(readAll(file), now),
+  });
 }
 
 /** The question a receipt answers, or null when this agent never asked it. */
