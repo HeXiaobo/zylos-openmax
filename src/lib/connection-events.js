@@ -552,6 +552,18 @@ export function buildConnectionAuthorizedNotice(orgConfig, info = {}) {
 }
 
 /**
+ * The DM a POST /conversations/dm answered. cws-core answers
+ * {conversation: {id, type, …}, created} (findOrCreateDMResult; the client only
+ * strips the outer `data`), as comm.create_dm and auto-upgrade read it; a flat
+ * {id} is still accepted.
+ */
+function dmConversation(res) {
+  const conv = res?.conversation ?? res;
+  const id = conv?.id || conv?.conversation_id;
+  return { conv, id: id || undefined };
+}
+
+/**
  * DM the org owner that a connection needs re-authorization (P0 reauth handling).
  *
  * A real DM (not a session-level control inject like notifyConnectionAuthorized):
@@ -573,8 +585,7 @@ export async function sendOwnerReauthDm(orgConfig, info = {}, { post = postForOr
   const app = info.provider || info.applicationId || 'a connection';
   // Open (or fetch the existing) owner DM. cws-core derives caller + org from the
   // JWT, so only peer_member_id is sent.
-  const conv = await post(orgId, apiPath('/conversations/dm'), { peer_member_id: ownerId });
-  const conversationId = conv?.id || conv?.conversation_id;
+  const { id: conversationId } = dmConversation(await post(orgId, apiPath('/conversations/dm'), { peer_member_id: ownerId }));
   if (!conversationId) return { sent: false, reason: 'no-conversation' };
   const text = `你的 ${app} 连接已失效，需要重新授权，请到连接页点「重新授权」。`;
   await post(orgId, apiPath(`/conversations/${conversationId}/messages`), {
@@ -596,8 +607,8 @@ export async function enqueueOwnerSessionNotice(orgConfig, content, label, {
   if (orgConfig?.org_id && ownerId) {
     reason = 'owner DM unavailable';
     try {
-      conv = await post(orgConfig.org_id, apiPath('/conversations/dm'), { peer_member_id: ownerId });
-      conversationId = conv?.id || conv?.conversation_id;
+      ({ conv, id: conversationId } = dmConversation(
+        await post(orgConfig.org_id, apiPath('/conversations/dm'), { peer_member_id: ownerId })));
     } catch {
       // The owner DM can be unavailable while the organization is disconnected.
     }

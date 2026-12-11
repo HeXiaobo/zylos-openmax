@@ -103,7 +103,7 @@ test('owner DM notices use ordinary inbound routing without storing a reply addr
     const org = { org_id: 'org', owner: { member_id: 'owner' } };
     assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
       receive, readCaps: () => readInboundCaps(receivePath),
-      post: async () => ({ id: D }),
+      post: async () => ({ conversation: { id: D, type: 'DM' }, created: false }),
       enqueue: () => assert.fail('unexpected Origin fallback'),
     }), true);
     const endpoint = caps.sessionGroup ? `${D}|type:dm` : D;
@@ -132,7 +132,7 @@ test('owner DM notices run the launch step for the owner DM group on a session-g
   const org = { org_id: 'org', owner: { member_id: 'owner' } };
   assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
     receive, readCaps: () => caps, prepareGroup,
-    post: async () => ({ id: D }),
+    post: async () => ({ conversation: { id: D, type: 'DM' }, created: false }),
     enqueue: () => assert.fail('unexpected Origin fallback'),
   }), true);
   assert.deepEqual(prepared, [[`dm-${D}`, `${D}|type:dm`]]);
@@ -144,14 +144,14 @@ test('owner DM notices record the owner DM organization before the launch step (
   const caps = readInboundCaps(receivePath);
   const { impl } = fakeExec([]);
   const order = [];
-  const conv = { id: D, type: 'dm' };
+  const conv = { id: D, type: 'DM' };
   const registerConv = (...args) => order.push(['register', ...args]);
   const prepareGroup = async (group) => { order.push(['prepare', group]); };
   const receive = (msg, opts) => forwardToC4(msg, { ...opts, receivePath, execFileImpl: impl });
   const org = { org_id: 'org-b', owner: { member_id: 'owner' } };
   assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
     receive, readCaps: () => caps, prepareGroup, registerConv,
-    post: async () => conv,
+    post: async () => ({ conversation: conv, created: true }),
     enqueue: () => assert.fail('unexpected Origin fallback'),
   }), true);
   assert.deepEqual(order, [['register', D, 'org-b', conv], ['prepare', `dm-${D}`]]);
@@ -167,7 +167,7 @@ test('owner DM notices are still delivered when recording the organization fails
   assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
     receive, readCaps: () => caps, warn: (w) => warnings.push(w),
     registerConv: () => { throw new Error('disk full'); },
-    post: async () => ({ id: D, type: 'dm' }),
+    post: async () => ({ conversation: { id: D, type: 'DM' }, created: true }),
     enqueue: () => assert.fail('unexpected Origin fallback'),
   }), true);
   assert.equal(calls.length, 1);

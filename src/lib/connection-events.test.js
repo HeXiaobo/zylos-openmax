@@ -33,7 +33,7 @@ test('owner session notices resolve the triggering organization DM and accept se
   for (const sandboxed of [false, true]) {
     for (const outcome of ['sent', 'stored']) {
       const calls = [];
-      const post = async (...args) => { calls.push(args); return { id: 'owner-chat' }; };
+      const post = async (...args) => { calls.push(args); return { conversation: { id: 'owner-chat', type: 'DM' }, created: false }; };
       const receive = async (msg) => { calls.push(msg); return { outcome }; };
       const org = { org_id: 'org-2', owner: { member_id: 'owner-2' } };
       const caps = { sessionGroup: true };
@@ -88,7 +88,7 @@ test('owner session notices with an unconfirmed result only warn once in either 
       const org = { org_id: 'org-2', owner: { member_id: 'owner-2' } };
       assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
         sandboxed,
-        post: async () => ({ id: 'owner-chat' }),
+        post: async () => ({ conversation: { id: 'owner-chat', type: 'DM' }, created: false }),
         readCaps: () => ({ sessionGroup: true }),
         receive: async () => {
           calls += 1;
@@ -422,7 +422,7 @@ test('sendOwnerReauthDm: opens the owner DM then posts a reauth message (create_
   const calls = [];
   const post = async (orgId, urlPath, body) => {
     calls.push({ orgId, path: urlPath, body });
-    if (urlPath.endsWith('/conversations/dm')) return { id: 'cv-owner-1' };
+    if (urlPath.endsWith('/conversations/dm')) return { conversation: { id: 'cv-owner-1', type: 'DM' }, created: false };
     return { id: 'msg-1' };
   };
   const orgConfig = { slug: 'acme', org_id: 'org-1', owner: { member_id: 'owner-9' } };
@@ -439,6 +439,23 @@ test('sendOwnerReauthDm: opens the owner DM then posts a reauth message (create_
   assert.equal(calls[1].path, '/api/v1/conversations/cv-owner-1/messages');
   assert.ok(calls[1].body.content.body.text.includes('github'), 'message must name the app');
   assert.ok(calls[1].body.content.body.text.includes('重新授权'), 'message must prompt re-authorization');
+});
+
+test('owner DM lookups read cws-core\'s {conversation, created} answer and still accept a flat {id}', async () => {
+  for (const answer of [{ conversation: { id: 'cv-1', type: 'DM' }, created: true }, { id: 'cv-1' }]) {
+    const paths = [];
+    const post = async (_org, urlPath) => { paths.push(urlPath); return urlPath.endsWith('/conversations/dm') ? answer : { id: 'msg-1' }; };
+    const r = await sendOwnerReauthDm({ slug: 'acme', org_id: 'org-1', owner: { member_id: 'own-1' } }, { connectionId: 'c' }, { post });
+    assert.deepEqual(r, { sent: true, conversationId: 'cv-1' });
+    assert.equal(paths[1], '/api/v1/conversations/cv-1/messages');
+    const got = [];
+    assert.equal(await enqueueOwnerSessionNotice({ org_id: 'org-1', owner: { member_id: 'own-1' } }, 'n', 'l', {
+      post: async () => answer, readCaps: () => ({ sessionGroup: true }),
+      receive: async (msg) => { got.push(msg.endpoint); return { outcome: 'sent' }; },
+      enqueue: () => assert.fail('unexpected Origin fallback'),
+    }), true);
+    assert.deepEqual(got, ['cv-1|type:dm']);
+  }
 });
 
 test('sendOwnerReauthDm: no owner bound → no DM sent, no HTTP calls', async () => {
