@@ -135,11 +135,18 @@ const RESOURCE_TOKEN_KEYS = new Set([
   'docx_token', 'document_token', 'sheet_token', 'spreadsheet_token', 'table_token', 'base_token',
   'bitable_token', 'block_token', 'minute_token', 'minutes_token', 'board_token', 'whiteboard_token',
   'mindnote_token', 'slides_token', 'image_token', 'space_token',
+  // Pagination / sync cursors.
+  'sync_token', 'continuation_token',
 ]);
-/** `<counter>_tokens` / `<counter>Tokens` are counts (`max_tokens`, `input_tokens`), not credentials. */
+/**
+ * `…_tokens` / `…Tokens` whose other parts are all count words are counts,
+ * not credentials: `max_tokens`, `input_tokens`, `max_output_tokens`,
+ * `max_completion_tokens`, `max_new_tokens`, `budget_tokens`,
+ * `cache_read_input_tokens`. `access_tokens` is not.
+ */
 const TOKEN_COUNT_QUALIFIERS = new Set([
   'max', 'min', 'input', 'output', 'total', 'prompt', 'completion', 'num', 'cached', 'reasoning', 'context',
-  'used', 'remaining',
+  'used', 'remaining', 'new', 'budget', 'thinking', 'cache', 'read', 'creation',
 ]);
 /** Run-together credential names that do not end in a CREDENTIAL_LAST_ENDINGS word. */
 const CREDENTIAL_RUN_TOGETHER = new Set(['sessionid', 'sessionkey', 'sessiontoken', 'sessionsecret']);
@@ -150,7 +157,7 @@ function benignTokenKey(parts) {
   if (RESOURCE_TOKEN_KEYS.has(joined)) return true;
   if (last === 'tokens') {
     if (RESOURCE_TOKEN_KEYS.has(joined.slice(0, -1))) return true;
-    return parts.length === 2 && TOKEN_COUNT_QUALIFIERS.has(parts[0]);
+    return parts.length >= 2 && parts.slice(0, -1).every((p) => TOKEN_COUNT_QUALIFIERS.has(p));
   }
   return parts.length === 1 && RUN_TOGETHER_BENIGN_KEYS.has(last);
 }
@@ -162,12 +169,12 @@ const RUN_TOGETHER_BENIGN_KEYS = new Set([
 /**
  * The parts of a key name, lower-cased: `X-Api-Key` → [x, api, key],
  * `nextPageToken` → [next, page, token], `HTTPHeader` → [http, header].
- * NFKC first, so full-width `ＰＡＳＳＷＯＲＤ` reads as PASSWORD. Every
- * pattern is linear (the acronym split is a lookaround with no repetition).
+ * Folded first (foldText: combining marks dropped, then NFKC), so full-width
+ * `ＰＡＳＳＷＯＲＤ` reads as PASSWORD. Every step is linear (the acronym
+ * split is a lookaround with no repetition).
  */
 export function keyParts(key) {
-  return String(key)
-    .normalize('NFKC')
+  return foldText(key)
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/(?<=[A-Z])(?=[A-Z][a-z])/g, ' ')
     .toLowerCase()
@@ -184,7 +191,6 @@ export function credentialKey(key) {
   const joined = parts.join('');
   if (benignTokenKey(parts)) return false;
   if (CREDENTIAL_LAST.has(last) || CREDENTIAL_RUN_TOGETHER.has(last)) return true;
-  if (last === 'tokens') return true; // a list of tokens, not a count (see benignTokenKey)
   if (last === 'key' && prev && CREDENTIAL_KEY_QUALIFIERS.has(prev)) return true;
   if ((last === 'string' && prev === 'connection') || (last === 'str' && prev === 'conn')) return true;
   if (joined.endsWith('accesskeyid')) return true; // aws_access_key_id
@@ -227,13 +233,23 @@ function schemeCredential(s) {
     || (/[a-z]/.test(v) && /[A-Z]/.test(v) && !/^[A-Z][a-z]+$/.test(v));
 }
 
+/**
+ * NFKC with combining marks removed first: NFKC reorders runs of marks of
+ * different combining classes, which is quadratic in the run length (32 K
+ * marks took ~1.7 s); without them it is linear. Marks never belong to a
+ * credential name or shape.
+ */
+export function foldText(s) {
+  return String(s).replace(/\p{M}+/gu, '').normalize('NFKC');
+}
+
 /** True when a string looks like it carries a credential (NFKC-folded too: full-width text). */
 function credentialText(s) {
   const check = (t) => schemeCredential(t) || EXTRA_VALUE_RES.some((re) => re.test(t)) || containsSecretShape(t) || containsSecretText(t);
   if (check(s)) return true;
   // eslint-disable-next-line no-control-regex
   if (!/[^\x00-\x7f]/.test(s)) return false;
-  const folded = s.normalize('NFKC');
+  const folded = foldText(s);
   return folded !== s && check(folded);
 }
 
@@ -290,10 +306,14 @@ export function credentialPath(params, depth = 0, at = 'params') {
   }
   if (params === null || typeof params !== 'object') return null;
   if (isObj(params)) {
-    // A name / value pair: {name|key|header, value|content}.
+    // A name / value pair: {name|key|header, value|content}. A `content`
+    // counts only when it is one word (a token, not body text such as
+    // {name: "token", content: "<a paragraph>"}); a `value` always does. Text
+    // in either is still checked for credential shapes below.
     const name = ['name', 'key', 'header'].map((k) => params[k]).find((v) => typeof v === 'string');
     const field = ['value', 'content'].find((k) => k in params && present(params[k]));
-    if (name !== undefined && field && credentialKey(name)) return `${at}.${field}`;
+    const oneWord = field === 'value' || typeof params[field] !== 'string' || !/\s/.test(params[field].trim());
+    if (name !== undefined && field && oneWord && credentialKey(name)) return `${at}.${field}`;
   } else if (params.length === 2 && typeof params[0] === 'string' && typeof params[1] === 'string'
     && present(params[1]) && credentialKey(params[0])) {
     return `${at}[1]`;
@@ -367,7 +387,7 @@ export function pruneConfirmParams(entries, now = Date.now(), { inUse = null } =
  *
  * `inUse` (optional) lets the write also drop attached entries no card in use
  * references. It must be read under the pending-questions lock, or a card
- * recorded by another process in between loses its params (R2 #1): pass it as
+ * recorded by another process in between loses its params (a race seen in review): pass it as
  * a function together with `around`, a wrapper that takes that lock around
  * the write (lock order: pending, then params — the same as
  * recordPendingQuestion). pending-question.js `storeConfirmParamsForCards`

@@ -602,7 +602,7 @@ test('recordConfirmReceipt: writes source:"receipt" outcome; first receipt wins;
   assert.equal(checkConfirmation({ confirmation: 'm1', call: call(P1), now: T0 + 100_000, file: f }).mode, 'card');
 });
 
-test('R2 #7: the receipt hint comes only with the requester answer recorded just now', () => {
+test('receipt hint: attached only when this receipt records the confirm of the requester (not on redelivery, bystander tap or cancel)', () => {
   // First receipt from the requester: hint naming conn.confirm_actions.
   let f = tmpFile(); card(f);
   const first = recordConfirmReceiptWithHint(facts(), { now: T0 + 91_000, file: f });
@@ -626,7 +626,7 @@ test('R2 #7: the receipt hint comes only with the requester answer recorded just
   assert.equal(recordConfirmReceiptWithHint(facts({ selectedActionIds: ['opt_2'] }), { now: T0 + 91_000, file: f }).hint, null);
 });
 
-test('R3: comm-bridge appends exactly the hint recordConfirmReceiptWithHint returned', () => {
+test('receipt hint: comm-bridge appends exactly the hint recordConfirmReceiptWithHint returned', () => {
   const bridge = fs.readFileSync(fileURLToPath(new URL('../comm-bridge.js', import.meta.url)), 'utf8');
   assert.match(bridge, /const \{ outcome, hint \} = recordConfirmReceiptWithHint\(receiptFacts\(msg\)\);/);
   assert.match(bridge, /confirmHint = hint;/);

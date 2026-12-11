@@ -1400,10 +1400,12 @@ New `conn.invoke` params:
    (`app_token`, `obj_token`, `page_token`, `next_page_token`, `file_token`,
    `folder_token`, `node_token`, `wiki_token`, `doc_token`, `sheet_token`,
    `spreadsheet_token`, `table_token`, `base_token`, `minute_token`, … and
-   their plurals) and counts (`max_tokens`, `input_tokens`, …), which are
+   their plurals), cursors (`sync_token`, `continuation_token`) and counts
+   (`max_tokens`, `input_tokens`, `max_output_tokens`, `budget_tokens`, …), which are
    stored, as are `session_id`, `auth_required`, `signing_date`;
    `slack_app_token`, `upload_token` are not. Also: name / value pairs
-   `{name|key|header, value|content}` and header tuples `[name, value]` with
+   `{name|key|header, value|content}` (a `content` only when it is one
+   word, not body text) and header tuples `[name, value]` with
    such a name; values the shared secret detectors flag (text-redact /
    activity privacy: inline `Authorization:` / `Cookie:` headers, Bearer /
    Basic, JWT, PEM keys, GitHub / GitLab / Slack / `sk-` / Google `AIza` /

@@ -2015,7 +2015,8 @@ async function runConfirmPrepare() {
     // confirms are kept on this host by digest (never in the card, which
     // lands in C4) and handed back by conn.confirm_actions after the tap.
     // Over 64 KB → PARAMS_TOO_LARGE and no card.
-    // The cards-in-use set is read under the pending lock (R2 #1).
+    // The cards-in-use set is read under the pending lock, so a card another
+    // session records meanwhile keeps its params.
     const { refused } = storeConfirmParamsForCards(out
       .map((x, i) => ({ x, i }))
       .filter(({ x }) => x.needs_confirmation)
