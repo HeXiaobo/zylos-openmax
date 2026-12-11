@@ -304,12 +304,12 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-291 | 473 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 28bf27548ca9 | 4. **'conn.invoke {app, action, params}'** — run the action ('params'  |
 | R-292 | 475 | Important: connecting an IM channel to this Agent  | SKILL.md | kept (also in reference) | 4a96ee05d424 | **A failed write or send:** tell the user what the provider said in pl |
 | R-293 | 477 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | e14b99b5a60c | **Write confirmation ('connector_confirm', per org, off by default)**  |
-| R-294 | 479 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 8d7c4a80ece9>73867703ee74 | 1. 'conn.confirm_prepare {actions:[{app\|connectionId, action, params,  |
+| R-294 | 479 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 8d7c4a80ece9>0f69a981e69d | 1. 'conn.confirm_prepare {actions:[{app\|connectionId, action, params,  |
 | R-295 | 480 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 883290506af8 | 2. Send ONE '[CARD]' exactly as its 'instruction' says: its 'card.kind |
-| R-296 | 481 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 01842309bf47 | 3. On the receipt for that card, call 'conn.invoke' for each action, i |
-| R-297 | 482 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 6b567a4e0203 | 4. When the requester chose 取消 or a call is refused (nothing was sent) |
+| R-296 | 481 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 01842309bf47>dda748aad030 | 3. On the receipt for that card, call 'conn.invoke' for each action, i |
+| R-297 | 482 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 6b567a4e0203>07828b3eface | 4. When the requester chose 取消 or a call is refused (nothing was sent) |
 | R-298 | 484 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | b16853e80868 | A direct-connector action that is not in the app's catalog gets no car |
-| R-299 | 485 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 060f8949aa10 | 5. If any 'conn.invoke' result in the task carried a 'confirmation' fi |
+| R-299 | 485 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 060f8949aa10>65d3375457c9 | 5. If any 'conn.invoke' result in the task carried a 'confirmation' fi |
 | R-300 | 487 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 6b44d655fd69 | Outside OpenMax (Lark, Feishu, other IM) there is no card. Run 'conn.c |
 | R-301 | 489 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | d484d2fa30b8>234d4e95aea6 | **Changing the switch.** When someone asks in the conversation to turn |
 | R-302 | 491 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | a40fcb2b50a4 | **File parameters (Composio / proxy connectors).** For a file param (' |

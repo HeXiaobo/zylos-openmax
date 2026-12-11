@@ -6,14 +6,16 @@ import path from 'node:path';
 
 import {
   validateScope, resolveConfirmPolicy, inScope, gateDecision, confirmCardProblem,
-  checkConfirmation as rawCheckConfirmation, markConfirmStopped, recordConfirmReceipt, scanExpiredConfirmCards, expiredCardNotice,
-  CONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS, DIGEST_MISMATCH_USER_TEXT,
+  checkConfirmation as rawCheckConfirmation, markConfirmStopped, recordConfirmReceipt, confirmReceiptHint, confirmActionsView,
+  CONFIRM_OPTIONS, RECONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_CARD_STALE_MS, CONFIRM_EXEC_WINDOW_MS, DIGEST_MISMATCH_USER_TEXT,
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
   EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
   confirmCardTemplate, CONFIRM_FIELD_KEY,
 } from './connector-confirm.js';
+import * as connectorConfirm from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
+  CONFIRM_CARDS_MAX, PENDING_QUESTION_TTL_MS, isLiveConfirmCard,
 } from './pending-question.js';
 import { classifyEffect, paramsDigest } from './conn-effect.js';
 
@@ -275,12 +277,12 @@ test('gate: every rejection reason', () => {
   // Invoked more than 30 minutes after the tap (execution window).
   f = tmpFile(); card(f, { outcome: receiptOutcome() });
   rejects(() => checkConfirmation({ confirmation: 'm1', call: call(), now: T0 + 60_000 + CONFIRM_EXEC_WINDOW_MS + 1, file: f }), 'confirmation_invalid', 'execution_window_expired');
-  // Answered after 30 minutes (a late tap on a card not yet scanned).
-  f = tmpFile(); card(f, { outcome: receiptOutcome({ at: iso(T0 + CONNECTOR_CONFIRM_TTL_MS + 1000) }) });
-  rejects(() => checkConfirmation({ confirmation: 'm1', call: call(), now: T0 + 60_000, file: f }), 'confirmation_invalid', 'expired');
-  // Marked expired by the scan.
-  f = tmpFile(); card(f, { outcome: receiptOutcome(), extra: { status: 'expired' } });
-  rejects(() => checkConfirmation({ confirmation: 'm1', call: call(), now, file: f }), 'confirmation_invalid', 'expired');
+  // Tapped more than 30 minutes after the send (OPENM-1668): stale, ask again.
+  f = tmpFile(); card(f, { outcome: receiptOutcome({ at: iso(T0 + CONFIRM_CARD_STALE_MS + 1000) }) });
+  rejects(() => checkConfirmation({ confirmation: 'm1', call: call(), now: T0 + CONFIRM_CARD_STALE_MS + 2000, file: f }), 'confirmation_invalid', 'stale_reconfirm_required');
+  // Marked expired by an older plugin's scan, tapped later: stale as well.
+  f = tmpFile(); card(f, { outcome: receiptOutcome({ at: iso(T0 + 3 * 86_400_000) }), extra: { status: 'expired' } });
+  rejects(() => checkConfirmation({ confirmation: 'm1', call: call(), now: T0 + 3 * 86_400_000 + 1000, file: f }), 'confirmation_invalid', 'stale_reconfirm_required');
 
   f = tmpFile(); card(f, { outcome: receiptOutcome() });
   rejects(() => checkConfirmation({ confirmation: 'm1', call: call(P1, { action: 'shopify-app-products/delete' }), now, file: f }), 'confirmation_invalid', 'action_not_listed');
@@ -731,10 +733,11 @@ test('gate: an external text confirmation is refused in a Workspace conversation
     assert.equal(checkConfirmation({ confirmation: extConf(rec.id), call: call(params), conversationId, externalRows: REPLY, now: T0 + 120_000, file: f }).mode, 'external');
   }
 });
-// --- two windows: tap within 30 min of send; run within 30 min of the tap -------
+// --- no tap deadline; stale after 30 min; run within 30 min of the tap ---------
 
-test('windows: the 30-minute TTL and the execution window are separate 30-minute constants', () => {
+test('windows: external TTL, card stale threshold and execution window are separate 30-minute constants', () => {
   assert.equal(CONNECTOR_CONFIRM_TTL_MS, 30 * 60_000);
+  assert.equal(CONFIRM_CARD_STALE_MS, 30 * 60_000);
   assert.equal(CONFIRM_EXEC_WINDOW_MS, 30 * 60_000);
 });
 
@@ -763,17 +766,22 @@ test('windows: invoke more than 30 minutes after the tap → execution_window_ex
   rejects(() => checkConfirmation({ confirmation: 'm1', call: call(), now: T0 + 31 * 60_000 + 1, file: g }), 'confirmation_invalid', 'execution_window_expired');
 });
 
-test('windows: a tap more than 30 minutes after the send is still refused as expired, whenever invoked', () => {
+test('windows: a tap more than 30 minutes after the send is stale (stale_reconfirm_required), never expired; nothing consumed', () => {
   for (const now of [T0 + 31 * 60_000, T0 + 40 * 60_000]) {
     const f = tmpFile();
-    card(f, { outcome: receiptOutcome({ at: iso(T0 + CONNECTOR_CONFIRM_TTL_MS + 1) }) });
-    rejects(() => checkConfirmation({ confirmation: 'm1', call: call(), now, file: f }), 'confirmation_invalid', 'expired');
+    card(f, { outcome: receiptOutcome({ at: iso(T0 + CONFIRM_CARD_STALE_MS + 1) }) });
+    const e = rejects(() => checkConfirmation({ confirmation: 'm1', call: call(), now, file: f }), 'confirmation_invalid', 'stale_reconfirm_required');
+    assert.match(e.hint, /conn\.confirm_actions/);
+    assert.match(e.hint, /reconfirmOf/);
+    const rec = findPendingQuestion('m1', { file: f });
+    assert.equal(rec.consumed, undefined);
+    assert.equal(rec.status, undefined);
   }
 });
 
 test('windows: a tap at exactly minute 30 counts; its actions run until minute 60 and no later', () => {
   const f = tmpFile();
-  card(f, { outcome: receiptOutcome({ at: iso(T0 + CONNECTOR_CONFIRM_TTL_MS) }) });
+  card(f, { outcome: receiptOutcome({ at: iso(T0 + CONFIRM_CARD_STALE_MS) }) });
   assert.equal(checkConfirmation({ confirmation: 'm1', call: call(), now: T0 + 60 * 60_000, file: f }).mode, 'card');
   rejects(() => checkConfirmation({ confirmation: 'm1', call: call(P2), now: T0 + 60 * 60_000 + 1, file: f }), 'confirmation_invalid', 'execution_window_expired');
 });
@@ -789,54 +797,123 @@ test('windows: the execution window uses the receipt-sourced outcome.at, not whe
   rejects(() => checkConfirmation({ confirmation: 'm1', call: call(P2), now: T0 + 59 * 60_000 + 1, file: f }), 'confirmation_invalid', 'execution_window_expired');
 });
 
-test('windows: an answered card stays live (trim-protected) through its execution window', () => {
-  const answered = { kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'a', askedAt: iso(T0), outcome: receiptOutcome({ at: iso(T0 + 29 * 60_000) }) };
-  const other = { kind: 'k', cardMessageId: 'n', askedAt: iso(T0 + 1) };
-  assert.deepEqual(trimPendingQuestions([answered, other], 1, T0 + 45 * 60_000).map((r) => r.cardMessageId), ['a']);
-  assert.deepEqual(trimPendingQuestions([answered, other], 1, T0 + 60 * 60_000).map((r) => r.cardMessageId), ['n']);
+test('isLiveConfirmCard: an unanswered card is live for 30 days; an answered one through its execution window; a stale tap releases nothing', () => {
+  const base = { kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'a', askedAt: iso(T0) };
+  assert.equal(isLiveConfirmCard(base, T0 + 31 * 60_000), true, 'no 30-minute tap deadline');
+  assert.equal(isLiveConfirmCard(base, T0 + PENDING_QUESTION_TTL_MS), true);
+  assert.equal(isLiveConfirmCard(base, T0 + PENDING_QUESTION_TTL_MS + 1), false);
+  const answered = { ...base, outcome: receiptOutcome({ at: iso(T0 + 29 * 60_000) }) };
+  assert.equal(isLiveConfirmCard(answered, T0 + 45 * 60_000), true);
+  assert.equal(isLiveConfirmCard(answered, T0 + 60 * 60_000), false);
+  assert.equal(isLiveConfirmCard({ ...base, outcome: receiptOutcome({ at: iso(T0 + 31 * 60_000) }) }, T0 + 32 * 60_000), false);
 });
 
+// --- T6: no expiry scan, no 「已取消（30 分钟内未确认）」 -------------------------
 
-// --- expiry scan --------------------------------------------------------------
-
-test('scanExpiredConfirmCards: only unanswered confirm cards older than 30 min, each exactly once; later tap rejected', () => {
+test('T6: the expiry scan and its notice are gone; an unanswered card past 30 minutes keeps no expired mark and can still be confirmed', () => {
+  assert.equal(connectorConfirm.scanExpiredConfirmCards, undefined);
+  assert.equal(connectorConfirm.expiredCardNotice, undefined);
+  assert.equal(connectorConfirm.EXPIRED_USER_TEXT, undefined);
+  assert.doesNotMatch(Object.values(connectorConfirm.GATE_HINTS).join('\n'), /30 分钟内未确认/);
+  const bridge = fs.readFileSync(new URL('../comm-bridge.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(bridge, /write-confirm-expiry|scanExpiredConfirmCards|expiredCardNotice/);
   const f = tmpFile();
   card(f, { id: 'old' });
-  card(f, { id: 'fresh', askedAt: iso(T0 + 20 * 60_000) });
-  card(f, { id: 'answered', outcome: receiptOutcome() });
-  card(f, { id: 'other-kind', kind: 'upgrade.confirm' });
-  const now = T0 + CONNECTOR_CONFIRM_TTL_MS + 1000;
-  const first = scanExpiredConfirmCards({ now, file: f });
-  assert.deepEqual(first.map((r) => r.cardMessageId), ['old']);
-  assert.equal(first[0].status, 'expired');
-  assert.deepEqual(scanExpiredConfirmCards({ now: now + 60_000, file: f }), [], 'notified only once');
-  assert.equal(findPendingQuestion('fresh', { file: f }).status, undefined);
-  // A tap arriving after expiry is recorded but cannot authorize.
-  recordConfirmReceipt(facts({ cardMessageId: 'old' }), { now, file: f });
-  rejects(() => checkConfirmation({ confirmation: 'old', call: call(), now, file: f }), 'confirmation_invalid', 'expired');
-  assert.match(expiredCardNotice(first[0]), /已取消（30 分钟内未确认）/);
+  // Recording other records 3 days later does not mark it either.
+  recordPendingQuestion({ kind: 'k', askedOf: 'u', conversationId: 'c', cardMessageId: 'q', actionIds: ['a'], askedAt: iso(T0 + 3 * 86_400_000) }, { file: f });
+  const rec = findPendingQuestion('old', { file: f });
+  assert.equal(rec.status, undefined);
+  assert.equal(rec.expiryNotifiedAt, undefined);
 });
 
-// --- trim priority --------------------------------------------------------------
+// --- T1 / T3: late taps --------------------------------------------------------
 
-test('trim at PENDING_QUESTIONS_MAX drops live confirm cards last', () => {
+test('T1: tapped 3 days after the send → the tap is recorded (not expired); the gate asks to re-confirm, confirm_actions has the params', () => {
   const f = tmpFile();
-  card(f, { id: 'confirm-live', askedAt: iso(T0) });
-  card(f, { id: 'confirm-used', askedAt: iso(T0), extra: { status: 'used' } });
-  for (let i = 0; i < PENDING_QUESTIONS_MAX; i += 1) {
+  const pf = path.join(path.dirname(f), 'confirm-params.json');
+  fs.writeFileSync(pf, JSON.stringify({ [paramsDigest(P1)]: { params: P1, storedAt: iso(Date.now()) }, [paramsDigest(P2)]: { params: P2, storedAt: iso(Date.now()) } }));
+  card(f);
+  assert.deepEqual(findPendingQuestion('m1', { file: f }).confirmParams, { [paramsDigest(P1)]: P1, [paramsDigest(P2)]: P2 });
+  const tap = T0 + 3 * 86_400_000;
+  const out = recordConfirmReceipt(facts({ settledAt: iso(tap) }), { now: tap + 1000, file: f });
+  assert.equal(out.source, 'receipt');
+  assert.match(confirmReceiptHint('m1', { file: f }), /conn\.confirm_actions \{"card":"m1"\}/);
+  const view = confirmActionsView(findPendingQuestion('m1', { file: f }), { now: tap + 2000 });
+  assert.equal(view.stale, true);
+  assert.equal(view.answer, 'confirmed');
+  assert.equal(view.sent_at, iso(T0));
+  assert.equal(view.tapped_after_minutes, 3 * 24 * 60);
+  assert.deepEqual(view.actions.map((a) => a.params), [P1, P2]);
+  assert.match(view.instruction, /STALE/);
+  assert.match(view.instruction, /reconfirmOf/);
+  rejects(() => checkConfirmation({ confirmation: 'm1', call: call(), now: tap + 3000, file: f }), 'confirmation_invalid', 'stale_reconfirm_required');
+});
+
+test('T3: the re-confirmation card (继续执行 / 取消) passes the shape check; 继续执行 → the same params run; 取消 → nothing', () => {
+  const template = confirmCardTemplate('u-req', [A(P1)], { reconfirm: { sentAt: iso(T0) } });
+  assert.deepEqual(template.fields[0].options.map((o) => o.label), [...RECONFIRM_OPTIONS]);
+  assert.match(template.fields[0].label, /^这张卡发出已超过 30 分钟（发出时间 .+），是否仍按以下内容执行？$/);
+  assert.equal(confirmCardProblem({ interactionType: 'form', askedOf: 'u-req', meta: template.meta, card: template }), null);
+  const formCard = (id, extra = {}) => recordPendingQuestion({
+    kind: CONNECTOR_CONFIRM_KIND, askedOf: 'u-req', conversationId: 'conv-1', cardMessageId: id, interactionType: 'form',
+    fields: { confirm: ['opt_1', 'opt_2'] }, questions: { confirm: { type: 'choice' } }, askedAt: iso(T0 + 3 * 86_400_000), meta: template.meta, ...extra,
+  }, { file: f });
+  const f = tmpFile();
+  formCard('re-1');
+  const formFacts = (o) => facts({ interactionType: 'form', cardMessageId: o.id, selectedActionIds: [o.opt], settledAt: iso(T0 + 3 * 86_400_000 + 60_000) });
+  recordConfirmReceipt(formFacts({ id: 're-1', opt: 'opt_1' }), { now: T0 + 3 * 86_400_000 + 61_000, file: f });
+  assert.match(confirmReceiptHint('re-1', { file: f }), /re-1/);
+  assert.equal(checkConfirmation({ confirmation: 're-1', call: call(P1), now: T0 + 3 * 86_400_000 + 120_000, file: f }).mode, 'card');
+  formCard('re-2');
+  recordConfirmReceipt(formFacts({ id: 're-2', opt: 'opt_2' }), { now: T0 + 3 * 86_400_000 + 61_000, file: f });
+  assert.equal(confirmReceiptHint('re-2', { file: f }), null, 'no confirm_actions hint after 取消');
+  rejects(() => checkConfirmation({ confirmation: 're-2', call: call(P1), now: T0 + 3 * 86_400_000 + 120_000, file: f }), 'confirmation_invalid', 'not_confirmed');
+});
+
+test('confirmActionsView: a card tapped in time is not stale; actions without stored params say so (older plugin)', () => {
+  const f = tmpFile();
+  card(f, { outcome: receiptOutcome() });
+  const v = confirmActionsView(findPendingQuestion('m1', { file: f }), { now: T0 + 120_000 });
+  assert.equal(v.stale, false);
+  assert.equal(v.answer, 'confirmed');
+  assert.deepEqual(v.actions.map((a) => a.params_available), [false, false]);
+  assert.match(v.instruction, /re-supply exactly the params/);
+});
+
+// --- T5 / T11: retention ---------------------------------------------------------
+
+test('T5: confirm cards are dropped 30 days after they were sent; other records are not aged out here', () => {
+  const recs = [
+    { kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'aged', askedAt: iso(T0) },
+    { kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'young', askedAt: iso(T0 + 86_400_000) },
+    { kind: 'k', cardMessageId: 'other', askedAt: iso(T0) },
+  ];
+  const now = T0 + PENDING_QUESTION_TTL_MS + 1000;
+  assert.deepEqual(trimPendingQuestions(recs, PENDING_QUESTIONS_MAX, now).map((r) => r.cardMessageId), ['young', 'other']);
+  assert.deepEqual(trimPendingQuestions(recs, PENDING_QUESTIONS_MAX, T0 + PENDING_QUESTION_TTL_MS).map((r) => r.cardMessageId), ['aged', 'young', 'other']);
+});
+
+test('T11: confirm cards are counted apart (cap 200, oldest dropped); other pending questions keep their own cap of 50', () => {
+  assert.equal(CONFIRM_CARDS_MAX, 200);
+  const f = tmpFile();
+  for (let i = 0; i < 10; i += 1) {
+    recordPendingQuestion({ kind: 'k', askedOf: 'u', conversationId: 'c', cardMessageId: `q${i}`, actionIds: ['a'], askedAt: iso(T0 + i) }, { file: f });
+  }
+  for (let i = 0; i < CONFIRM_CARDS_MAX + 1; i += 1) card(f, { id: `card${i}`, askedAt: iso(T0 + 100 + i) });
+  const ids = listPendingQuestions({ file: f }).map((r) => r.cardMessageId);
+  assert.ok(!ids.includes('card0'), 'the 201st card drops the oldest card');
+  assert.ok(ids.includes('card1') && ids.includes('card200'));
+  assert.equal(ids.filter((id) => id.startsWith('card')).length, CONFIRM_CARDS_MAX);
+  assert.equal(ids.filter((id) => id.startsWith('q')).length, 10, 'other pending questions untouched');
+  rejects(() => checkConfirmation({ confirmation: 'card0', call: call(), now: T0 + 1000, file: f }), 'confirmation_invalid', 'card_not_found');
+  // 50 more ordinary questions: they trim among themselves, the cards stay.
+  for (let i = 10; i < 10 + PENDING_QUESTIONS_MAX; i += 1) {
     recordPendingQuestion({ kind: 'k', askedOf: 'u', conversationId: 'c', cardMessageId: `q${i}`, actionIds: ['a'], askedAt: iso(T0 + 1000 + i) }, { file: f });
   }
-  const ids = listPendingQuestions({ file: f }).map((r) => r.cardMessageId);
-  assert.equal(ids.length, PENDING_QUESTIONS_MAX);
-  assert.ok(ids.includes('confirm-live'), 'live confirm card survived');
-  assert.ok(!ids.includes('confirm-used'), 'used confirm card dropped like any other');
-  assert.ok(!ids.includes('q0'), 'oldest ordinary card dropped');
-  // When only live confirm cards are left to drop, the oldest goes first.
-  const recs = [1, 2, 3].map((i) => ({ kind: CONNECTOR_CONFIRM_KIND, cardMessageId: `c${i}`, askedAt: iso(T0 + i) }));
-  assert.deepEqual(trimPendingQuestions(recs, 2, T0 + 10).map((r) => r.cardMessageId), ['c2', 'c3']);
-  // An expired-by-age confirm card is not protected.
-  const aged = [{ kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'aged', askedAt: iso(T0) }, { kind: 'k', cardMessageId: 'n', askedAt: iso(T0 + 1) }];
-  assert.deepEqual(trimPendingQuestions(aged, 1, T0 + CONNECTOR_CONFIRM_TTL_MS + 5).map((r) => r.cardMessageId), ['n']);
+  const after = listPendingQuestions({ file: f }).map((r) => r.cardMessageId);
+  assert.equal(after.filter((id) => id.startsWith('q')).length, PENDING_QUESTIONS_MAX);
+  assert.ok(!after.includes('q0'));
+  assert.equal(after.filter((id) => id.startsWith('card')).length, CONFIRM_CARDS_MAX);
 });
 
 test('confirmPolicyLoosening: off/on, all/list, removed entries, swaps', () => {
@@ -853,24 +930,6 @@ test('confirmPolicyLoosening: off/on, all/list, removed entries, swaps', () => {
   assert.equal(confirmPolicyLoosening(P({ enabled: true, scope: { connectors: 'oops' } }), list({ app: 'a' })).loosening, true);
   assert.equal(describeConfirmPolicy(P(undefined)).en, 'off (connector write actions need no confirmation)');
   assert.equal(describeConfirmPolicy(list({ app: 'a', connectionId: 'c1' })).zh, '开启，范围：a（连接 c1）');
-});
-
-test('expiry notice: rendered with the bridge\'s empty System sender id, it reads "System said:" with no id and no message-context', async () => {
-  // comm-bridge.js notifyConfirmExpired passes { displayName: 'System', id: '' }
-  // and no messageId; pin how that reaches the Agent.
-  const { formatInboundForC4 } = await import('./message.js');
-  const notice = expiredCardNotice({ cardMessageId: '42', meta: { actions: [{ app: 'shopify-app', action: 'x/update', summary: '草帽 89 → 80' }] } });
-  const body = formatInboundForC4(
-    { type: 'group', id: 'cv-1', name: 'g' },
-    { displayName: 'System', id: '' },
-    { content: notice, type: 'text' },
-    [],
-    { orgId: 'o-1', orgName: 'Org' },
-  );
-  assert.match(body, /<current-message>\nSystem said: \[Connector Confirmation Expired\] The write-confirmation card 42 /);
-  assert.doesNotMatch(body, /System \(/);
-  assert.doesNotMatch(body, /<message-context/);
-  assert.match(body, /\n {2}- 草帽 89 → 80/);
 });
 
 // --- [READ-ONLY] marker vs the gate (acceptance #903) -------------------------------

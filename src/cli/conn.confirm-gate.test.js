@@ -13,6 +13,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { paramsDigest } from '../lib/conn-effect.js';
+import { recordPendingQuestion } from '../lib/pending-question.js';
+import { recordConfirmReceipt } from '../lib/connector-confirm.js';
 
 const cliPath = fileURLToPath(new URL('./conn.js', import.meta.url));
 const ORG = 'org-1';
@@ -448,14 +450,140 @@ test('invoked more than 30 min after the tap → execution_window_expired, nothi
   assert.equal(effectLog(home)[0].gate, 'rejected:confirmation_invalid:execution_window_expired');
 });
 
-test('tapped more than 30 min after the card was sent → expired, nothing sent', async () => {
+test('tapped more than 30 min after the card was sent → stale_reconfirm_required (not expired), nothing sent', async () => {
   const outcome = { source: 'receipt', actorMemberId: 'u-req', actorKind: 'human_member', optionIndex: 0, at: minAgo(5) };
   const home = setupHome({ confirm: ALL_ON, pending: [confirmCard({ actions: [metaFor(WRITE)], askedAt: minAgo(36), outcome })] });
   await withServer(async (url, seen) => {
     const r = await runConn(home, 'conn.invoke', { ...WRITE, confirmation: 'm-card', requesterMemberId: 'u-req' }, url);
-    assert.equal(lastJsonLine(r.stderr).reason, 'expired');
+    assert.equal(lastJsonLine(r.stderr).reason, 'stale_reconfirm_required');
     assert.equal(executes(seen).length, 0);
   });
+});
+
+// --- OPENM-1668: no tap deadline; params stored locally; stale → re-confirm -------
+
+const runtimeOf = (home) => path.join(home, 'zylos/components/openmax/runtime');
+const paramsStoreOf = (home) => path.join(runtimeOf(home), 'confirm-params.json');
+// What the [CARD] / comm.ask send path records (it picks the params up by digest).
+function recordCard(home, id, card, { askedAt, tapAt, option = 'opt_1' } = {}) {
+  const file = path.join(runtimeOf(home), 'pending-questions.json');
+  recordPendingQuestion({
+    kind: card.kind, askedOf: card.askedOf, conversationId: 'conv-1', cardMessageId: id, interactionType: 'form',
+    fields: { confirm: ['opt_1', 'opt_2'] }, questions: { confirm: { type: 'choice' } }, askedAt, meta: card.meta,
+  }, { file });
+  if (tapAt) {
+    recordConfirmReceipt({
+      interactionType: 'form', cardMessageId: id, cardConversationId: 'conv-1', selectedActionIds: [option], selectedCount: 1,
+      actorMemberId: 'u-req', actorKind: 'human_member', settledAt: tapAt,
+    }, { file });
+  }
+}
+
+test('T1/T3: card tapped 3 days later → stale; confirm_actions returns the original params; re-confirmation card with them; 继续执行 → executes once', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  await withServer(async (url, seen) => {
+    const p = await runConn(home, 'conn.confirm_prepare', {
+      requesterMemberId: 'u-req', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: '写入 A1' }],
+    }, url);
+    assert.equal(p.code, 0, p.stderr);
+    const prep = JSON.parse(p.stdout);
+    assert.match(prep.instruction, /conn\.confirm_actions/);
+    const days3 = 3 * 24 * 60;
+    recordCard(home, 'm-old', prep.card, { askedAt: minAgo(days3), tapAt: minAgo(1) });
+    assert.deepEqual(pendingOf(home)[0].confirmParams, { [paramsDigest(WRITE.params)]: WRITE.params });
+
+    // The tap is not refused as expired; the original card does not release its action.
+    const r0 = await runConn(home, 'conn.invoke', { ...WRITE, confirmation: 'm-old', requesterMemberId: 'u-req' }, url);
+    assert.equal(lastJsonLine(r0.stderr).reason, 'stale_reconfirm_required');
+
+    const a = await runConn(home, 'conn.confirm_actions', { card: 'm-old' }, url);
+    assert.equal(a.code, 0, a.stderr);
+    const view = JSON.parse(a.stdout);
+    assert.equal(view.stale, true);
+    assert.equal(view.answer, 'confirmed');
+    assert.ok(view.elapsed_minutes >= days3);
+    assert.deepEqual(view.actions[0].params, WRITE.params);
+    assert.equal(view.actions[0].connectionId, 'c-gs');
+
+    const re = await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-old' }, url);
+    assert.equal(re.code, 0, re.stderr);
+    const reprep = JSON.parse(re.stdout);
+    assert.equal(reprep.meta.actions[0].digest, paramsDigest(WRITE.params), 'same digest as the original card');
+    assert.deepEqual(reprep.card.fields[0].options, [{ label: '继续执行' }, { label: '取消' }]);
+    assert.match(reprep.card.fields[0].label, /这张卡发出已超过 30 分钟（发出时间 .+），是否仍按以下内容执行？/);
+    assert.equal(reprep.card.askedOf, 'u-req');
+    assert.equal(reprep.reconfirm_of.card, 'm-old');
+
+    // 取消 on the new card → nothing runs.
+    recordCard(home, 'm-no', reprep.card, { askedAt: minAgo(2), tapAt: minAgo(1), option: 'opt_2' });
+    const rc = await runConn(home, 'conn.invoke', { ...WRITE, confirmation: 'm-no', requesterMemberId: 'u-req' }, url);
+    assert.equal(lastJsonLine(rc.stderr).reason, 'not_confirmed');
+    // 继续执行 → the original params run.
+    recordCard(home, 'm-new', reprep.card, { askedAt: minAgo(2), tapAt: minAgo(1) });
+    const fresh = JSON.parse((await runConn(home, 'conn.confirm_actions', { card: 'm-new' }, url)).stdout);
+    assert.equal(fresh.stale, false);
+    const r = await runConn(home, 'conn.invoke', { connectionId: 'c-gs', action: WRITE.action, params: fresh.actions[0].params, confirmation: 'm-new', requesterMemberId: 'u-req' }, url);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).confirmation.mode, 'card');
+    assert.equal(executes(seen).length, 1);
+  });
+});
+
+test('T4: params over 64 KB → PARAMS_TOO_LARGE, no card, nothing stored', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  await withServer(async (url) => {
+    const big = { range: 'A1', values: [['x'.repeat(64 * 1024)]] };
+    const r = await runConn(home, 'conn.confirm_prepare', {
+      requesterMemberId: 'u-req', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: big, summary: '大批量' }],
+    }, url);
+    assert.equal(r.code, 1);
+    const err = lastJsonLine(r.stderr);
+    assert.equal(err.code, 'PARAMS_TOO_LARGE');
+    assert.match(err.error, /split it into smaller batches/);
+    assert.equal(r.stdout.trim(), '', 'no card');
+    assert.equal(fs.existsSync(paramsStoreOf(home)), false);
+  });
+});
+
+test('T8: params stay out of the card (which lands in C4); stored locally with mode 0600; credential-looking params are not stored', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  await withServer(async (url) => {
+    const secretish = { range: 'Z9', values: [['marker-value-7f3a']] };
+    const r = await runConn(home, 'conn.confirm_prepare', {
+      requesterMemberId: 'u-req', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: secretish, summary: '写入 Z9' }],
+    }, url);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.doesNotMatch(JSON.stringify(out.card), /marker-value-7f3a/);
+    assert.equal(out.card.meta.actions[0].params, undefined);
+    const store = JSON.parse(fs.readFileSync(paramsStoreOf(home), 'utf8'));
+    assert.deepEqual(store[paramsDigest(secretish)].params, secretish);
+    assert.equal(fs.statSync(paramsStoreOf(home)).mode & 0o777, 0o600);
+
+    const withToken = { range: 'A1', access_token: 'tok-abc' };
+    const t = await runConn(home, 'conn.confirm_prepare', {
+      requesterMemberId: 'u-req', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: withToken, summary: 'x' }],
+    }, url);
+    assert.equal(t.code, 0, t.stderr);
+    const tout = JSON.parse(t.stdout);
+    assert.ok(tout.card, 'the card is still made');
+    assert.equal(tout.params_not_stored[0].path, 'params.access_token');
+    assert.match(tout.warning, /NOT stored/);
+    assert.equal(JSON.parse(fs.readFileSync(paramsStoreOf(home), 'utf8'))[paramsDigest(withToken)], undefined);
+  });
+});
+
+test('conn.confirm_actions: unknown card → card_not_found; a card from an older plugin (no stored params) → params_available:false', async () => {
+  const home = setupHome({ confirm: ALL_ON, pending: [confirmCard({ actions: [metaFor(WRITE)] })] });
+  const miss = await runConn(home, 'conn.confirm_actions', { card: 'nope' });
+  assert.equal(miss.code, 1);
+  assert.equal(lastJsonLine(miss.stderr).code, 'card_not_found');
+  const ok = await runConn(home, 'conn.confirm_actions', { card: 'm-card' });
+  assert.equal(ok.code, 0, ok.stderr);
+  const v = JSON.parse(ok.stdout);
+  assert.equal(v.stale, false);
+  assert.equal(v.actions[0].params_available, false);
+  assert.equal(v.actions[0].params, null);
 });
 
 // --- direct: classified from the catalog entry before the request -----------------

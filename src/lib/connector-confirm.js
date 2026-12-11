@@ -31,10 +31,19 @@
  * the card text and supplies askedOf / requesterMemberId. It protects against
  * mistakes and injected instructions, not against a compromised Agent.
  *
- * Two windows: the tap must come within 30 minutes of the card being sent
- * (CONNECTOR_CONFIRM_TTL_MS, else `expired`); the confirmed actions then run
- * within 30 minutes of the tap (CONFIRM_EXEC_WINDOW_MS, measured from the
+ * A web confirmation card has no tap deadline (OPENM-1668): it can be
+ * answered for as long as the platform keeps it clickable (30 days). Its
+ * actions' original params are stored locally by digest at prepare time
+ * (confirm-params.js) and handed back after the tap by conn.confirm_actions.
+ * A card tapped more than 30 minutes after it was sent (CONFIRM_CARD_STALE_MS)
+ * is stale: its actions are not released (`stale_reconfirm_required`), and
+ * the Agent asks again with a re-confirmation card (继续执行 / 取消) built
+ * from the same params. Once validly tapped, the confirmed actions run within
+ * 30 minutes of the tap (CONFIRM_EXEC_WINDOW_MS, measured from the
  * receipt-sourced answer time, else `execution_window_expired`).
+ *
+ * An external-IM text confirmation keeps its 30-minute rule: the reply must
+ * come within CONNECTOR_CONFIRM_TTL_MS of the prepare (else `expired`).
  *
  * Fail closed: an enabled config with a malformed scope gates EVERYTHING (as
  * "all") and warns; it never silently passes.
@@ -55,14 +64,15 @@
  */
 
 import {
-  CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_EXTERNAL_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS, PENDING_QUESTIONS_PATH,
-  PENDING_QUESTIONS_MAX, askedOfList, mutatePendingQuestions, trimPendingQuestions,
+  CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_EXTERNAL_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_CARD_STALE_MS, CONFIRM_EXEC_WINDOW_MS,
+  PENDING_QUESTIONS_PATH, PENDING_QUESTIONS_MAX, askedOfList, findPendingQuestion, mutatePendingQuestions, trimPendingQuestions,
 } from './pending-question.js';
 import { DIGEST_RE, parseSpec } from './conn-effect.js';
 import { resolveActionDef } from './direct-exec.js';
+import { formatLocalTime } from './local-time.js';
 import crypto from 'node:crypto';
 
-export { CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_EXTERNAL_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_EXEC_WINDOW_MS };
+export { CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_EXTERNAL_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_CARD_STALE_MS, CONFIRM_EXEC_WINDOW_MS };
 
 /**
  * The external IM channels an external confirmation may name (a whitelist:
@@ -87,6 +97,12 @@ export const EXTERNAL_IM_CHANNELS = Object.freeze([
 
 /** The two options of a confirmation card, in this order: index 0 confirms. */
 export const CONFIRM_OPTIONS = Object.freeze(['确认执行', '取消']);
+/**
+ * The options of a re-confirmation card (OPENM-1668 Q4: a card tapped more
+ * than 30 minutes after it was sent is asked again). Same mechanism, same
+ * order: index 0 confirms.
+ */
+export const RECONFIRM_OPTIONS = Object.freeze(['继续执行', '取消']);
 export const CONFIRM_OPTION_INDEX = 0;
 
 /**
@@ -102,21 +118,29 @@ export const CONFIRM_OPTION_INDEX = 0;
 export const CONFIRM_FIELD_KEY = 'confirm';
 export const CONFIRM_FIELD_LABEL = '是否执行以上操作？';
 
+/** The question of a re-confirmation card, naming when the original card was sent. */
+export function reconfirmFieldLabel(sentAt) {
+  const when = formatLocalTime(sentAt) || String(sentAt || '');
+  return `这张卡发出已超过 30 分钟（发出时间 ${when}），是否仍按以下内容执行？`;
+}
+
 /**
  * The card conn.confirm_prepare returns for the Agent to send unchanged
- * (plus a title, summary and blocks).
+ * (plus a title, summary and blocks). `reconfirm: {sentAt}` builds the
+ * re-confirmation card for a stale tap (OPENM-1668): the question names the
+ * original card's send time and the options are 继续执行 / 取消.
  */
-export function confirmCardTemplate(requesterMemberId, metaActions) {
+export function confirmCardTemplate(requesterMemberId, metaActions, { reconfirm } = {}) {
   return {
     kind: CONNECTOR_CONFIRM_KIND,
     askedOf: requesterMemberId,
     answerers: [requesterMemberId],
     fields: [{
       key: CONFIRM_FIELD_KEY,
-      label: CONFIRM_FIELD_LABEL,
+      label: reconfirm ? reconfirmFieldLabel(reconfirm.sentAt) : CONFIRM_FIELD_LABEL,
       required: true,
       allow_other: false,
-      options: CONFIRM_OPTIONS.map((label) => ({ label })),
+      options: (reconfirm ? RECONFIRM_OPTIONS : CONFIRM_OPTIONS).map((label) => ({ label })),
     }],
     meta: { actions: metaActions },
   };
@@ -124,8 +148,6 @@ export function confirmCardTemplate(requesterMemberId, metaActions) {
 
 /** What the agent tells the user when a card's parameters no longer match. */
 export const DIGEST_MISMATCH_USER_TEXT = '参数和你确认的不一致，需要重新确认';
-/** What the agent sends when a card expired unanswered. */
-export const EXPIRED_USER_TEXT = '已取消（30 分钟内未确认）';
 
 // ---------------------------------------------------------------------------
 //  Config: switch + scope
@@ -354,8 +376,9 @@ export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}
     return 'fields[0] must have required: true and allow_other: false';
   }
   const opts = Array.isArray(f.options) ? f.options : [];
-  if (opts.length !== CONFIRM_OPTIONS.length || opts.some((o, i) => optionLabel(o) !== CONFIRM_OPTIONS[i])) {
-    return `fields[0].options must be exactly ${JSON.stringify(CONFIRM_OPTIONS)} in this order (index 0 confirms)`;
+  const sameOptions = (want) => opts.length === want.length && opts.every((o, i) => optionLabel(o) === want[i]);
+  if (!sameOptions(CONFIRM_OPTIONS) && !sameOptions(RECONFIRM_OPTIONS)) {
+    return `fields[0].options must be exactly ${JSON.stringify(CONFIRM_OPTIONS)} (or ${JSON.stringify(RECONFIRM_OPTIONS)} on a re-confirmation card) in this order (index 0 confirms)`;
   }
   const actions = meta?.actions;
   if (!Array.isArray(actions) || actions.length === 0) {
@@ -388,7 +411,8 @@ export const GATE_HINTS = Object.freeze({
   not_confirmed: 'The requester chose 取消. Do not execute; tell them it was cancelled (已取消（未确认）). 发起人选择了取消：不执行。',
   answerer_not_asked: 'The card was answered by someone other than the requester it was asked of; that does not count. If the card is still open, ask the requester to answer it; if it was closed by that answer (only an older quick-reply card can be), run conn.confirm_prepare again and send a new card. 作答的不是发起人，不算数；若卡片已因此关闭，请重新 conn.confirm_prepare 并发新卡。',
   not_requester: 'The card was asked of a different member than this task\'s requester. Send a new card asked of the requester. 确认卡的确认人不是本次任务的发起人，请给发起人重新发卡。',
-  expired: `The confirmation expired (the card was not confirmed within 30 minutes of being sent). Nothing was executed; tell the user (「已过期，未执行」) and send a new card if it is still wanted. 确认已过期，未执行。`,
+  expired: 'The external-IM confirmation expired (the requester did not reply within 30 minutes of conn.confirm_prepare). Nothing was executed; tell the user (「已过期，未执行」) and prepare and ask again if it is still wanted. 外部 IM 确认已过期，未执行。',
+  stale_reconfirm_required: 'The requester tapped this card more than 30 minutes after it was sent, so its actions are not released as they are. Nothing was executed. Run conn.confirm_actions {"card":"<card id>"} for the original params, then conn.confirm_prepare {"reconfirmOf":"<card id>", "requesterMemberId":…} and send the re-confirmation card it returns (继续执行 / 取消); run the actions only after the requester taps 继续执行 on that new card. 这张卡发出超过 30 分钟才确认：原卡不放行，请用原参数发再确认卡（继续执行 / 取消），用户点「继续执行」后再执行。',
   execution_window_expired: 'The requester confirmed in time, but more than 30 minutes have passed since they tapped 确认执行, so this confirmation can no longer run actions. Nothing was executed; tell the user (「确认后 30 分钟内未执行，已失效」) and send a new card if it is still wanted. 确认后超过 30 分钟未执行，确认已失效，需重新发卡确认。',
   action_not_listed: 'This call (app / action / connection / parameters) is not one of the actions listed on the card. Send a new card for it. 本次调用不在卡上列出的动作里，需要发新卡确认。',
   digest_mismatch: `The parameters differ from what the requester confirmed. Do NOT change them silently: tell the user in plain words 「${DIGEST_MISMATCH_USER_TEXT}」 and send a new card built from the current parameters with conn.confirm_prepare.`,
@@ -493,7 +517,8 @@ export function checkConfirmation({
     if (!r) throw fail('card_not_found');
     if (r.kind !== CONNECTOR_CONFIRM_KIND) throw fail('wrong_kind');
     if (r.status === 'stopped') throw fail('card_stopped');
-    if (r.status === 'expired') throw fail('expired');
+    // No tap deadline (OPENM-1668). A card an older plugin marked `expired`
+    // can only be tapped late, which the stale rule below catches.
     if (r.status === 'used') throw fail('already_used');
     const o = r.outcome;
     // Only the bridge's receipt-sourced outcome counts. A card with no answer
@@ -509,15 +534,15 @@ export function checkConfirmation({
     if (!HUMAN_ACTOR_KINDS.includes(String(o.actorKind || ''))) throw fail('answerer_not_human');
     if (!askedOf.includes(String(requesterMemberId))) throw fail('not_requester');
     if (o.optionIndex !== CONFIRM_OPTION_INDEX) throw fail('not_confirmed');
-    // Window 1: the tap (receipt-sourced o.at, never agent-supplied) must
-    // come within 30 minutes of the card being sent.
+    // Stale tap (OPENM-1668 Q4): a tap (receipt-sourced o.at, never
+    // agent-supplied) more than 30 minutes after the card was sent does not
+    // release the card's actions; the requester is asked again.
     const asked = Date.parse(r.askedAt);
     const answeredAt = Date.parse(o.at);
-    if (Number.isNaN(asked) || Number.isNaN(answeredAt) || answeredAt - asked > CONNECTOR_CONFIRM_TTL_MS) {
-      throw fail('expired');
+    if (Number.isNaN(asked) || Number.isNaN(answeredAt) || answeredAt - asked > CONFIRM_CARD_STALE_MS) {
+      throw fail('stale_reconfirm_required');
     }
-    // Window 2: actions run within 30 minutes of the tap. (Since the tap is
-    // at most 30 minutes after the send, nothing runs past send + 60 min.)
+    // Actions run within 30 minutes of the tap.
     if (now - answeredAt > CONFIRM_EXEC_WINDOW_MS) throw fail('execution_window_expired');
     const actionIndex = consumeAction(r, call, now, fail);
     changed();
@@ -805,7 +830,7 @@ export function markConfirmStopped(cardMessageId, { reason = 'action_failed', ac
 }
 
 // ---------------------------------------------------------------------------
-//  Bridge side: receipt outcome + expiry scan
+//  Bridge side: receipt outcome + confirm_actions view
 // ---------------------------------------------------------------------------
 
 /** At most this many ignored (not-asked) taps are kept on a card record. */
@@ -882,35 +907,82 @@ function formConfirmOptionIndex(r, facts) {
 }
 
 /**
- * Mark unanswered confirmation cards older than 30 minutes as expired and
- * return them, each exactly once (the mark and `expiryNotifiedAt` are written
- * in the same locked update), so the bridge can wake the agent in the card's
- * conversation to send 「已取消（30 分钟内未确认）」.
+ * The line the bridge appends to a confirmation card's receipt once the
+ * requester's 确认执行 / 继续执行 is recorded (OPENM-1668), or null for any
+ * other receipt. It only points at conn.confirm_actions; the params are never
+ * put in the receipt (it lands in C4).
  */
-export function scanExpiredConfirmCards({ now = Date.now(), file = PENDING_QUESTIONS_PATH } = {}) {
-  return mutatePendingQuestions((records, changed) => {
-    const out = [];
-    for (const r of records) {
-      if (r.kind !== CONNECTOR_CONFIRM_KIND) continue;
-      if (r.outcome || r.expiryNotifiedAt || ['expired', 'used', 'stopped'].includes(r.status)) continue;
-      const asked = Date.parse(r.askedAt);
-      if (Number.isNaN(asked) || now - asked <= CONNECTOR_CONFIRM_TTL_MS) continue;
-      r.status = 'expired';
-      r.expiredAt = new Date(now).toISOString();
-      r.expiryNotifiedAt = r.expiredAt;
-      out.push({ ...r });
-      changed();
-    }
-    return out;
-  }, { file });
+export function confirmReceiptHint(cardMessageId, { file = PENDING_QUESTIONS_PATH } = {}) {
+  const r = findPendingQuestion(cardMessageId, { file });
+  if (!r || r.kind !== CONNECTOR_CONFIRM_KIND) return null;
+  const o = r.outcome;
+  if (o?.source !== 'receipt' || o.optionIndex !== CONFIRM_OPTION_INDEX) return null;
+  return `[connector write confirmation] This receipt confirms connector write-confirmation card ${r.cardMessageId}. `
+    + `Run conn.confirm_actions {"card":"${r.cardMessageId}"} to get the confirmed actions with their original params, and follow its instruction `
+    + '(stale: true means ask the requester again with a re-confirmation card first).';
 }
 
-/** The notice the agent receives for an expired card. */
-export function expiredCardNotice(record) {
-  const actions = Array.isArray(record?.meta?.actions) ? record.meta.actions : [];
-  const list = actions.map((a) => `- ${a.summary || `${a.app} ${a.action}`}`).join('\n');
-  return `[Connector Confirmation Expired] The write-confirmation card ${record.cardMessageId} was not confirmed within 30 minutes, `
-    + 'so none of its actions will run (a later tap on it is rejected as expired). '
-    + `Tell the requester in this conversation, in their language: 「${EXPIRED_USER_TEXT}」. Do not execute these actions without a new card.`
-    + (list ? `\nActions on the card:\n${list}` : '');
+/**
+ * What conn.confirm_actions returns for a confirmation card record: each
+ * action with its original params (when stored), when the card was sent and
+ * answered, and whether the tap is stale (more than 30 minutes after the send,
+ * or — not answered yet — the card is already older than that).
+ */
+export function confirmActionsView(r, { now = Date.now() } = {}) {
+  const actions = Array.isArray(r.meta?.actions) ? r.meta.actions : [];
+  const stored = r.confirmParams && typeof r.confirmParams === 'object' ? r.confirmParams : {};
+  const consumed = new Set(Array.isArray(r.consumed) ? r.consumed : []);
+  const asked = Date.parse(r.askedAt);
+  const o = r.outcome?.source === 'receipt' ? r.outcome : null;
+  const answeredAt = o ? Date.parse(o.at) : NaN;
+  const answer = !o ? 'not_answered' : o.optionIndex === CONFIRM_OPTION_INDEX ? 'confirmed' : 'cancelled';
+  const ref = Number.isNaN(answeredAt) ? now : answeredAt;
+  const stale = Number.isNaN(asked) || ref - asked > CONFIRM_CARD_STALE_MS;
+  const list = actions.map((a, i) => {
+    const has = Object.prototype.hasOwnProperty.call(stored, a?.digest);
+    return {
+      index: i, app: a?.app, action: a?.action, connectionId: a?.connectionId, summary: a?.summary,
+      ...(a?.effect ? { effect: a.effect } : {}),
+      digest: a?.digest,
+      params: has ? stored[a.digest] : null,
+      params_available: has,
+      used: consumed.has(i),
+    };
+  });
+  const allParams = list.every((a) => a.params_available);
+  const out = {
+    card: String(r.cardMessageId),
+    conversationId: r.conversationId,
+    requesterMemberId: askedOfList(r)[0] || null,
+    status: r.status || (answer === 'not_answered' ? 'waiting' : 'answered'),
+    answer,
+    sent_at: r.askedAt,
+    sent_at_local: formatLocalTime(r.askedAt) || r.askedAt,
+    elapsed_minutes: Number.isNaN(asked) ? null : Math.floor((now - asked) / 60_000),
+    answered_at: o ? o.at : null,
+    tapped_after_minutes: Number.isNaN(asked) || Number.isNaN(answeredAt) ? null : Math.floor((answeredAt - asked) / 60_000),
+    stale,
+    stale_after_minutes: CONFIRM_CARD_STALE_MS / 60_000,
+    actions: list,
+  };
+  let instruction;
+  if (answer === 'not_answered') {
+    instruction = 'The requester has not answered this card yet. End the turn and wait for the receipt; do not poll.';
+  } else if (answer === 'cancelled') {
+    instruction = 'The requester chose 取消. Do not execute; tell them it was cancelled.';
+  } else if (r.status === 'used' || r.status === 'stopped') {
+    instruction = `This card is ${r.status}; it cannot authorize anything more. Send a new card if something is still wanted.`;
+  } else if (stale) {
+    instruction = `STALE: the card was tapped more than 30 minutes after it was sent (sent ${out.sent_at_local}). Do NOT execute its actions. `
+      + (allParams
+        ? `Run conn.confirm_prepare {"reconfirmOf":"${out.card}","requesterMemberId":"${out.requesterMemberId}"} (it rebuilds the same actions and params, same digests) `
+        : 'Run conn.confirm_prepare with these same actions and their original params (same digests; actions without stored params must be re-supplied identically) plus "reconfirmOf":"' + out.card + '" ')
+      + 'and send the re-confirmation card it returns unchanged (question 「这张卡发出已超过 30 分钟（发出时间 …），是否仍按以下内容执行？」, options 继续执行 / 取消, the action list in the card body). '
+      + 'After the requester taps 继续执行 on the NEW card, run conn.invoke with confirmation=<new card id> and these params; 取消 → do nothing.';
+  } else {
+    instruction = `Run conn.invoke for each action not yet used with confirmation="${out.card}", requesterMemberId, and EXACTLY the params listed here, within 30 minutes of the tap.`
+      + (allParams ? '' : ' Actions with params_available:false have no stored params (an older card or credential-bearing params): re-supply exactly the params you prepared, or the gate rejects them (digest_mismatch).');
+  }
+  out.instruction = instruction;
+  return out;
 }
