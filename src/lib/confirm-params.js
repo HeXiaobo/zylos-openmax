@@ -92,7 +92,8 @@ export function paramsTooLargeError(where, bytes, limit = CONFIRM_PARAMS_MAX_BYT
  * npm_ / hf_ / zylos_ak_ tokens, JWTs, PEM keys) and activity/privacy.js
  * `containsSecretShape` (its token shapes and `Authorization:` / `Cookie:` /
  * `X-Api-Key:` header lines). Both are linear in the input (anchored or
- * bounded patterns), so a 256 KB card is checked in milliseconds. Only the
+ * bounded patterns), and so is the key-name split (keyParts), so a 256 KB
+ * card — values and key names alike — is checked in milliseconds. Only the
  * shapes neither of them knows are added here (EXTRA_VALUE_RES).
  */
 
@@ -120,25 +121,55 @@ const CREDENTIAL_KEY_QUALIFIERS = new Set([
   'session', 'ssh', 'shared', 'storage', 'sas', 'app', 'hmac', 'license', 'consumer',
 ]);
 /**
- * `<resource>_token` names a document / page, not a credential (Lark / Feishu
- * operations pass `app_token`, `obj_token`, `file_token`, `page_token`, …):
- * the part before `token` is one of these. `app_access_token`,
- * `tenant_access_token` end in access + token and stay credentials.
+ * Keys holding `token` that name a document / page, not a credential: the
+ * Lark / Feishu resource tokens their operations pass (taken from the lark
+ * skill's references), matched EXACTLY on the key's parts joined by `_`
+ * (`appToken` → app_token; `slack_app_token`, `upload_token`,
+ * `source_token`, `chat_token` are not on the list and stay credentials).
+ * The plural of each (`file_tokens`, a list) too, and run-together spellings
+ * (`pagetoken`).
  */
-const RESOURCE_TOKEN_QUALIFIERS = new Set([
-  'page', 'app', 'obj', 'file', 'folder', 'node', 'doc', 'docx', 'document', 'spreadsheet', 'sheet', 'wiki',
-  'space', 'parent', 'table', 'bitable', 'base', 'block', 'minute', 'minutes', 'root', 'src', 'dst', 'source',
-  'target', 'origin', 'continuation', 'cursor', 'sync', 'pagination', 'upload', 'media', 'image', 'attachment',
-  'drive', 'board', 'whiteboard', 'mindnote', 'slides', 'view', 'form', 'record', 'object', 'chat', 'shortcut',
+const RESOURCE_TOKEN_KEYS = new Set([
+  'app_token', 'obj_token', 'page_token', 'next_page_token', 'file_token', 'folder_token', 'node_token',
+  'parent_token', 'parent_node_token', 'wiki_token', 'wiki_node_token', 'wiki_obj_token', 'doc_token',
+  'docx_token', 'document_token', 'sheet_token', 'spreadsheet_token', 'table_token', 'base_token',
+  'bitable_token', 'block_token', 'minute_token', 'minutes_token', 'board_token', 'whiteboard_token',
+  'mindnote_token', 'slides_token', 'image_token', 'space_token',
 ]);
-/** Keys written as one lower-case word that are data (`pagetoken`). */
-const BENIGN_KEYS = new Set([...RESOURCE_TOKEN_QUALIFIERS].map((q) => `${q}token`).concat(['nextpagetoken']));
+/** `<counter>_tokens` / `<counter>Tokens` are counts (`max_tokens`, `input_tokens`), not credentials. */
+const TOKEN_COUNT_QUALIFIERS = new Set([
+  'max', 'min', 'input', 'output', 'total', 'prompt', 'completion', 'num', 'cached', 'reasoning', 'context',
+  'used', 'remaining',
+]);
+/** Run-together credential names that do not end in a CREDENTIAL_LAST_ENDINGS word. */
+const CREDENTIAL_RUN_TOGETHER = new Set(['sessionid', 'sessionkey', 'sessiontoken', 'sessionsecret']);
 
-/** The parts of a key name, lower-cased: `X-Api-Key` → [x, api, key], `nextPageToken` → [next, page, token]. */
+function benignTokenKey(parts) {
+  const joined = parts.join('_');
+  const last = parts[parts.length - 1];
+  if (RESOURCE_TOKEN_KEYS.has(joined)) return true;
+  if (last === 'tokens') {
+    if (RESOURCE_TOKEN_KEYS.has(joined.slice(0, -1))) return true;
+    return parts.length === 2 && TOKEN_COUNT_QUALIFIERS.has(parts[0]);
+  }
+  return parts.length === 1 && RUN_TOGETHER_BENIGN_KEYS.has(last);
+}
+const RUN_TOGETHER_BENIGN_KEYS = new Set([
+  ...[...RESOURCE_TOKEN_KEYS].map((k) => k.replace(/_/g, '')),
+  ...[...TOKEN_COUNT_QUALIFIERS].map((q) => `${q}tokens`),
+]);
+
+/**
+ * The parts of a key name, lower-cased: `X-Api-Key` → [x, api, key],
+ * `nextPageToken` → [next, page, token], `HTTPHeader` → [http, header].
+ * NFKC first, so full-width `ＰＡＳＳＷＯＲＤ` reads as PASSWORD. Every
+ * pattern is linear (the acronym split is a lookaround with no repetition).
+ */
 export function keyParts(key) {
   return String(key)
+    .normalize('NFKC')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/(?<=[A-Z])(?=[A-Z][a-z])/g, ' ')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
@@ -150,13 +181,14 @@ export function credentialKey(key) {
   if (!parts.length) return false;
   const last = parts[parts.length - 1];
   const prev = parts[parts.length - 2];
-  if (BENIGN_KEYS.has(parts.join(''))) return false;
-  if (last === 'token' && prev && RESOURCE_TOKEN_QUALIFIERS.has(prev)) return false;
-  if (CREDENTIAL_LAST.has(last)) return true;
+  const joined = parts.join('');
+  if (benignTokenKey(parts)) return false;
+  if (CREDENTIAL_LAST.has(last) || CREDENTIAL_RUN_TOGETHER.has(last)) return true;
+  if (last === 'tokens') return true; // a list of tokens, not a count (see benignTokenKey)
   if (last === 'key' && prev && CREDENTIAL_KEY_QUALIFIERS.has(prev)) return true;
   if ((last === 'string' && prev === 'connection') || (last === 'str' && prev === 'conn')) return true;
-  if (parts.join('').endsWith('accesskeyid')) return true; // aws_access_key_id
-  return CREDENTIAL_LAST_ENDINGS.some((e) => last.endsWith(e)) && !last.endsWith('tokens');
+  if (joined.endsWith('accesskeyid')) return true; // aws_access_key_id
+  return CREDENTIAL_LAST_ENDINGS.some((e) => last.endsWith(e) || last.endsWith(`${e}s`));
 }
 
 /**
@@ -171,8 +203,6 @@ const plainValue = (v) => typeof v === 'boolean' || (typeof v === 'string' && PL
  * start of a run (lookbehind) or of the string, with bounded quantifiers.
  */
 const EXTRA_VALUE_RES = Object.freeze([
-  // A header value on its own: "Bearer abc", "Basic dXNlcjpw" (any length).
-  /^\s*(?:bearer|basic|token|digest)\s+[A-Za-z0-9._~+/=:-]+\s*$/i,
   // Stripe secret / restricted keys (sk_live_, sk_test_, rk_live_ …).
   /(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{8,}/,
   // Slack app-level tokens.
@@ -181,9 +211,48 @@ const EXTRA_VALUE_RES = Object.freeze([
   /(?<![A-Za-z0-9])(?:AccountKey|SharedAccessKey|SharedAccessSignature)\s*=\s*[^;\s]{8,}/i,
 ]);
 
-/** True when a string looks like it carries a credential. */
+/**
+ * A header value on its own, "Bearer abc" / "Basic dXNlcjpw" (any length),
+ * when the second word looks like a credential: a digit and a letter, a
+ * token punctuation character, 16+ characters, or mixed case other than a
+ * capitalized word. "Token ring", "Digest weekly", "Basic Plan" are prose.
+ */
+const SCHEME_VALUE_RE = /^\s*(?:bearer|basic|token|digest)\s+([A-Za-z0-9._~+/=:-]+)\s*$/i;
+function schemeCredential(s) {
+  if (s.length > 4096) return false;
+  const m = SCHEME_VALUE_RE.exec(s);
+  if (!m) return false;
+  const v = m[1];
+  return (/\d/.test(v) && /[A-Za-z]/.test(v)) || /[._~+/=:-]/.test(v) || v.length >= 16
+    || (/[a-z]/.test(v) && /[A-Z]/.test(v) && !/^[A-Z][a-z]+$/.test(v));
+}
+
+/** True when a string looks like it carries a credential (NFKC-folded too: full-width text). */
 function credentialText(s) {
-  return EXTRA_VALUE_RES.some((re) => re.test(s)) || containsSecretShape(s) || containsSecretText(s);
+  const check = (t) => schemeCredential(t) || EXTRA_VALUE_RES.some((re) => re.test(t)) || containsSecretShape(t) || containsSecretText(t);
+  if (check(s)) return true;
+  // eslint-disable-next-line no-control-regex
+  if (!/[^\x00-\x7f]/.test(s)) return false;
+  const folded = s.normalize('NFKC');
+  return folded !== s && check(folded);
+}
+
+/**
+ * A string that is plausibly base64 (or base64url) of text: 16+ characters
+ * of the alphabet, at most 64 KB (the per-action limit). Decoded, it counts
+ * only when it is printable UTF-8 text; it is then checked like any string
+ * (JSON included), one level deeper. Each level is 3/4 the size of the one
+ * above, so the work stays linear.
+ */
+const BASE64_RE = /^[A-Za-z0-9+/_-]{16,}={0,2}$/;
+function decodeBase64Text(s) {
+  const t = s.trim();
+  if (t.length > 64 * 1024 || t.length % 4 === 1 || !BASE64_RE.test(t)) return null;
+  const text = Buffer.from(t.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+  if (!text || text.includes('�')) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x08\x0e-\x1f\x7f]/.test(text)) return null;
+  return text;
 }
 
 /** Deeper than this cannot be checked: treated as credential-like (not stored). */
@@ -196,10 +265,11 @@ const present = (v) => v !== null && v !== undefined && v !== '' && !plainValue(
  * The path of the first credential-looking part of `params`, or null:
  *   - a key credentialKey() names a credential, with a value that is not
  *     empty, true / false / null (or such a string);
- *   - a header pair `{name|key: "<credential name>", value: …}`, or a header
- *     tuple `["<credential name>", "<value>"]`;
- *   - a string value credentialText() flags;
- *   - a string that is itself JSON (an object / array), checked the same way;
+ *   - a pair `{name|key|header: "<credential name>", value|content: …}`, or a
+ *     header tuple `["<credential name>", "<value>"]`;
+ *   - a string value credentialText() flags (also after NFKC folding);
+ *   - a string that is itself JSON (an object / array), or base64 of text,
+ *     checked the same way one level deeper;
  *   - anything nested deeper than CREDENTIAL_MAX_DEPTH (cannot be checked, so
  *     not stored).
  * False positives are accepted (the params are then just not stored — the
@@ -214,12 +284,16 @@ export function credentialPath(params, depth = 0, at = 'params') {
       try { parsed = JSON.parse(t); } catch { parsed = undefined; }
       if (parsed !== undefined && parsed !== null && typeof parsed === 'object') return credentialPath(parsed, depth + 1, `${at}<json>`);
     }
-    return credentialText(params) ? at : null;
+    if (credentialText(params)) return at;
+    const decoded = decodeBase64Text(params);
+    return decoded === null ? null : credentialPath(decoded, depth + 1, `${at}<base64>`);
   }
   if (params === null || typeof params !== 'object') return null;
   if (isObj(params)) {
-    const name = typeof params.name === 'string' ? params.name : typeof params.key === 'string' ? params.key : null;
-    if (name !== null && 'value' in params && present(params.value) && credentialKey(name)) return `${at}.value`;
+    // A name / value pair: {name|key|header, value|content}.
+    const name = ['name', 'key', 'header'].map((k) => params[k]).find((v) => typeof v === 'string');
+    const field = ['value', 'content'].find((k) => k in params && present(params[k]));
+    if (name !== undefined && field && credentialKey(name)) return `${at}.${field}`;
   } else if (params.length === 2 && typeof params[0] === 'string' && typeof params[1] === 'string'
     && present(params[1]) && credentialKey(params[0])) {
     return `${at}[1]`;

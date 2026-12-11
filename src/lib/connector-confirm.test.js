@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   validateScope, resolveConfirmPolicy, inScope, gateDecision, confirmCardProblem,
@@ -623,6 +624,14 @@ test('R2 #7: the receipt hint comes only with the requester answer recorded just
   // A cancel gets none.
   f = tmpFile(); card(f);
   assert.equal(recordConfirmReceiptWithHint(facts({ selectedActionIds: ['opt_2'] }), { now: T0 + 91_000, file: f }).hint, null);
+});
+
+test('R3: comm-bridge appends exactly the hint recordConfirmReceiptWithHint returned', () => {
+  const bridge = fs.readFileSync(fileURLToPath(new URL('../comm-bridge.js', import.meta.url)), 'utf8');
+  assert.match(bridge, /const \{ outcome, hint \} = recordConfirmReceiptWithHint\(receiptFacts\(msg\)\);/);
+  assert.match(bridge, /confirmHint = hint;/);
+  assert.match(bridge, /receiptText && confirmHint \? `\$\{receiptText\}\\n\$\{confirmHint\}` : receiptText/);
+  assert.doesNotMatch(bridge, /confirmReceiptHint\(/, 'the bridge does not build the hint itself');
 });
 
 test('recordConfirmReceipt: cancel → optionIndex 1; other kinds, forms, unknown cards and wrong conversation are untouched', () => {

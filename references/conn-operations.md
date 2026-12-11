@@ -1392,19 +1392,27 @@ New `conn.invoke` params:
    tap you re-supply exactly the same params yourself. Looked for: key names
    whose last part names a credential (token, secret, password / passwd /
    pwd / pass, passphrase, passcode, auth, oauth, authorization, cookie,
-   credential(s), jwt, signature, sig, hmac, pin, otp, dsn, and `api_key` /
-   `client_key` / `access_key` / `AccountKey`-style keys; case, separators
-   and camelCase ignored) with a value other than empty / true / false /
-   null — so `max_tokens`, `page_token`, `app_token`, `obj_token`,
-   `session_id`, `auth_required`, `signing_date` are data and stored; header
-   pairs `{name|key, value}` and header tuples `[name, value]` with such a
-   name; values the shared secret detectors flag (text-redact / activity
-   privacy: inline `Authorization:` / `Cookie:` headers, Bearer / Basic,
-   JWT, PEM keys, GitHub / GitLab / Slack / `sk-` / Google `AIza` / AWS
-   `AKIA…` tokens, `password=` and other secret `key=value`, URLs with
+   credential(s), jwt, signature, sig, hmac, pin, otp, dsn, `sessionid`, and
+   `api_key` / `client_key` / `access_key` / `AccountKey`-style keys; case,
+   separators, camelCase and full-width letters ignored) with a value other
+   than empty / true / false / null. Any other key ending in token is a
+   credential too, except the exact Lark / Feishu resource tokens
+   (`app_token`, `obj_token`, `page_token`, `next_page_token`, `file_token`,
+   `folder_token`, `node_token`, `wiki_token`, `doc_token`, `sheet_token`,
+   `spreadsheet_token`, `table_token`, `base_token`, `minute_token`, … and
+   their plurals) and counts (`max_tokens`, `input_tokens`, …), which are
+   stored, as are `session_id`, `auth_required`, `signing_date`;
+   `slack_app_token`, `upload_token` are not. Also: name / value pairs
+   `{name|key|header, value|content}` and header tuples `[name, value]` with
+   such a name; values the shared secret detectors flag (text-redact /
+   activity privacy: inline `Authorization:` / `Cookie:` headers, Bearer /
+   Basic, JWT, PEM keys, GitHub / GitLab / Slack / `sk-` / Google `AIza` /
+   AWS `AKIA…` tokens, `password=` and other secret `key=value`, URLs with
    `user:password@` or a secret query parameter) plus Stripe `sk_live_…`,
-   Slack `xapp-…` and Azure `AccountKey=`; JSON inside a string is checked
-   the same way; nesting deeper than 20 levels counts as credential-like.
+   Slack `xapp-…`, Azure `AccountKey=`, and a value that is only
+   `Bearer|Basic|Token|Digest <credential-looking word>` ("Token ring" is
+   prose); JSON or base64-encoded text inside a string is checked the same
+   way; nesting deeper than 20 levels counts as credential-like.
    `reconfirmOf: "<card id>"` builds the re-confirmation card for a stale tap
    (step 4): only for a card the requester confirmed more than 30 minutes
    after it was sent and that is not used up (else 400 `not_stale`). Same

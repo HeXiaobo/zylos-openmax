@@ -97,7 +97,7 @@ test('credential detection: header pairs, value patterns and JSON inside strings
     query: 'https://api.example.com/hook?access_token=abc123',
     query2: 'https://x.example/y?a=1&api_key=zzz',
     query3: 'https://x.example/y?token=zzz',
-    bearer: 'Bearer abcdefghijk',
+    bearer: 'Bearer abcdefgh1jk',
   };
   for (const [name, v] of Object.entries(values)) assert.equal(credentialPath({ note: v }), 'params.note', name);
   assert.equal(credentialPath({ body: '{"user":"a","password":"p"}' }), 'params.body<json>.password');
@@ -163,7 +163,7 @@ test('R2 #3: credential shapes the shared detectors (text-redact / privacy) and 
     inlineBearer: 'curl -H "Authorization: Bearer abc" https://x.example',
     inlineBasic: 'Authorization: Basic dXNlcjpw',
     cookie: 'Cookie: sid=abc; theme=dark',
-    shortBearer: 'Bearer abc',
+    shortBearer: 'Bearer ab1',
     shortBasic: 'Basic YTpi',
     stripe: 'sk_live_abcdefgh12345678',
     stripeTest: 'rk_test_abcdefgh12345678',
@@ -194,6 +194,16 @@ test('R2 #2: credential detection stays linear on hostile 256 KB params', () => 
     credentialPath({ s });
     const ms = Number(process.hrtime.bigint() - t) / 1e6;
     assert.ok(ms < 500, `${JSON.stringify(p)} x ${N}: ${ms.toFixed(1)} ms`);
+  }
+  // Key names (R3 P3-A): a 64 KB all-caps / mixed key, as a key, a header
+  // pair name and a header tuple name.
+  for (const key of ['A'.repeat(N / 4), 'AB'.repeat(N / 8) + 'c', 'aB'.repeat(N / 8), 'A_'.repeat(N / 8)]) {
+    for (const params of [{ [key]: 'v' }, { h: [{ name: key, value: 'v' }] }, { h: [[key, 'v']] }]) {
+      const t0 = process.hrtime.bigint();
+      credentialPath(params);
+      const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+      assert.ok(ms < 500, `key ${key.slice(0, 8)}… x ${key.length}: ${ms.toFixed(1)} ms`);
+    }
   }
   // A whole card: four 64 KB strings.
   const card = Object.fromEntries([0, 1, 2, 3].map((i) => [`f${i}`, 'a-'.repeat(32 * 1024)]));
@@ -231,4 +241,39 @@ test('R2 #1: concurrent prepares never drop the params of a card another process
   const entries = listConfirmParams({ file: confirmParamsPathFor(pendingFile) });
   const lost = cards.filter((r) => !entries[r.meta.actions[0].digest]?.params).map((r) => r.cardMessageId);
   assert.deepEqual(lost, [], 'every live card still has its params');
+});
+
+test('R3 P3-B: only exact Lark / Feishu resource-token keys and token counts are data', () => {
+  const data = [
+    'app_token', 'appToken', 'obj_token', 'page_token', 'next_page_token', 'file_token', 'folder_token', 'node_token',
+    'parent_node_token', 'wiki_token', 'wiki_node_token', 'doc_token', 'docx_token', 'sheet_token', 'spreadsheet_token',
+    'table_token', 'base_token', 'block_token', 'minute_token', 'board_token', 'whiteboard_token', 'mindnote_token',
+    'space_token', 'file_tokens', 'pagetoken', 'max_tokens', 'maxTokens', 'input_tokens', 'output_tokens', 'session_id',
+  ];
+  for (const k of data) assert.equal(credentialKey(k), false, k);
+  const credentials = [
+    'slack_app_token', 'github_app_token', 'upload_token', 'source_token', 'chat_token', 'form_token', 'sessionid',
+    'sessionId_token', 'session_key', 'sessionkey', 'sessiontoken', 'client_token', 'access_tokens', 'bot_token',
+    'user_access_token', 'tenant_access_token',
+  ];
+  for (const k of credentials) assert.equal(credentialKey(k), true, k);
+});
+
+test('R3 P3-C: pair objects, full-width names, base64 JSON and scheme values', () => {
+  assert.equal(credentialPath({ h: [{ header: 'Authorization', value: 'x1' }] }), 'params.h[0].value');
+  assert.equal(credentialPath({ h: [{ name: 'X-Api-Key', content: 'k' }] }), 'params.h[0].content');
+  assert.equal(credentialPath({ h: [{ name: 'Accept', content: 'text/html' }] }), null);
+  assert.equal(credentialPath({ ＰＡＳＳＷＯＲＤ: 'hunter2' }), 'params.ＰＡＳＳＷＯＲＤ');
+  assert.equal(credentialPath({ note: 'Ｂｅａｒｅｒ ａｂｃ１２３' }), 'params.note');
+  const b64 = Buffer.from(JSON.stringify({ user: 'a', password: 'p' })).toString('base64');
+  assert.equal(credentialPath({ blob: b64 }), 'params.blob<base64><json>.password');
+  const b64url = Buffer.from('{"token":"abc"}').toString('base64url');
+  assert.equal(credentialPath({ blob: b64url }), 'params.blob<base64><json>.token');
+  assert.equal(credentialPath({ blob: Buffer.from('{"title":"hello"}').toString('base64') }), null);
+  assert.equal(credentialPath({ blob: 'doxcnAbCdEfGh1234567890XyZ' }), null);
+  // Scheme + value: only a credential-looking second word counts.
+  for (const v of ['Bearer abc123', 'Basic dXNlcjpw', 'Basic YTpi', 'Token x.y', 'Digest abcdefghijklmnopq']) {
+    assert.equal(credentialPath({ v }), 'params.v', v);
+  }
+  for (const v of ['Token ring', 'Digest weekly', 'Basic Plan', 'bearer market']) assert.equal(credentialPath({ v }), null, v);
 });
