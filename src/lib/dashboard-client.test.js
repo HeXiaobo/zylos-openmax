@@ -79,3 +79,34 @@ test('a configured key is used as is (no provisioning)', async () => {
   assert.deepEqual((await res.json()).items, []);
   assert.equal(h.cli.length, 0);
 });
+
+test('groups client: provisions its own key with the groups scopes and sends POST bodies', async () => {
+  const cli = [];
+  const persisted = [];
+  const sent = [];
+  const fetch = async (url, opts = {}) => {
+    const { pathname } = new URL(url);
+    const auth = opts.headers?.Authorization ?? '';
+    if (pathname === '/api/auth/token') {
+      return auth === 'Bearer zylos_ak_groups' ? jsonRes(200, { token: 'zylos_st_g', ttl_seconds: 600 }) : jsonRes(401, {});
+    }
+    if (auth !== 'Bearer zylos_st_g') return jsonRes(401, {});
+    sent.push({ pathname, method: opts.method ?? 'GET', body: opts.body, type: opts.headers['Content-Type'] });
+    return jsonRes(200, { ok: true, result: 'accepted' });
+  };
+  const client = createDashboardClient({
+    log: () => {}, warn: () => {}, fetch, now: () => 0, fileExists: () => true,
+    apiKeyCliPath: '/fake/api-key.js',
+    execFile: async (file, args) => { cli.push(args.slice(1)); return { stdout: 'Key: zylos_ak_groups\n' }; },
+    persistKey: (k) => persisted.push(k),
+    keyName: 'openmax-groups', keyScope: 'groups.read,groups.control,groups.settings',
+  });
+  const res = await client.request(3470, 'POST', '/api/groups/openmax%3Adm-x/actions/start',
+    { body: { model: 'm', effort: 'high' }, readBody: true });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, result: 'accepted' });
+  assert.deepEqual(cli, [['generate', 'openmax-groups', 'groups.read,groups.control,groups.settings']]);
+  assert.deepEqual(persisted, ['zylos_ak_groups']);
+  assert.deepEqual(sent, [{ pathname: '/api/groups/openmax%3Adm-x/actions/start', method: 'POST',
+    body: '{"model":"m","effort":"high"}', type: 'application/json' }]);
+});

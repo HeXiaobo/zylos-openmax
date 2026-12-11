@@ -146,6 +146,15 @@ export const DEFAULT_CONFIG = {
     dashboardApiKey: '',
   },
 
+  // Starting a new OpenMax session group with the conversation's model
+  // (src/lib/group-launch.js; multi-session zylos-core >= 1.0.5). Its own
+  // Dashboard key, `openmax-groups` (groups.read, groups.control,
+  // groups.settings), auto-provisioned and written back here like the
+  // metrics key above, which stays read-only.
+  groupLaunch: {
+    dashboardApiKey: '',
+  },
+
   // Channel-liveness reporting (periodic tick in src/comm-bridge.js —
   // enumerates the 13 IM channel components' pm2 online/offline status and
   // PUTs it to cws-core `/agents/{member_id}/channel-liveness`). Mirrors the
