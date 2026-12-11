@@ -34,6 +34,7 @@ import fs from 'fs';
 import path from 'path';
 import { RUNTIME_DIR } from './session.js';
 import { LOCK_STALE_MS, withFileLock } from './file-lock.js';
+import { attachConfirmParams, confirmParamsPathFor, storeConfirmParams } from './confirm-params.js';
 
 export const PENDING_QUESTIONS_PATH = path.join(RUNTIME_DIR, 'pending-questions.json');
 
@@ -67,12 +68,14 @@ function readAll(file) {
 
 function writeAll(file, records) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  // Atomic replace: the bridge (receipts, the confirm-card expiry scan) and
+  // Atomic replace: the bridge (receipts) and
   // the CLIs (cards, conn.invoke's confirmation gate) all write this file, and
   // a reader must never see half of it.
+  // 0600: the records name members, conversations and what was asked of them.
   const tmp = `${file}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
-  fs.writeFileSync(tmp, JSON.stringify(records, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(records, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, file);
+  try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
 }
 
 /** A lock with no live holder pid older than this is a crashed holder's (see file-lock.js). */
@@ -112,29 +115,53 @@ export function mutatePendingQuestions(mutate, { file = PENDING_QUESTIONS_PATH }
 export const CONNECTOR_CONFIRM_KIND = 'connector.write_confirm';
 /** A prepared external-IM write confirmation (no card; connector-confirm.js). */
 export const CONNECTOR_CONFIRM_EXTERNAL_KIND = 'connector.write_confirm_external';
-/** The requester must tap 确认执行 within this long after the card was sent. */
+/**
+ * An external-IM text confirmation must arrive within this long after
+ * conn.confirm_prepare. Web confirmation cards have no tap deadline any more
+ * (OPENM-1668): they can be answered for as long as the platform keeps the
+ * card clickable (PENDING_QUESTION_TTL_MS).
+ */
 export const CONNECTOR_CONFIRM_TTL_MS = 30 * 60 * 1000;
+/**
+ * A web confirmation card tapped more than this long after it was sent is
+ * "stale" (OPENM-1668 Q4): the tap is recorded, but the card's actions are
+ * not released (stale_reconfirm_required) — the Agent asks the requester again
+ * with a new card built from the stored original params.
+ */
+export const CONFIRM_CARD_STALE_MS = 30 * 60 * 1000;
 /**
  * After a valid tap, the confirmed actions may run for this long, measured
  * from the tap (the receipt-sourced `outcome.at` the bridge recorded), not
  * from the card send.
  */
 export const CONFIRM_EXEC_WINDOW_MS = 30 * 60 * 1000;
+/**
+ * Connector confirmation cards are counted apart from every other record
+ * (OPENM-1668 Q3): at most this many are kept, the oldest dropped first. A
+ * dropped card tapped later is rejected as card_not_found.
+ */
+export const CONFIRM_CARDS_MAX = 200;
 
 /**
  * A connector write-confirmation card (or prepared external-IM confirmation)
- * that can still authorize something:
- * not expired (by status or by age), not fully used, not stopped. Unanswered,
- * it is live for CONNECTOR_CONFIRM_TTL_MS after it was asked; answered (from
- * the receipt) inside that window, for CONFIRM_EXEC_WINDOW_MS after the tap.
- * Such a card is the last thing dropped when the file is trimmed.
+ * that can still authorize something: not fully used, not stopped.
+ *
+ * A card has no tap deadline (OPENM-1668): unanswered, it is live for
+ * PENDING_QUESTION_TTL_MS (30 days, the platform's card window) after it was
+ * sent; answered (from the receipt) within CONFIRM_CARD_STALE_MS of the send,
+ * for CONFIRM_EXEC_WINDOW_MS after the tap. A stale tap releases nothing.
+ *
+ * An external-IM confirmation keeps its 30-minute rule: live for
+ * CONNECTOR_CONFIRM_TTL_MS after the prepare, then CONFIRM_EXEC_WINDOW_MS
+ * after the first confirmed call.
  */
 export function isLiveConfirmCard(record, now = Date.now()) {
   if (record?.kind !== CONNECTOR_CONFIRM_KIND && record?.kind !== CONNECTOR_CONFIRM_EXTERNAL_KIND) return false;
-  if (['expired', 'used', 'stopped'].includes(record.status)) return false;
+  if (['used', 'stopped'].includes(record.status)) return false;
   const asked = Date.parse(record.askedAt);
   if (Number.isNaN(asked)) return false;
   if (record.kind === CONNECTOR_CONFIRM_EXTERNAL_KIND) {
+    if (record.status === 'expired') return false;
     // A prepared external-IM confirmation: confirmedAt is the gate's clock.
     const confirmed = Date.parse(record.confirmedAt);
     if (!Number.isNaN(confirmed)) return now - confirmed <= CONFIRM_EXEC_WINDOW_MS;
@@ -142,28 +169,88 @@ export function isLiveConfirmCard(record, now = Date.now()) {
   }
   if (record.outcome?.source === 'receipt') {
     const answered = Date.parse(record.outcome.at);
-    if (!Number.isNaN(answered) && answered - asked <= CONNECTOR_CONFIRM_TTL_MS) {
-      return now - answered <= CONFIRM_EXEC_WINDOW_MS;
-    }
+    if (Number.isNaN(answered) || answered - asked > CONFIRM_CARD_STALE_MS) return false;
+    return now - answered <= CONFIRM_EXEC_WINDOW_MS;
   }
-  return now - asked <= CONNECTOR_CONFIRM_TTL_MS;
+  return now - asked <= PENDING_QUESTION_TTL_MS;
+}
+
+/** A connector confirmation card sent more than PENDING_QUESTION_TTL_MS ago (30-day cleanup). */
+function isAgedConfirmCard(record, now) {
+  if (record?.kind !== CONNECTOR_CONFIRM_KIND) return false;
+  const asked = Date.parse(record.askedAt);
+  return !Number.isNaN(asked) && now - asked > PENDING_QUESTION_TTL_MS;
 }
 
 /**
- * Bound the list to `max`, dropping the oldest records first — except live
- * connector confirmation cards, which go only once nothing else is left to
- * drop (then the oldest of them first). Order is preserved.
+ * A confirmation card that can still lead to something: not used or stopped,
+ * not cancelled, sent within 30 days, and — when validly tapped — still inside
+ * its execution window. A stale tap counts (it leads to a re-confirmation).
  */
-export function trimPendingQuestions(records, max = PENDING_QUESTIONS_MAX, now = Date.now()) {
-  if (records.length <= max) return records;
-  let excess = records.length - max;
+export function isConfirmCardInUse(record, now = Date.now()) {
+  if (record?.kind !== CONNECTOR_CONFIRM_KIND) return false;
+  if (['used', 'stopped'].includes(record.status)) return false;
+  const asked = Date.parse(record.askedAt);
+  if (Number.isNaN(asked) || now - asked > PENDING_QUESTION_TTL_MS) return false;
+  const o = record.outcome;
+  if (o?.source !== 'receipt') return true;
+  if (o.optionIndex !== 0) return false;
+  const answered = Date.parse(o.at);
+  if (Number.isNaN(answered) || answered - asked > CONFIRM_CARD_STALE_MS) return true;
+  return now - answered <= CONFIRM_EXEC_WINDOW_MS;
+}
+
+/** The params digests the confirmation cards still in use reference (confirm-params.js retention). */
+export function confirmParamDigestsInUse(records, now = Date.now()) {
+  const out = new Set();
+  for (const r of records || []) {
+    if (!isConfirmCardInUse(r, now)) continue;
+    for (const a of Array.isArray(r.meta?.actions) ? r.meta.actions : []) {
+      if (typeof a?.digest === 'string') out.add(a.digest);
+    }
+  }
+  return out;
+}
+
+/**
+ * Bound the list. Connector confirmation cards (`connector.write_confirm`)
+ * are counted on their own (OPENM-1668): any sent more than 30 days ago is
+ * dropped; beyond `confirmMax`, cards no longer in use go first, then the
+ * oldest. Everything else is bounded to
+ * `max`, dropping the oldest first — except live prepared external-IM
+ * confirmations, which go only once nothing else is left to drop (then the
+ * oldest of them first). Order is preserved.
+ */
+export function trimPendingQuestions(records, max = PENDING_QUESTIONS_MAX, now = Date.now(), { confirmMax = CONFIRM_CARDS_MAX } = {}) {
   const drop = new Set();
-  for (let i = 0; i < records.length && excess > 0; i += 1) {
+  const cards = [];
+  const others = [];
+  records.forEach((r, i) => {
+    if (r?.kind !== CONNECTOR_CONFIRM_KIND) { others.push(i); return; }
+    if (isAgedConfirmCard(r, now)) drop.add(i);
+    else cards.push(i);
+  });
+  // Over the card cap: cards that can no longer lead to anything go first
+  // (used, stopped, cancelled, execution window over), then the oldest.
+  let cardExcess = cards.length - confirmMax;
+  for (const i of cards) {
+    if (cardExcess <= 0) break;
+    if (!isConfirmCardInUse(records[i], now)) { drop.add(i); cardExcess -= 1; }
+  }
+  for (const i of cards) {
+    if (cardExcess <= 0) break;
+    if (!drop.has(i)) { drop.add(i); cardExcess -= 1; }
+  }
+  let excess = others.length - max;
+  for (const i of others) {
+    if (excess <= 0) break;
     if (!isLiveConfirmCard(records[i], now)) { drop.add(i); excess -= 1; }
   }
-  for (let i = 0; i < records.length && excess > 0; i += 1) {
+  for (const i of others) {
+    if (excess <= 0) break;
     if (!drop.has(i)) { drop.add(i); excess -= 1; }
   }
+  if (!drop.size) return records;
   return records.filter((_, i) => !drop.has(i));
 }
 
@@ -175,7 +262,7 @@ export function trimPendingQuestions(records, max = PENDING_QUESTIONS_MAX, now =
  * `askedAt` is passed in rather than read from the clock so the caller owns
  * the timestamp and the function stays testable.
  */
-export function recordPendingQuestion(record, { file = PENDING_QUESTIONS_PATH } = {}) {
+export function recordPendingQuestion(record, { file = PENDING_QUESTIONS_PATH, paramsFile = confirmParamsPathFor(file) } = {}) {
   const { kind, cardMessageId, conversationId, actionIds, askedAt } = record;
   if (!kind || !cardMessageId || !conversationId || !askedAt) {
     throw new Error('pending question: kind, cardMessageId, conversationId and askedAt are required');
@@ -196,14 +283,43 @@ export function recordPendingQuestion(record, { file = PENDING_QUESTIONS_PATH } 
   } else if (!Array.isArray(actionIds) || actionIds.length === 0) {
     throw new Error('pending question: actionIds is required — without it an answer cannot be decoded');
   }
+  // The record keeps only the digests (meta.actions); the params stay in
+  // confirm-params.json alone (OPENM-1668).
   withPendingLock(file, () => {
     const records = readAll(file)
       .filter((r) => String(r.cardMessageId) !== String(cardMessageId));
     records.push({ ...record, cardMessageId: String(cardMessageId) });
-    const now = Date.parse(askedAt);
-    writeAll(file, trimPendingQuestions(records, PENDING_QUESTIONS_MAX, Number.isNaN(now) ? Date.now() : now));
+    const asked = Date.parse(askedAt);
+    const clock = Number.isNaN(asked) ? Date.now() : asked;
+    const kept = trimPendingQuestions(records, PENDING_QUESTIONS_MAX, clock);
+    writeAll(file, kept);
+    if (kind === CONNECTOR_CONFIRM_KIND) {
+      // Under the pending lock (always taken before the params lock): the
+      // entries this card references follow its retention from now on.
+      const digests = (Array.isArray(record.meta?.actions) ? record.meta.actions : []).map((a) => a?.digest);
+      try {
+        attachConfirmParams(digests, cardMessageId, { file: paramsFile, inUse: confirmParamDigestsInUse(kept, clock) });
+      } catch { /* the card is recorded; without the mark its params age out after an hour */ }
+    }
   });
   return record;
+}
+
+/**
+ * conn.confirm_prepare's params write (OPENM-1668): confirm-params.js
+ * `storeConfirmParams`, with the digests of the cards still in use read
+ * under the pending-questions lock and the params written while it is held
+ * (lock order: pending, then params — as in recordPendingQuestion). Read
+ * without the lock, a card another process records in between would be
+ * missing from that set and its params would be dropped.
+ */
+export function storeConfirmParamsForCards(items, { file = PENDING_QUESTIONS_PATH, paramsFile = confirmParamsPathFor(file), now = Date.now() } = {}) {
+  return storeConfirmParams(items, {
+    now,
+    file: paramsFile,
+    around: (fn) => withPendingLock(file, fn),
+    inUse: () => confirmParamDigestsInUse(readAll(file), now),
+  });
 }
 
 /** The question a receipt answers, or null when this agent never asked it. */

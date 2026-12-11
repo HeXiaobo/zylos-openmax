@@ -212,15 +212,18 @@ function redactCommandFlags(text) {
   }).join('');
 }
 
-function redactSecrets(text) {
+function redactSecrets(text, { randomStrings = true, strictSchemes = false } = {}) {
   let out = text;
   // URL credentials: scheme://user:password@host → scheme://[secret]@host
   out = out.replace(/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/@:]+:[^\s/@]+@/gi, `$1${SECRET}@`);
   out = out.replace(SLACK_HOOK_RE, `$1${SECRET}`);
   out = out.replace(PATH_HOOK_RE, (m, head, rest) => (hookToken(rest) ? `${head}${SECRET}` : m));
   out = out.replace(QUERY_SECRET_RE, (m, key, value) => (keepValue(value) ? m : `${key}${SECRET}`));
-  out = out.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{6,}/gi, `$1 ${SECRET}`);
-  out = out.replace(/\b(Basic)\s+[A-Za-z0-9+/=]{12,}/g, `$1 ${SECRET}`);
+  // strictSchemes (containsSecretText): only a value that looks like a
+  // credential counts, so prose ("Basic configuration") does not.
+  const schemeValue = (m, scheme, value) => (strictSchemes && !looksCredential(value) ? m : `${scheme} ${SECRET}`);
+  out = out.replace(/\b(Bearer)\s+([A-Za-z0-9._~+/=-]{6,})/gi, schemeValue);
+  out = out.replace(/\b(Basic)\s+([A-Za-z0-9+/=]{12,})/g, schemeValue);
   out = out.replace(AUTH_SCHEME_RE, (m, head, scheme, gap, value) => (
     keepValue(value) || !(AUTH_SCHEMES_RE.test(scheme) || looksCredential(value)) ? m : `${head}${scheme}${gap}${SECRET}`));
   out = out.replace(USER_PASS_RE, userPassReplacer(keepUserPass));
@@ -246,11 +249,28 @@ function redactSecrets(text) {
   out = out.replace(ZH_KEY_VALUE_RE, (m, key, sep, q, value) => (
     PLACEHOLDER_RE.test(value) ? m : `${key}${sep}${q}${SECRET}`));
   out = out.replace(FLAG_RE, valueReplacer);
+  if (!randomStrings) return out;
   // Long hex strings (API keys, signing secrets, hashes).
   out = out.replace(/\b(?=[0-9a-fA-F]*[a-fA-F])(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{32,}\b/g, SECRET);
   // Long random-looking strings: 32+ chars mixing upper, lower and digits.
   out = out.replace(/(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])/g, SECRET);
   return out;
+}
+
+/**
+ * True when `text` holds something the secret rules above would redact
+ * (credential shapes, secret-ish `key=value`, Authorization / Bearer / Basic,
+ * URL user:password@, secret query parameters, command password flags, …).
+ * The two generic heuristics — long hex and long mixed-case random strings —
+ * are left out, and a bare `Bearer …` / `Basic …` counts only when the value
+ * looks like a credential: they also match ids, hashes and prose, and a caller
+ * that refuses data on a match (confirm-params.js) would refuse too much.
+ * Linear in the input like redactText.
+ */
+export function containsSecretText(input) {
+  if (input === null || input === undefined) return false;
+  const text = String(input).replace(/\u0000/g, '');
+  return redactSecrets(text, { randomStrings: false, strictSchemes: true }) !== text;
 }
 
 function redactIds(text) {
