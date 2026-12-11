@@ -119,6 +119,26 @@ test('owner DM notices use ordinary inbound routing without storing a reply addr
   }
 });
 
+test('owner DM notices run the launch step for the owner DM group on a session-group Core (#382)', async () => {
+  const receivePath = coreDir(NEW_CORE);
+  const caps = readInboundCaps(receivePath);
+  assert.ok(caps.sessionGroup);
+  const { impl, calls } = fakeExec([]);
+  const prepared = [];
+  const prepareGroup = async (group, ep) => { prepared.push([group, ep]); };
+  // receive is the real forwardToC4 (only the c4-receive spawn is faked); the
+  // launch step reaches it only through enqueueOwnerSessionNotice's prepareGroup.
+  const receive = (msg, opts) => forwardToC4(msg, { ...opts, receivePath, execFileImpl: impl });
+  const org = { org_id: 'org', owner: { member_id: 'owner' } };
+  assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+    receive, readCaps: () => caps, prepareGroup,
+    post: async () => ({ id: D }),
+    enqueue: () => assert.fail('unexpected Origin fallback'),
+  }), true);
+  assert.deepEqual(prepared, [[`dm-${D}`, `${D}|type:dm`]]);
+  assert.equal(calls.length, 1);
+});
+
 test('T5: an endpoint with no mappable group on new Core is never sent (no overall group, no guess) → TRY_LATER', async () => {
   for (const endpoint of [`${G}|msg:1`, `${G}|type:strat|msg:1`, 'a.b|type:dm']) {
     const { impl, calls } = fakeExec([]);
@@ -215,6 +235,7 @@ const BRIDGE = fs.readFileSync(new URL('../comm-bridge.js', import.meta.url), 'u
 
 test('bridge opts only owner notices into the no-reply inbound path', () => {
   assert.match(BRIDGE, /function notifyOwnerSession\(orgConfig, content, label\) \{\s+return enqueueOwnerSessionNotice\(orgConfig, content, label, \{\s+enqueue: enqueueSessionNotice,/);
+  assert.match(BRIDGE, /function notifyOwnerSession[\s\S]*?prepareGroup: \(sessionGroup, ep\) => getGroupLauncher\(\)\.prepare\(sessionGroup, ep\),\s+warn,\s+\}\);/);
   assert.match(BRIDGE, /function forwardInbound\(endpoint, body, priority, caps, deliveryGroup\) \{\s+return forwardToC4\(\{ channel: CHANNEL, endpoint, content: body, priority, caps, deliveryGroup \}/);
   assert.match(BRIDGE, /function notifyNoPublicDomain\(meta\) \{\s+const orgConfig = browserNoticeOrg\(meta, enabledOrgs\(\)\);\s+return notifyOwnerSession\(orgConfig,/);
   assert.match(BRIDGE, /onNoPublicDomain: notifyNoPublicDomain,/);

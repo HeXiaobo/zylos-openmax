@@ -587,7 +587,7 @@ export async function sendOwnerReauthDm(orgConfig, info = {}, { post = postForOr
 
 export async function enqueueOwnerSessionNotice(orgConfig, content, label, {
   enqueue, receive = forwardToC4, readCaps = readInboundCaps, post = postForOrg,
-  sandboxed = isSandboxed(), warn = () => {},
+  sandboxed = isSandboxed(), warn = () => {}, prepareGroup,
 } = {}) {
   let reason = 'owner unavailable';
   let conversationId;
@@ -606,7 +606,7 @@ export async function enqueueOwnerSessionNotice(orgConfig, content, label, {
     try {
       const caps = readCaps();
       const endpoint = formatEndpoint({ conversationId, endpointType: caps.sessionGroup ? 'dm' : undefined });
-      ({ outcome } = await receive({ channel: 'openmax', endpoint, content, caps, noReply: true }));
+      ({ outcome } = await receive({ channel: 'openmax', endpoint, content, caps, noReply: true }, { warn, prepareGroup }));
     } catch {
       outcome = 'unknown';
     }
