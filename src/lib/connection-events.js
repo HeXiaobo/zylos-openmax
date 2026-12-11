@@ -11,6 +11,9 @@
  */
 
 import { getForOrg, postForOrg, apiPath } from './client.js';
+import { formatEndpoint } from './message.js';
+import { isSandboxed } from './sandbox.js';
+import { forwardToC4, readInboundCaps } from './c4-receive.js';
 import { capabilityHeaders, CAPABILITIES_HEADER_VALUE, acquireCapabilityHeaders } from './request-spec/capabilities.js';
 import {
   SIGNING_ERROR_CODES, SIGN_LOG_REDACT_KEYS, SIGN_TIMEOUT_MS, clientUpgradeError, errorCodeOf, signPath,
@@ -549,6 +552,18 @@ export function buildConnectionAuthorizedNotice(orgConfig, info = {}) {
 }
 
 /**
+ * The DM a POST /conversations/dm answered. cws-core answers
+ * {conversation: {id, type, …}, created} (findOrCreateDMResult; the client only
+ * strips the outer `data`), as comm.create_dm and auto-upgrade read it; a flat
+ * {id} is still accepted.
+ */
+function dmConversation(res) {
+  const conv = res?.conversation ?? res;
+  const id = conv?.id || conv?.conversation_id;
+  return { conv, id: id || undefined };
+}
+
+/**
  * DM the org owner that a connection needs re-authorization (P0 reauth handling).
  *
  * A real DM (not a session-level control inject like notifyConnectionAuthorized):
@@ -570,8 +585,7 @@ export async function sendOwnerReauthDm(orgConfig, info = {}, { post = postForOr
   const app = info.provider || info.applicationId || 'a connection';
   // Open (or fetch the existing) owner DM. cws-core derives caller + org from the
   // JWT, so only peer_member_id is sent.
-  const conv = await post(orgId, apiPath('/conversations/dm'), { peer_member_id: ownerId });
-  const conversationId = conv?.id || conv?.conversation_id;
+  const { id: conversationId } = dmConversation(await post(orgId, apiPath('/conversations/dm'), { peer_member_id: ownerId }));
   if (!conversationId) return { sent: false, reason: 'no-conversation' };
   const text = `你的 ${app} 连接已失效，需要重新授权，请到连接页点「重新授权」。`;
   await post(orgId, apiPath(`/conversations/${conversationId}/messages`), {
@@ -580,4 +594,55 @@ export async function sendOwnerReauthDm(orgConfig, info = {}, { post = postForOr
     content: { content_type: 'text', body: { text }, attachments: [] },
   });
   return { sent: true, conversationId };
+}
+
+export async function enqueueOwnerSessionNotice(orgConfig, content, label, {
+  enqueue, receive = forwardToC4, readCaps = readInboundCaps, post = postForOrg,
+  sandboxed = isSandboxed(), warn = () => {}, prepareGroup, registerConv = () => {},
+} = {}) {
+  let reason = 'owner unavailable';
+  let conversationId;
+  let conv;
+  const ownerId = orgConfig?.owner?.member_id;
+  if (orgConfig?.org_id && ownerId) {
+    reason = 'owner DM unavailable';
+    try {
+      ({ conv, id: conversationId } = dmConversation(
+        await post(orgConfig.org_id, apiPath('/conversations/dm'), { peer_member_id: ownerId })));
+    } catch {
+      // The owner DM can be unavailable while the organization is disconnected.
+    }
+  }
+  if (conversationId) {
+    // Record the owner DM's organization before delivery, as inbound
+    // messages do, so the launch step can read this conversation's model on a
+    // multi-organization Agent (comm-bridge passes registerConvOrg). A failure
+    // here only costs the launch model, never the notice.
+    try {
+      registerConv(conversationId, orgConfig.org_id, conv);
+    } catch (err) {
+      warn(`Owner session notice ${label}: conversation organization not recorded: ${err?.message || err}`);
+    }
+    let outcome;
+    try {
+      const caps = readCaps();
+      const endpoint = formatEndpoint({ conversationId, endpointType: caps.sessionGroup ? 'dm' : undefined });
+      ({ outcome } = await receive({ channel: 'openmax', endpoint, content, caps, noReply: true }, { warn, prepareGroup }));
+    } catch {
+      outcome = 'unknown';
+    }
+    if (outcome === 'sent' || outcome === 'stored') return true;
+    reason = `C4 outcome ${outcome}`;
+    if (outcome !== 'not_stored' && outcome !== 'no_group') {
+      warn(`Owner session notice ${label}: ${reason}; delivery unconfirmed`);
+      return false;
+    }
+  }
+  if (!sandboxed) return enqueue(content, 'origin', label);
+  warn(`Owner session notice ${label} was not stored: ${reason}`);
+  return false;
+}
+
+export function browserNoticeOrg(meta, orgs) {
+  return orgs.find(org => org.slug === meta?.slug && org.org_id === meta?.orgId);
 }

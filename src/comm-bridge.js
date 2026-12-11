@@ -72,7 +72,7 @@ import { logSystemFrame } from './lib/system-events.js';
 import { createReceiptWatcher, CARD_RECORDED_EVENT } from './lib/receipt-watch.js';
 import { createDmSeenWatcher, resolveDmSeenConfig, drainSentMarkers, buildUnseenPrompt, SENT_DIR } from './lib/dm-seen-watch.js';
 import { findPendingQuestion } from './lib/pending-question.js';
-import { recordConfirmReceipt, scanExpiredConfirmCards, expiredCardNotice } from './lib/connector-confirm.js';
+import { recordConfirmReceiptWithHint } from './lib/connector-confirm.js';
 import { createConnectResultQueue, CONNECT_RESULT_RESEND_INTERVAL_MS } from './lib/connect-result-queue.js';
 import { createOnlineReporter } from './lib/online-report.js';
 import { createMarketSupervisor, hasSelfMemberId } from './lib/market-supervisor.js';
@@ -83,7 +83,10 @@ import { getAccessToken, getWsTicket, invalidate as invalidateToken, onMemberIdW
 import fs from 'fs';
 import { loadOrgSession, saveOrgSession, RUNTIME_DIR } from './lib/session.js';
 import { decideOpenPath, canCatchUp, isBootstrappedFor, beginRebindReplay, markBootstrappedIfCompleted, recordSeqOrReleaseId, routeSync } from './lib/sync-bootstrap.js';
-import { handleConnectionEventSerialized, sendOwnerReauthDm, buildConnectionAuthorizedNotice } from './lib/connection-events.js';
+import {
+  handleConnectionEventSerialized, sendOwnerReauthDm, buildConnectionAuthorizedNotice,
+  enqueueOwnerSessionNotice, browserNoticeOrg,
+} from './lib/connection-events.js';
 import { createInboxLedger } from './lib/inbox-ledger.js';
 import { seedSessionFromLedger, commitIdentityRebind } from './lib/inbox-rebind.js';
 import { deliverWithInSweepRetry } from './lib/sync-head-retry.js';
@@ -92,7 +95,10 @@ import { gatherRecentContext } from './lib/conversation-context.js';
 import { checkForUpdates, notifyUpgradeComplete, resolveAutoUpgradeSchedule } from './lib/auto-upgrade.js';
 import { createMetricsReporter, createMetricsReadinessEvaluator } from './lib/metrics-reporter.js';
 import { createChannelLivenessReporter } from './lib/channel-liveness-reporter.js';
-import { createDashboardClient } from './lib/dashboard-client.js';
+import { createDashboardClient, persistKeyToConfigSection } from './lib/dashboard-client.js';
+import { createGroupLauncher, LAUNCH_TIMEOUT_MS } from './lib/group-launch.js';
+import { readCoreVersion } from './lib/core-version.js';
+import { getDashboardPort } from './lib/dashboard-address.js';
 import { createTaskInventoryCollector, createTaskInventoryReporter } from './lib/task-inventory-reporter.js';
 import TaskRegistry from './lib/task-registry.js';
 import { startLogRotation } from './lib/log-rotate.js';
@@ -192,6 +198,18 @@ const coreSessionGroups = createCoreSessionGroups({ execFile, warn });
 async function enqueueSessionNotice(content, group, label) {
   const namespace = isSandboxed() ? await coreSessionGroups.namespace() : undefined;
   return enqueueControl(content, { execFile, controlPath: C4_CONTROL, group, namespace, label, log, warn });
+}
+
+function notifyOwnerSession(orgConfig, content, label) {
+  return enqueueOwnerSessionNotice(orgConfig, content, label, {
+    enqueue: enqueueSessionNotice,
+    // Same launch step as ordinary inbound messages (forwardInbound): when the
+    // notice is the first message of the owner DM group, the group starts with
+    // the conversation's launch model instead of the default (#382).
+    prepareGroup: (sessionGroup, ep) => getGroupLauncher().prepare(sessionGroup, ep),
+    registerConv: (conversationId, orgId, conv) => registerConvOrg(conversationId, orgId, convRecordFields(conv)),
+    warn,
+  });
 }
 
 let config = loadConfig();
@@ -420,8 +438,51 @@ function conversationEndpointOf(conv, conversationId) {
   return conv ? endpointOfRecord(conv) : endpointOf(lookupConvRecord(conversationId));
 }
 
+// Conversation model at creation (plan conv-model-at-creation v0.4 §5.2): a
+// new session group starts with the model cws-core chose for the conversation.
+// Created on first use; its Dashboard client has its own key (openmax-groups,
+// groups.read / groups.control / groups.settings), separate from the read-only
+// metrics key.
+let groupLauncher = null;
+function getGroupLauncher() {
+  if (groupLauncher) return groupLauncher;
+  const dashboard = createDashboardClient({
+    log, warn,
+    dashboardApiKey: config.groupLaunch?.dashboardApiKey || '',
+    keyName: 'openmax-groups',
+    keyScope: 'groups.read,groups.control,groups.settings',
+    persistKey: persistKeyToConfigSection('groupLaunch'),
+    configKey: 'groupLaunch.dashboardApiKey',
+    purpose: 'starting new session groups with their conversation model',
+  });
+  groupLauncher = createGroupLauncher({
+    dashboard,
+    dashboardPort: () => getDashboardPort(),
+    readCoreVersion: () => readCoreVersion(),
+    // Core assigns this component's namespace (#387/#389); never `openmax:` + name.
+    namespace: () => coreSessionGroups.namespace(),
+    log, warn,
+    // The Agent's own read of the conversation's model (cws-core
+    // get-agent-conversation-model-config); `launch` is only for the Agent itself.
+    fetchLaunch: async ({ conversationId, timeoutMs = LAUNCH_TIMEOUT_MS }) => {
+      const orgId = lookupConvOrg(conversationId);
+      const orgConfig = [...activeOrgConfigs.values()].find((o) => o.org_id === orgId)
+        || (activeOrgConfigs.size === 1 ? [...activeOrgConfigs.values()][0] : null);
+      const memberId = orgConfig?.self?.member_id;
+      if (!orgConfig || !memberId) return null;
+      return getForOrg(orgConfig.org_id,
+        apiPath(`/agents/${encodeURIComponent(memberId)}/conversations/${encodeURIComponent(conversationId)}/model-config`),
+        undefined, { timeoutMs, quietOnSuccess: true });
+    },
+  });
+  return groupLauncher;
+}
+
 function forwardInbound(endpoint, body, priority, caps, deliveryGroup) {
-  return forwardToC4({ channel: CHANNEL, endpoint, content: body, priority, caps, deliveryGroup }, { log, warn });
+  return forwardToC4({ channel: CHANNEL, endpoint, content: body, priority, caps, deliveryGroup }, {
+    log, warn,
+    prepareGroup: (sessionGroup, ep) => getGroupLauncher().prepare(sessionGroup, ep),
+  });
 }
 
 // =============================================================================
@@ -881,11 +942,18 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     // else), before the agent is woken — conn.invoke's gate trusts only this
     // outcome. The first receipt from the asked member wins; a tap by anyone
     // else is noted but not recorded as the answer; a redelivery writes nothing.
+    // OPENM-1668: when this receipt records the requester's confirm, the
+    // receipt the agent sees gets one line pointing at conn.confirm_actions (the original
+    // params stay local; they are never put in the receipt).
+    let confirmHint = null;
     if (answeredCard) {
       try {
-        const outcome = recordConfirmReceipt(receiptFacts(msg));
+        // The hint comes only with the requester's answer recorded just now:
+        // a redelivered receipt or a bystander's tap gets none.
+        const { outcome, hint } = recordConfirmReceiptWithHint(receiptFacts(msg));
         if (outcome?.ignored) log(`[${orgConfig.slug}] connector confirm card ${answeredCard}: tap by ${outcome.actorMemberId || '?'} not accepted as the answer (not the member it was asked of)`);
         else if (outcome) log(`[${orgConfig.slug}] connector confirm card ${answeredCard} answered by ${outcome.actorMemberId || '?'} option=${outcome.optionIndex}`);
+        confirmHint = hint;
       } catch (e) {
         warn(`[${orgConfig.slug}] connector confirm receipt for card ${answeredCard} not recorded: ${e.message}`);
       }
@@ -1090,8 +1158,9 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     // sentence with no option id, no actor and no card in it. Render those
     // fields instead; anything that is not a trusted receipt returns null here
     // and takes the ordinary path unchanged.
+    const receiptText = formatReceiptForModel(msg);
     const text =
-        formatReceiptForModel(msg)
+        (receiptText && confirmHint ? `${receiptText}\n${confirmHint}` : receiptText)
      || structured.body?.text
      || (typeof msg.message?.content === 'string' ? msg.message.content : '')
      || (typeof msg.content === 'string' ? msg.content : '')
@@ -1748,59 +1817,6 @@ async function handleSystemEvent(orgConfig, frame) {
 }
 
 // =============================================================================
-// Connector write confirmation — 30-minute expiry (OPENM-1239)
-// =============================================================================
-const CONFIRM_EXPIRY_SCAN_INTERVAL_MS = 60 * 1000;
-
-// Mark every unanswered connector.write_confirm card older than 30 minutes
-// expired (each exactly once, see scanExpiredConfirmCards) and wake the agent
-// in that card's conversation — routed like the edit/recall notices above —
-// so it tells the requester 「已取消（30 分钟内未确认）」.
-async function expireConfirmCards() {
-  const expired = scanExpiredConfirmCards();
-  for (const record of expired) {
-    try {
-      await notifyConfirmExpired(record);
-    } catch (e) {
-      warn(`connector confirm card ${record.cardMessageId} expired; notice failed: ${e.message}`);
-    }
-  }
-}
-
-async function notifyConfirmExpired(record) {
-  const conversationId = record.conversationId;
-  const orgId = lookupConvOrg(conversationId);
-  const orgConfig = [...activeOrgConfigs.values()].find((o) => o.org_id === orgId)
-    || (activeOrgConfigs.size === 1 ? [...activeOrgConfigs.values()][0] : null);
-  if (!orgConfig) {
-    warn(`connector confirm card ${record.cardMessageId} expired: no active org for conv=${conversationId}, notice not sent`);
-    return;
-  }
-  const conv = await fetchConversation(orgConfig.org_id, conversationId);
-  const convType = convTypeOf(conv, conversationId);
-  const caps = readInboundCaps();
-  const sessionEndpoint = caps.sessionGroup ? conversationEndpointOf(conv, conversationId) : undefined;
-  if (caps.sessionGroup && !sessionEndpoint) {
-    warn(`[${orgConfig.slug}] connector confirm expiry notice dropped: no session group for conv=${conversationId}`);
-    return;
-  }
-  const endpoint = formatEndpoint({ type: convType, ...sessionEndpoint, conversationId });
-  const body = formatInboundForC4(
-    { type: convType, id: conversationId, name: conv?.name || conv?.display_name || '' },
-    { displayName: 'System', id: '' },
-    { content: expiredCardNotice(record), type: 'text' },
-    [],
-    { orgId: orgConfig.org_id, orgName: orgConfig.org_name },
-  );
-  const result = await forwardInbound(endpoint, body, undefined, caps);
-  if (result.outcome === 'sent' || result.outcome === 'stored') {
-    log(`[${orgConfig.slug}] connector confirm card ${record.cardMessageId} expired -> agent conv=${conversationId}`);
-  } else {
-    warn(`[${orgConfig.slug}] connector confirm expiry notice failed (${result.outcome}) card=${record.cardMessageId}`);
-  }
-}
-
-// =============================================================================
 // Connection events — cws-connect credential lifecycle
 // =============================================================================
 // Logic lives in ./lib/connection-events.js (this file has side-effecting
@@ -1846,8 +1862,9 @@ async function notifyReauthNeeded(orgConfig, info = {}) {
 // A browser connection could not be prepared because this Agent has no public URL
 // → tell the bot session so it sets AGENT_PUBLIC_BASE_URL itself. The connector
 // rate-limits on the returned enqueue result.
-function notifyNoPublicDomain() {
-  return enqueueSessionNotice(NO_PUBLIC_DOMAIN_NOTICE, 'origin', 'no-public-domain');
+function notifyNoPublicDomain(meta) {
+  const orgConfig = browserNoticeOrg(meta, enabledOrgs());
+  return notifyOwnerSession(orgConfig, NO_PUBLIC_DOMAIN_NOTICE, 'no-public-domain');
 }
 
 // A connection was authorized to this agent → tell the bot session so it can act
@@ -1855,7 +1872,7 @@ function notifyNoPublicDomain() {
 // to run conn.list. This notice has no conversation context.
 function notifyConnectionAuthorized(orgConfig, info = {}) {
   const content = buildConnectionAuthorizedNotice(orgConfig, info);
-  void enqueueSessionNotice(content, 'origin', `[${orgConfig.slug}] connection-authorized conn=${info.connectionId || '?'}`);
+  void notifyOwnerSession(orgConfig, content, `[${orgConfig.slug}] connection-authorized conn=${info.connectionId || '?'}`);
 }
 
 // =============================================================================
@@ -1930,7 +1947,7 @@ const browserRemote = createBrowserRemoteConnector({
   postForOrg,
   apiPath,
   dedupe,
-  onNoPublicDomain: () => notifyNoPublicDomain(),
+  onNoPublicDomain: notifyNoPublicDomain,
   // Platform domain, else AGENT_PUBLIC_BASE_URL re-read from ~/zylos/.env (no restart).
   resolveRelayUrl: createRelayUrlResolver({ getForOrg, apiPath }),
   persistUndeliveredResult: async (r) => { connectResultQueue.queue(r); },
@@ -2974,11 +2991,6 @@ tasks.register('browser-key-reconcile', async () => {
   ? Number(config.browserRemote.reconcileIntervalMinutes) * 60 * 1000
   : BROWSER_RECONCILE_INTERVAL_MS), { delay: 60 * 1000, runOnStart: true });
 tasks.register('frame-metrics', dumpFrameMetrics, WS_METRIC_INTERVAL_MS);
-// OPENM-1239: unanswered connector write-confirmation cards expire after 30
-// minutes; the agent is woken in the card's conversation to say so.
-tasks.register('write-confirm-expiry', expireConfirmCards, CONFIRM_EXPIRY_SCAN_INTERVAL_MS, {
-  delay: CONFIRM_EXPIRY_SCAN_INTERVAL_MS, runOnStart: true,
-});
 tasks.register('owner-config-sync', periodicSync, PERIODIC_SYNC_INTERVAL_MS);
 // Holder for the readiness-edge trigger; started with the periodic tasks below.
 let metricsReadinessTrigger = null;
@@ -3047,7 +3059,6 @@ startLogRotation(tasks);
 tasks.start('ws-stall-watchdog');
 tasks.start('connect-result-resend');
 tasks.start('frame-metrics');
-tasks.start('write-confirm-expiry');
 tasks.start('owner-config-sync');
 if (skillUsageEnabled) tasks.start('skill-usage');
 if (config.metricsReport?.enabled !== false) tasks.start('metrics-report');

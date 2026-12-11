@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { handleConnectionEvent, handleConnectionEventSerialized, serializeConnectionEvent, connectionEventKey, acquireCredential, signRequestCall, isEventForMe, sendOwnerReauthDm, buildConnectionAuthorizedNotice } from './connection-events.js';
+import {
+  handleConnectionEvent, handleConnectionEventSerialized, serializeConnectionEvent, connectionEventKey,
+  acquireCredential, signRequestCall, isEventForMe, sendOwnerReauthDm, buildConnectionAuthorizedNotice,
+  enqueueOwnerSessionNotice, browserNoticeOrg,
+} from './connection-events.js';
 import { readIndex, indexPathForOrg, upsertConnection, writeCatalog, catalogPath } from './connect-store.js';
 
 // A manually-resolvable promise, to park a handler mid-flight (e.g. suspended at
@@ -17,6 +21,88 @@ function deferred() {
 // Drain all pending microtasks so a dispatched-but-not-awaited handler advances
 // to its next real await (macrotask boundary).
 const flush = () => new Promise((r) => setImmediate(r));
+
+test('browser notices require the originating organization, even with only one enabled org', () => {
+  const org = { slug: 'acme', org_id: 'org-2' };
+  assert.equal(browserNoticeOrg({ slug: 'acme', orgId: 'org-2' }, [org]), org);
+  assert.equal(browserNoticeOrg({ slug: 'other', orgId: 'org-2' }, [org]), undefined);
+  assert.equal(browserNoticeOrg({ slug: 'acme', orgId: 'org-1' }, [org]), undefined);
+});
+
+test('owner session notices resolve the triggering organization DM and accept sent or stored', async () => {
+  for (const sandboxed of [false, true]) {
+    for (const outcome of ['sent', 'stored']) {
+      const calls = [];
+      const post = async (...args) => { calls.push(args); return { conversation: { id: 'owner-chat', type: 'DM' }, created: false }; };
+      const receive = async (msg) => { calls.push(msg); return { outcome }; };
+      const org = { org_id: 'org-2', owner: { member_id: 'owner-2' } };
+      const caps = { sessionGroup: true };
+      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+        sandboxed, post, receive, readCaps: () => caps,
+        enqueue: () => assert.fail('unexpected Origin fallback'),
+        warn: () => assert.fail('unexpected warning'),
+      }), true);
+      assert.deepEqual(calls, [
+        ['org-2', '/api/v1/conversations/dm', { peer_member_id: 'owner-2' }],
+        { channel: 'openmax', endpoint: 'owner-chat|type:dm', content: 'notice', caps, noReply: true },
+      ]);
+    }
+  }
+});
+
+test('owner session notices fall back only when delivery was ruled out and outside the sandbox', async () => {
+  for (const sandboxed of [false, true]) {
+    for (const stage of ['no owner', 'no DM', 'lookup error', 'not_stored', 'no_group']) {
+      const reason = `${sandboxed ? 'sandbox' : 'host'}: ${stage}`;
+      const calls = [];
+      const warnings = [];
+      const org = { org_id: 'org-2', owner: stage === 'no owner' ? undefined : { member_id: 'owner-2' } };
+      const post = async () => {
+        if (stage === 'lookup error') throw new Error('unavailable');
+        return stage === 'no DM' ? {} : { conversation_id: 'owner-chat' };
+      };
+      const receive = async () => {
+        calls.push('receive');
+        return { outcome: stage };
+      };
+      const enqueue = async (...args) => {
+        calls.push(args);
+        return true;
+      };
+      const warn = message => warnings.push(message);
+      const expectsDm = stage === 'not_stored' || stage === 'no_group';
+      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+        sandboxed, post, enqueue, receive, readCaps: () => ({ sessionGroup: false }), warn,
+      }), !sandboxed, reason);
+      assert.deepEqual(calls, [...(expectsDm ? ['receive'] : []), ...(sandboxed ? [] : [['notice', 'origin', 'label']])], reason);
+      assert.equal(warnings.length, sandboxed ? 1 : 0, reason);
+    }
+  }
+});
+
+test('owner session notices with an unconfirmed result only warn once in either mode', async () => {
+  for (const sandboxed of [false, true]) {
+    for (const outcome of ['uncertain', 'unknown', 'failed', 'throw']) {
+      let calls = 0;
+      const warnings = [];
+      const org = { org_id: 'org-2', owner: { member_id: 'owner-2' } };
+      assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+        sandboxed,
+        post: async () => ({ conversation: { id: 'owner-chat', type: 'DM' }, created: false }),
+        readCaps: () => ({ sessionGroup: true }),
+        receive: async () => {
+          calls += 1;
+          if (outcome === 'throw') throw new Error('unavailable');
+          return { outcome };
+        },
+        enqueue: () => assert.fail('unexpected Origin fallback'),
+        warn: message => warnings.push(message),
+      }), false, outcome);
+      assert.equal(calls, 1, outcome);
+      assert.equal(warnings.length, 1, outcome);
+    }
+  }
+});
 
 // Regression coverage for the 2026-08-04 security fix: cws-core no longer
 // accepts a client-supplied agent_member_id, and its
@@ -336,7 +422,7 @@ test('sendOwnerReauthDm: opens the owner DM then posts a reauth message (create_
   const calls = [];
   const post = async (orgId, urlPath, body) => {
     calls.push({ orgId, path: urlPath, body });
-    if (urlPath.endsWith('/conversations/dm')) return { id: 'cv-owner-1' };
+    if (urlPath.endsWith('/conversations/dm')) return { conversation: { id: 'cv-owner-1', type: 'DM' }, created: false };
     return { id: 'msg-1' };
   };
   const orgConfig = { slug: 'acme', org_id: 'org-1', owner: { member_id: 'owner-9' } };
@@ -353,6 +439,23 @@ test('sendOwnerReauthDm: opens the owner DM then posts a reauth message (create_
   assert.equal(calls[1].path, '/api/v1/conversations/cv-owner-1/messages');
   assert.ok(calls[1].body.content.body.text.includes('github'), 'message must name the app');
   assert.ok(calls[1].body.content.body.text.includes('重新授权'), 'message must prompt re-authorization');
+});
+
+test('owner DM lookups read cws-core\'s {conversation, created} answer and still accept a flat {id}', async () => {
+  for (const answer of [{ conversation: { id: 'cv-1', type: 'DM' }, created: true }, { id: 'cv-1' }]) {
+    const paths = [];
+    const post = async (_org, urlPath) => { paths.push(urlPath); return urlPath.endsWith('/conversations/dm') ? answer : { id: 'msg-1' }; };
+    const r = await sendOwnerReauthDm({ slug: 'acme', org_id: 'org-1', owner: { member_id: 'own-1' } }, { connectionId: 'c' }, { post });
+    assert.deepEqual(r, { sent: true, conversationId: 'cv-1' });
+    assert.equal(paths[1], '/api/v1/conversations/cv-1/messages');
+    const got = [];
+    assert.equal(await enqueueOwnerSessionNotice({ org_id: 'org-1', owner: { member_id: 'own-1' } }, 'n', 'l', {
+      post: async () => answer, readCaps: () => ({ sessionGroup: true }),
+      receive: async (msg) => { got.push(msg.endpoint); return { outcome: 'sent' }; },
+      enqueue: () => assert.fail('unexpected Origin fallback'),
+    }), true);
+    assert.deepEqual(got, ['cv-1|type:dm']);
+  }
 });
 
 test('sendOwnerReauthDm: no owner bound → no DM sent, no HTTP calls', async () => {
