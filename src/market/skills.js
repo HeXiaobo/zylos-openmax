@@ -53,9 +53,11 @@ const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return fal
 // change first, then C-08 / C-09). Every request is journaled by phase before its effects, so a restart resumes it:
 // requested -> accepted -> landing -> landed -> reporting -> reported (or closed). Reports wait in the
 // outbox until the market answers and are resent unchanged.
+// onSkillsChanged({skillId, op, at}) is called once a disable, uninstall or revocation took a skill out of the skills
+// directory: the running session still lists it until a new session starts (activation.recordSkillChange asks for one).
 export function createSkills({
   api, state, orgs, logger, bffUrl, skillsDir, dataDir, emulatorOrigin = null, fetchImpl, inspect = inspectInWorker,
-  installsAllowed = true, now = Date.now, sleep, signal = null, onRevoked = null,
+  installsAllowed = true, now = Date.now, sleep, signal = null, onRevoked = null, onSkillsChanged = null,
 }) {
   const iso = () => new Date(now()).toISOString();
   // Quarantine keeps one subdirectory per quarantined copy: quarantine/market--<slug>/<version_no>-<skill_version_id>[.n]/.
@@ -434,6 +436,16 @@ export function createSkills({
     return report(rid, it, { status: 'succeeded', installed_sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
   }
 
+  // A disable, uninstall or revocation took the skill out of the skills directory (or its record still said enabled: a
+  // move whose record update was lost is completed now). Never throws: the local change stands either way.
+  function left(op, skillId) {
+    try {
+      onSkillsChanged?.({ skillId, op, at: iso() });
+    } catch (err) {
+      logger.warn(`${op} of skill ${skillId}: new session not asked for (${err.message}); the running session lists it until the next one`);
+    }
+  }
+
   // Local change first, then C-08 / C-09. Enabling revoked content, or moving onto a directory that is not ours, is refused
   // and not reported. The skill is looked for in both areas, so a move whose record update was lost is completed.
   function applyLocal(op, skillId) {
@@ -441,6 +453,7 @@ export function createSkills({
     const rec = installs()[skillId];
     if (!rec) return 'absent';
     if (op === 'uninstall') {
+      const wasEnabled = rec.state === 'enabled' || readMarker(dirOf(rec.slug, 'enabled'))?.skill_id === skillId;
       for (const w of ['enabled', 'disabled']) removeOurs(dirOf(rec.slug, w), skillId);
       const q = dirOf(rec.slug, 'revoked_disabled');
       let names = [];
@@ -449,17 +462,20 @@ export function createSkills({
       try { fs.rmdirSync(q); } catch { /* absent, or holds something that is not ours */ }
       drop(path.join(dataDir, 'rollback', rec.slug));
       putRec(skillId, null);
+      if (wasEnabled) left(op, skillId);
       return 'done';
     }
     if (rec.state === 'revoked_disabled') return op === 'enable' ? 'revoked' : 'done';
     const want = op === 'enable' ? 'enabled' : 'disabled';
+    let moved;
     try {
-      moveDir(dirOf(rec.slug, want === 'enabled' ? 'disabled' : 'enabled'), dirOf(rec.slug, want), skillId);
+      moved = moveDir(dirOf(rec.slug, want === 'enabled' ? 'disabled' : 'enabled'), dirOf(rec.slug, want), skillId);
     } catch (err) {
       if (isConflict(err)) return 'conflict';
       throw err;
     }
     if (rec.state !== want) putRec(skillId, { ...rec, state: want });
+    if (want === 'disabled' && (moved || rec.state === 'enabled')) left(op, skillId);
     return 'done';
   }
 
@@ -553,17 +569,21 @@ export function createSkills({
 
   // Revoked installed versions move to quarantine as revoked_disabled; never deleted. Both areas are checked, also for a
   // record already quarantined, so a move lost in a crash is completed. Idempotent. onRevoked(skillId, rec) is called
-  // for each record newly revoked, so it can be reported at once.
+  // for each record newly revoked, so it can be reported at once; onSkillsChanged once a copy left the skills directory.
   function enforceRevocations() {
     const revoked = revokedSet(state);
     let n = 0;
     for (const [skillId, rec] of Object.entries(installs())) {
       if (rec.state !== 'revoked_disabled' && !isRevoked(rec, revoked)) continue;
+      let leftSkills = false;
       for (const w of ['enabled', 'disabled']) {
         const d = dirOf(rec.slug, w);
         const m = readMarker(d);
-        if (m?.skill_id === skillId && m.package_sha256 === rec.package_sha256) quarantine(d, rec, skillId);
+        if (m?.skill_id !== skillId || m.package_sha256 !== rec.package_sha256) continue;
+        if (quarantine(d, rec, skillId) && w === 'enabled') leftSkills = true;
       }
+      // An enabled copy left the skills directory: the running session still lists it (also when a crash left it there).
+      if (leftSkills) left('revoke', skillId);
       if (rec.state === 'revoked_disabled') continue;
       // Queued before the record changes, so a crash in between queues it again (the same key) on the next sweep.
       onRevoked?.(skillId, rec);
