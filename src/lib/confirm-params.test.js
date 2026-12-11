@@ -27,7 +27,7 @@ test('store / read by digest; compact JSON, mode 0600, beside pending-questions.
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /\n/, 'compact JSON');
 });
 
-test('T4: over 64 KB for one action, or 256 KB for one card → PARAMS_TOO_LARGE and nothing stored', () => {
+test('over 64 KB for one action, or 256 KB for one card → PARAMS_TOO_LARGE and nothing stored', () => {
   const file = tmpFile();
   const big = { html: 'x'.repeat(CONFIRM_PARAMS_MAX_BYTES) };
   assert.throws(
@@ -47,7 +47,7 @@ test('T4: over 64 KB for one action, or 256 KB for one card → PARAMS_TOO_LARGE
   assert.equal(fs.existsSync(f2), false);
 });
 
-test('T5: retention follows the cards — unattached entries go after 1 hour; attached ones while a card in use references them, at most 30 days', () => {
+test('retention follows the cards — unattached entries go after 1 hour; attached ones while a card in use references them, at most 30 days', () => {
   const file = tmpFile();
   storeConfirmParams([{ digest: 'sha256:sent', params: { a: 1 } }, { digest: 'sha256:never', params: { b: 2 } }], { now: T0, file });
   assert.deepEqual(attachConfirmParams(['sha256:sent', 'sha256:unknown'], 'card-1', { now: T0 + 1000, file }), ['sha256:sent']);
@@ -281,6 +281,12 @@ test('credential detection: pair objects, full-width names, base64 JSON and sche
   assert.equal(credentialPath({ blocks: [{ name: 'token', content: 'Tokens are counted per request; see the pricing page.' }] }), null);
   assert.equal(credentialPath({ blocks: [{ name: 'token', content: 'abc123xyz' }] }), 'params.blocks[0].content');
   assert.equal(credentialPath({ blocks: [{ name: 'token', content: 'see Bearer abc123xyz9 here' }] }), 'params.blocks[0].content');
+  // Credential headers keep their spaces: the content counts whatever its word count.
+  assert.equal(credentialPath({ h: [{ name: 'Cookie', content: 'PHPSESSID=abc; lang=en' }] }), 'params.h[0].content');
+  assert.equal(credentialPath({ h: [{ name: 'Set-Cookie', content: 'sid=1; Path=/' }] }), 'params.h[0].content');
+  assert.equal(credentialPath({ h: [{ name: 'Authorization', content: 'Bot MTk4NjIyNDgzNDcxOTI1MjQ4.Cl2FMQ' }] }), 'params.h[0].content');
+  assert.equal(credentialPath({ h: [{ name: 'authorization', content: 'Token xyzsecretvalue' }] }), 'params.h[0].content');
+  assert.equal(credentialPath({ h: [{ header: 'Proxy-Authorization', content: 'Basic dXNlcjpw' }] }), 'params.h[0].content');
   assert.equal(credentialPath({ ＰＡＳＳＷＯＲＤ: 'hunter2' }), 'params.ＰＡＳＳＷＯＲＤ');
   assert.equal(credentialPath({ note: 'Ｂｅａｒｅｒ ａｂｃ１２３' }), 'params.note');
   const b64 = Buffer.from(JSON.stringify({ user: 'a', password: 'p' })).toString('base64');

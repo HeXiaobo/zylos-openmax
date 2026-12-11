@@ -1405,7 +1405,8 @@ New `conn.invoke` params:
    stored, as are `session_id`, `auth_required`, `signing_date`;
    `slack_app_token`, `upload_token` are not. Also: name / value pairs
    `{name|key|header, value|content}` (a `content` only when it is one
-   word, not body text) and header tuples `[name, value]` with
+   word, not body text, except for Authorization / Proxy-Authorization /
+   Cookie / Set-Cookie) and header tuples `[name, value]` with
    such a name; values the shared secret detectors flag (text-redact /
    activity privacy: inline `Authorization:` / `Cookie:` headers, Bearer /
    Basic, JWT, PEM keys, GitHub / GitLab / Slack / `sk-` / Google `AIza` /

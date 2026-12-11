@@ -489,7 +489,7 @@ function recordCard(home, id, card, { askedAt, tapAt, option = 'opt_1' } = {}) {
   }
 }
 
-test('T1/T3: card tapped 3 days later → stale; confirm_actions returns the original params; re-confirmation card with them; 继续执行 → executes once', async () => {
+test('card tapped 3 days later → stale; confirm_actions returns the original params; re-confirmation card with them; 继续执行 → executes once', async () => {
   const home = setupHome({ confirm: ALL_ON });
   await withServer(async (url, seen) => {
     const p = await runConn(home, 'conn.confirm_prepare', {
@@ -592,7 +592,7 @@ test('reconfirmOf without actions on a card with no stored params (older plugin)
   assert.equal(lastJsonLine(r.stderr).code, 'params_missing');
 });
 
-test('T4: params over 64 KB → PARAMS_TOO_LARGE, no card, nothing stored', async () => {
+test('params over 64 KB → PARAMS_TOO_LARGE, no card, nothing stored', async () => {
   const home = setupHome({ confirm: ALL_ON });
   await withServer(async (url) => {
     const big = { range: 'A1', values: [['x'.repeat(64 * 1024)]] };
@@ -608,7 +608,7 @@ test('T4: params over 64 KB → PARAMS_TOO_LARGE, no card, nothing stored', asyn
   });
 });
 
-test('T8: params stay out of the card (which lands in C4); stored locally with mode 0600; credential-looking params are not stored', async () => {
+test('params stay out of the card (which lands in C4); stored locally with mode 0600; credential-looking params are not stored', async () => {
   const home = setupHome({ confirm: ALL_ON });
   await withServer(async (url) => {
     const secretish = { range: 'Z9', values: [['marker-value-7f3a']] };

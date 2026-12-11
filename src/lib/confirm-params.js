@@ -182,6 +182,15 @@ export function keyParts(key) {
     .filter(Boolean);
 }
 
+/**
+ * Header names whose value is a credential with spaces in it (`Bot …`,
+ * `Token …`, `a=1; b=2`), as keyParts joined by `-` (so `Set-Cookie`,
+ * `set_cookie`, `ＣＯＯＫＩＥ` all match).
+ */
+const CREDENTIAL_HEADER_NAMES = new Set([
+  'authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'cookies',
+]);
+
 /** True when a key / header name names a credential (see CREDENTIAL_LAST). */
 export function credentialKey(key) {
   const parts = keyParts(key);
@@ -308,12 +317,15 @@ export function credentialPath(params, depth = 0, at = 'params') {
   if (isObj(params)) {
     // A name / value pair: {name|key|header, value|content}. A `content`
     // counts only when it is one word (a token, not body text such as
-    // {name: "token", content: "<a paragraph>"}); a `value` always does. Text
-    // in either is still checked for credential shapes below.
+    // {name: "token", content: "<a paragraph>"}) or the name is a credential
+    // header whose value always has spaces (Authorization, Cookie, …); a
+    // `value` always does. Text in either is still checked for credential
+    // shapes below.
     const name = ['name', 'key', 'header'].map((k) => params[k]).find((v) => typeof v === 'string');
     const field = ['value', 'content'].find((k) => k in params && present(params[k]));
-    const oneWord = field === 'value' || typeof params[field] !== 'string' || !/\s/.test(params[field].trim());
-    if (name !== undefined && field && oneWord && credentialKey(name)) return `${at}.${field}`;
+    const counts = field === 'value' || typeof params[field] !== 'string' || !/\s/.test(params[field].trim())
+      || (name !== undefined && CREDENTIAL_HEADER_NAMES.has(keyParts(name).join('-')));
+    if (name !== undefined && field && counts && credentialKey(name)) return `${at}.${field}`;
   } else if (params.length === 2 && typeof params[0] === 'string' && typeof params[1] === 'string'
     && present(params[1]) && credentialKey(params[0])) {
     return `${at}[1]`;

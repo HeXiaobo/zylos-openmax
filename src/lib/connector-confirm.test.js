@@ -843,7 +843,7 @@ test('isLiveConfirmCard: an unanswered card is live for 30 days; an answered one
 
 // --- T6: no expiry scan, no 「已取消（30 分钟内未确认）」 -------------------------
 
-test('T6: an unanswered card 3 days later is not marked expired and its tap is still recorded', () => {
+test('an unanswered card 3 days later is not marked expired and its tap is still recorded', () => {
   const f = tmpFile();
   card(f, { id: 'old' });
   // Recording other records 3 days later does not mark it either.
@@ -858,7 +858,7 @@ test('T6: an unanswered card 3 days later is not marked expired and its tap is s
 
 // --- T1 / T3: late taps --------------------------------------------------------
 
-test('T1: tapped 3 days after the send → the tap is recorded (not expired); the gate asks to re-confirm, confirm_actions has the params', () => {
+test('tapped 3 days after the send → the tap is recorded (not expired); the gate asks to re-confirm, confirm_actions has the params', () => {
   const f = tmpFile();
   const pf = path.join(path.dirname(f), 'confirm-params.json');
   storeConfirmParams([{ digest: paramsDigest(P1), params: P1 }, { digest: paramsDigest(P2), params: P2 }], { file: pf });
@@ -881,7 +881,7 @@ test('T1: tapped 3 days after the send → the tap is recorded (not expired); th
   rejects(() => checkConfirmation({ confirmation: 'm1', call: call(), now: tap + 3000, file: f }), 'confirmation_invalid', 'stale_reconfirm_required');
 });
 
-test('T3: the re-confirmation card (继续执行 / 取消) passes the shape check; 继续执行 → the same params run; 取消 → nothing', () => {
+test('the re-confirmation card (继续执行 / 取消) passes the shape check; 继续执行 → the same params run; 取消 → nothing', () => {
   const template = confirmCardTemplate('u-req', [A(P1)], { reconfirm: { sentAt: iso(T0) } });
   assert.deepEqual(template.fields[0].options.map((o) => o.label), [...RECONFIRM_OPTIONS]);
   assert.match(template.fields[0].label, /^这张卡发出已超过 30 分钟（发出时间 .+），是否仍按以下内容执行？$/);
@@ -914,7 +914,7 @@ test('confirmActionsView: a card tapped in time is not stale; actions without st
 
 // --- T5 / T11: retention ---------------------------------------------------------
 
-test('T5: confirm cards are dropped 30 days after they were sent; other records are not aged out here', () => {
+test('confirm cards are dropped 30 days after they were sent; other records are not aged out here', () => {
   const recs = [
     { kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'aged', askedAt: iso(T0) },
     { kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'young', askedAt: iso(T0 + 86_400_000) },
@@ -925,7 +925,7 @@ test('T5: confirm cards are dropped 30 days after they were sent; other records 
   assert.deepEqual(trimPendingQuestions(recs, PENDING_QUESTIONS_MAX, T0 + PENDING_QUESTION_TTL_MS).map((r) => r.cardMessageId), ['aged', 'young', 'other']);
 });
 
-test('T11: confirm cards are counted apart (cap 200, oldest dropped); other pending questions keep their own cap of 50', () => {
+test('confirm cards are counted apart (cap 200, oldest dropped); other pending questions keep their own cap of 50', () => {
   assert.equal(CONFIRM_CARDS_MAX, 200);
   const f = tmpFile();
   for (let i = 0; i < 10; i += 1) {
@@ -948,7 +948,7 @@ test('T11: confirm cards are counted apart (cap 200, oldest dropped); other pend
   assert.equal(after.filter((id) => id.startsWith('card')).length, CONFIRM_CARDS_MAX);
 });
 
-test('T11: past the 200-card cap, cards no longer in use go before older live ones', () => {
+test('past the 200-card cap, cards no longer in use go before older live ones', () => {
   const now = T0 + 2 * 60 * 60_000;
   const live = (i) => ({ kind: CONNECTOR_CONFIRM_KIND, cardMessageId: `live${i}`, askedOf: 'u-req', askedAt: iso(T0 + i) });
   const used = { ...live(0), cardMessageId: 'used', status: 'used', askedAt: iso(T0 + 500_000) };
