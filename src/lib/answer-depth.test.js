@@ -10,6 +10,16 @@ import { formatInboundForC4 } from './message.js';
 import { parseStructuredMessage, sendStructuredMessage } from './send-body.js';
 import { createRunStore } from './activity/run-store.js';
 
+// No test reads the developer's own ~/zylos/.env: the Agent's zylos dir is a
+// temp dir (with no .env unless a test writes one).
+const zylosDir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-answer-depth-zylos-'));
+const savedZylosDir = process.env.ZYLOS_DIR;
+process.env.ZYLOS_DIR = zylosDir;
+test.after(() => {
+  if (savedZylosDir === undefined) delete process.env.ZYLOS_DIR; else process.env.ZYLOS_DIR = savedZylosDir;
+  fs.rmSync(zylosDir, { recursive: true, force: true });
+});
+
 function msgWith(items) {
   return {
     id: 'm-1', conversation_id: 'cv-1',
@@ -53,21 +63,36 @@ test('a misspelled type or a non-agent audience → null', () => {
 test('formatAnswerDepth renders only fast / deep, each carrying its core rule', () => {
   const fast = formatAnswerDepth('fast');
   assert.match(fast, /^<answer-depth level="fast">[^<]+<\/answer-depth>$/);
-  assert.match(fast, /^<answer-depth level="fast">Before any tool call: answer from what you already know/);
-  assert.match(fast, /A question that needs a check first \(product FAQ, usage or billing numbers, owner or permission checks\)[^.]*gets one sentence only, sent with answer_depth_retry \(see Message Context\): the person gets a button that resends the message at medium\./);
+  assert.match(fast, /^<answer-depth level="fast">Decide before any tool call\. To find the answer, do not search the knowledge base, records or product FAQ, call a connector, read files or run anything: answer from what you already know/);
+  assert.ok(fast.includes('sent as [STRUCTURED]{"content":"SENTENCE","metadata":{"answer_depth_retry":{"level":"deep","source_message_id":"SOURCE_ID"}}}, SOURCE_ID being the source-message-id of message-context.'), fast);
+  assert.match(fast, /level stays "deep", the value the button is shown for; the button resends the message at medium\./);
+  assert.match(fast, /A question that needs a check first \(product FAQ, usage or billing numbers, owner or permission checks\)/);
   const deep = formatAnswerDepth('deep', () => ({ time: '15:20', zone: 'UTC+8' }));
   assert.match(deep, /^<answer-depth level="deep" now="15:20" zone="UTC\+8">[^<]+<\/answer-depth>$/);
-  assert.match(deep, /First reply right away with one line, 「在做，约 HH:MM（UTC\+8）交」 in Chinese or "On it, ready around HH:MM \(UTC\+8\)" in English, HH:MM being when you expect to finish, counted from the current time, 15:20 UTC\+8\./);
-  for (const rule of [fast, deep]) assert.match(rule, /Name a level only as the person sees it \(快 \/ 中 \/ 深, Fast \/ Medium \/ Deep\)\./);
+  assert.match(deep, /First reply right away with one line, 「在做，约 HH:MM（UTC\+8）交」 in Chinese or "On it, ready around HH:MM \(UTC\+8\)" in English, HH:MM being when you expect to finish\. The message arrived at 15:20 UTC\+8; count from it, or from a later time if you know one\./);
+  for (const rule of [fast, deep]) assert.match(rule, /Name levels only as the person sees them \(快 \/ 中 \/ 深, Fast \/ Medium \/ Deep\)\./);
   for (const level of [null, undefined, 'medium', 'x"/><evil']) assert.equal(formatAnswerDepth(level), '');
 });
 
-test('depthClock: the configured zone with its offset label; UTC, labelled, when none or not a zone', () => {
+test('depthClock: the configured zone with its offset label; UTC, labelled, when none or not a zone', (t) => {
+  // A host zone other than UTC, so a fallback to the host zone cannot pass as UTC.
+  const hostTz = process.env.TZ;
+  process.env.TZ = 'Asia/Kolkata';
+  t.after(() => { if (hostTz === undefined) delete process.env.TZ; else process.env.TZ = hostTz; });
   const at = new Date('2026-12-12T07:20:00Z');
   assert.deepEqual(depthClock(at, 'Asia/Shanghai'), { time: '15:20', zone: 'UTC+8' });
   assert.deepEqual(depthClock(at, 'Asia/Kolkata'), { time: '12:50', zone: 'UTC+5:30' });
   assert.deepEqual(depthClock(at, 'America/Sao_Paulo'), { time: '04:20', zone: 'UTC-3' });
   for (const tz of ['', 'Not/AZone', '+08:00']) assert.deepEqual(depthClock(at, tz), { time: '07:20', zone: 'UTC' }, tz);
+});
+
+test('the deep element takes its zone from the Agent\'s configured TZ', () => {
+  fs.writeFileSync(path.join(zylosDir, '.env'), 'TZ=Asia/Kolkata\n');
+  try {
+    assert.match(formatAnswerDepth('deep'), /^<answer-depth level="deep" now="\d\d:\d\d" zone="UTC\+5:30">/);
+  } finally {
+    fs.rmSync(path.join(zylosDir, '.env'), { force: true });
+  }
 });
 
 // --- formatInboundForC4 -------------------------------------------------------
@@ -141,8 +166,10 @@ test('message-context.md describes the three levels; SKILL.md routes <answer-dep
     /Fast limits only lookups made to find an answer\. It never lifts a rule that requires a check, a CLI or a skill before you answer \(product FAQ, usage or billing numbers, owner or permission checks, connector guardrails, New-Issue Intake\)\. When such a rule applies, you cannot answer at fast: send the one-sentence reply with `answer_depth_retry`\./,
     /- medium \(no element\): answer as you do today; nothing changes\./,
     /- `deep`: treat it as a long task\. First reply right away with one fixed line/,
-    /First reply right away with one fixed line saying when it will be ready: 「在做，约 HH:MM（<zone>）交」 in Chinese, "On it, ready around HH:MM \(<zone>\)" in English\. The element gives you the current time and its zone label \(`now="15:20" zone="UTC\+8"`\)/,
+    /First reply right away with one fixed line saying when it will be ready: 「在做，约 HH:MM（<zone>）交」 in Chinese, "On it, ready around HH:MM \(<zone>\)" in English/,
     /write the zone label exactly as given, never a time from the host clock\. When no timezone is configured the label is `UTC`, so the person can see it\./,
+    /The element gives you the time the message arrived and its zone label .*?; count HH:MM from `now`, or from a later time if you know one \(delivery can be queued\)/,
+    /the element's text is a short form of that level's rule below, so you have it on every such message\./,
     /send the result as a new reply in the same conversation when it is done/,
   ]) assert.ok(pattern.test(ref), `message-context.md lacks ${pattern}`);
   assert.match(flat('../../SKILL.md'), /When a turn carries `<answer-depth>`, `<connector-preference>`, `<wf-context>` or `<agent-context>` \(from the bridge\), read \[Message Context\]\(references\/message-context\.md\) first/);
