@@ -103,7 +103,7 @@ test('owner DM notices use ordinary inbound routing without storing a reply addr
     const org = { org_id: 'org', owner: { member_id: 'owner' } };
     assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
       receive, readCaps: () => readInboundCaps(receivePath),
-      post: async () => ({ id: D }),
+      post: async () => ({ conversation: { id: D, type: 'DM' }, created: false }),
       enqueue: () => assert.fail('unexpected Origin fallback'),
     }), true);
     const endpoint = caps.sessionGroup ? `${D}|type:dm` : D;
@@ -117,6 +117,61 @@ test('owner DM notices use ordinary inbound routing without storing a reply addr
       ['--channel', 'openmax', '--endpoint', `${endpoint}|msg:${MSG}`, '--json', '--content', 'message', ...groupArgs],
     ]);
   }
+});
+
+test('owner DM notices run the launch step for the owner DM group on a session-group Core (#382)', async () => {
+  const receivePath = coreDir(NEW_CORE);
+  const caps = readInboundCaps(receivePath);
+  assert.ok(caps.sessionGroup);
+  const { impl, calls } = fakeExec([]);
+  const prepared = [];
+  const prepareGroup = async (group, ep) => { prepared.push([group, ep]); };
+  // receive is the real forwardToC4 (only the c4-receive spawn is faked); the
+  // launch step reaches it only through enqueueOwnerSessionNotice's prepareGroup.
+  const receive = (msg, opts) => forwardToC4(msg, { ...opts, receivePath, execFileImpl: impl });
+  const org = { org_id: 'org', owner: { member_id: 'owner' } };
+  assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+    receive, readCaps: () => caps, prepareGroup,
+    post: async () => ({ conversation: { id: D, type: 'DM' }, created: false }),
+    enqueue: () => assert.fail('unexpected Origin fallback'),
+  }), true);
+  assert.deepEqual(prepared, [[`dm-${D}`, `${D}|type:dm`]]);
+  assert.equal(calls.length, 1);
+});
+
+test('owner DM notices record the owner DM organization before the launch step (multi-organization Agent)', async () => {
+  const receivePath = coreDir(NEW_CORE);
+  const caps = readInboundCaps(receivePath);
+  const { impl } = fakeExec([]);
+  const order = [];
+  const conv = { id: D, type: 'DM' };
+  const registerConv = (...args) => order.push(['register', ...args]);
+  const prepareGroup = async (group) => { order.push(['prepare', group]); };
+  const receive = (msg, opts) => forwardToC4(msg, { ...opts, receivePath, execFileImpl: impl });
+  const org = { org_id: 'org-b', owner: { member_id: 'owner' } };
+  assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+    receive, readCaps: () => caps, prepareGroup, registerConv,
+    post: async () => ({ conversation: conv, created: true }),
+    enqueue: () => assert.fail('unexpected Origin fallback'),
+  }), true);
+  assert.deepEqual(order, [['register', D, 'org-b', conv], ['prepare', `dm-${D}`]]);
+});
+
+test('owner DM notices are still delivered when recording the organization fails', async () => {
+  const receivePath = coreDir(NEW_CORE);
+  const caps = readInboundCaps(receivePath);
+  const { impl, calls } = fakeExec([]);
+  const warnings = [];
+  const receive = (msg, opts) => forwardToC4(msg, { ...opts, receivePath, execFileImpl: impl });
+  const org = { org_id: 'org-b', owner: { member_id: 'owner' } };
+  assert.equal(await enqueueOwnerSessionNotice(org, 'notice', 'label', {
+    receive, readCaps: () => caps, warn: (w) => warnings.push(w),
+    registerConv: () => { throw new Error('disk full'); },
+    post: async () => ({ conversation: { id: D, type: 'DM' }, created: true }),
+    enqueue: () => assert.fail('unexpected Origin fallback'),
+  }), true);
+  assert.equal(calls.length, 1);
+  assert.match(warnings.join('\n'), /organization not recorded: disk full/);
 });
 
 test('T5: an endpoint with no mappable group on new Core is never sent (no overall group, no guess) → TRY_LATER', async () => {
@@ -215,6 +270,7 @@ const BRIDGE = fs.readFileSync(new URL('../comm-bridge.js', import.meta.url), 'u
 
 test('bridge opts only owner notices into the no-reply inbound path', () => {
   assert.match(BRIDGE, /function notifyOwnerSession\(orgConfig, content, label\) \{\s+return enqueueOwnerSessionNotice\(orgConfig, content, label, \{\s+enqueue: enqueueSessionNotice,/);
+  assert.match(BRIDGE, /function notifyOwnerSession[\s\S]*?prepareGroup: \(sessionGroup, ep\) => getGroupLauncher\(\)\.prepare\(sessionGroup, ep\),\s+registerConv: \(conversationId, orgId, conv\) => registerConvOrg\(conversationId, orgId, convRecordFields\(conv\)\),\s+warn,\s+\}\);/);
   assert.match(BRIDGE, /function forwardInbound\(endpoint, body, priority, caps, deliveryGroup\) \{\s+return forwardToC4\(\{ channel: CHANNEL, endpoint, content: body, priority, caps, deliveryGroup \}/);
   assert.match(BRIDGE, /function notifyNoPublicDomain\(meta\) \{\s+const orgConfig = browserNoticeOrg\(meta, enabledOrgs\(\)\);\s+return notifyOwnerSession\(orgConfig,/);
   assert.match(BRIDGE, /onNoPublicDomain: notifyNoPublicDomain,/);
