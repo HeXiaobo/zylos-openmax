@@ -10,8 +10,8 @@
     "rule": "R-294",
     "old": "8d7c4a80ece9",
     "file": "references/conn-guardrails.md",
-    "text": "1. `conn.confirm_prepare {actions:[{app|connectionId, action, params, summary}], requesterMemberId}` (`requesterMemberId` is required). Put every write of the task in this one call. `requesterMemberId` is the person who asked for this task (`<sender-context member-id>` above `<current-message>`, written in a DM, group or topic; the id in `… (<id>) said:` only when that line is absent). `summary` is one plain line the person can check, such as 「夏季亚麻衬衫 价格 199.00 → 179.10」. Write no buyer names, emails, phone numbers or addresses. The params are kept on this host (never on the card); over 64 KB for one action → `PARAMS_TOO_LARGE`, no card: tell the user the change is too large and split it into smaller batches.",
-    "why": "d276: <sender-context> is now written in groups and topics too; the said: id is only the fallback OPENM-1668 (plan v0.3): params are kept on this host, never on the card; over 64 KB → PARAMS_TOO_LARGE, no card."
+    "text": "1. `conn.confirm_prepare {actions:[{app|connectionId, action, params, summary}], requesterMemberId}` (`requesterMemberId` is required). Put every write of the task in this one call. `requesterMemberId` is the person who asked for this task (`<sender-context member-id>` above `<current-message>`, written in a DM, group or topic; the id in `… (<id>) said:` only when that line is absent). `summary` is one plain line the person can check, such as 「夏季亚麻衬衫 价格 199.00 → 179.10」. Write no buyer names, emails, phone numbers or addresses. The params are kept on this host (never on the card); over 64 KB for one action, or 256 KB for the whole card → `PARAMS_TOO_LARGE`, no card: tell the user the change is too large and split it into smaller batches.",
+    "why": "d276: <sender-context> is now written in groups and topics too; the said: id is only the fallback; OPENM-1668 (plan v0.3): params are kept on this host, never on the card; over 64 KB per action or 256 KB per card → PARAMS_TOO_LARGE, no card."
   },
   {
     "rule": "R-273",
@@ -45,7 +45,7 @@
     "rule": "R-296",
     "old": "01842309bf47",
     "file": "references/conn-guardrails.md",
-    "text": "3. The card has no answer deadline: the requester may tap it whenever the platform still lets them (up to 30 days). On the receipt for that card, run `conn.confirm_actions {\"card\":\"<card message id>\"}`: it returns each action with its **original params**, when the card was sent, and `stale`. Not stale → call `conn.invoke` for each action, in order, with `confirmation: \"<card message id>\"`, the same `requesterMemberId` and **exactly those params**. Stop at the first failure. The actions have 30 minutes counted from the tap (`execution_window_expired` after that).",
+    "text": "3. The card has no answer deadline: the requester may tap it whenever the platform still lets them (up to 30 days). On the receipt for that card, run `conn.confirm_actions {\"card\":\"<card message id>\"}`: it returns each action with its **original params**, when the card was sent, and `stale`. Not stale → call `conn.invoke` for each action, in order, with `confirmation: \"<card message id>\"`, the same `requesterMemberId` and **exactly those params**. An action with `params_available: false` (a card sent before this version, or params not stored because they looked like a credential) has no stored params: re-supply exactly the params you prepared. Stop at the first failure. The actions have 30 minutes counted from the tap (`execution_window_expired` after that).",
     "why": "OPENM-1668 (owner decision 2026-12-11, plan v0.3): web confirmation cards have no tap deadline; after the tap the Agent reads the original params with conn.confirm_actions."
   },
   {

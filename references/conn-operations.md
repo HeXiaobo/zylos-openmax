@@ -1377,18 +1377,35 @@ New `conn.invoke` params:
    `取消` — and `meta`) and `instruction`. Put all writes of one task in one
    call, so they go on one card.
    The params of the actions that need confirmation are stored on this host
-   by digest (`confirm-params.json` beside `pending-questions.json`, mode
-   0600, dropped 30 days after they were stored) — never on the card, whose
-   text lands in C4. One action's params over 64 KB → 413 `PARAMS_TOO_LARGE`
-   and no card: tell the user the change is too large and split it into
-   smaller batches, each confirmed on its own. Params that look like they
-   carry a credential (a `token` / `secret` / `password` / `apiKey` /
-   `authorization` … key, or a `Bearer …` value) are not stored
+   by digest, in ONE place: `confirm-params.json` beside
+   `pending-questions.json` (mode 0600, compact JSON). The card record keeps
+   only the digests, and neither the card (whose text lands in C4) nor
+   `comm.pending` / `comm.answered` ever shows the params. An entry follows
+   the cards that reference it: it is dropped once no card still in use
+   (unanswered, stale, or inside its execution window; at most 30 days)
+   references it, and an entry prepared for a card that was never sent is
+   dropped after 1 hour. One action's params over 64 KB, or all of one
+   prepare over 256 KB → 413 `PARAMS_TOO_LARGE` and no card: tell the user the
+   change is too large and split it into smaller batches, each confirmed on
+   its own. Params that look like they carry a credential are not stored
    (`params_not_stored`, `warning`); the card is still made, and after the
-   tap you re-supply exactly the same params yourself.
+   tap you re-supply exactly the same params yourself. Looked for: key names
+   containing token, secret, passw, pwd, apikey, auth (not in author…),
+   cookie, credential, privatekey, signing, session, jwt, passphrase or
+   accesskey (case and separators ignored, e.g. `X-Api-Key`,
+   `aws_secret_access_key`, `session_id`); header pairs `{name|key, value}`
+   with such a name; values that are a `Bearer` / `Basic` header, a JWT, a PEM
+   key block, a GitHub / Slack / `sk-` / AWS `AKIA…` key, a URL with
+   `user:password@`, or a URL with `access_token=` / `api_key=` / `token=`;
+   JSON inside a string is checked the same way; nesting deeper than 20
+   levels counts as credential-like.
    `reconfirmOf: "<card id>"` builds the re-confirmation card for a stale tap
-   (step 4): same actions (rebuilt from the original card's stored params when
-   `actions` is omitted, so the digests match), same requester, the question
+   (step 4): only for a card the requester confirmed more than 30 minutes
+   after it was sent and that is not used up (else 400 `not_stale`). Same
+   actions — rebuilt from the stored params when `actions` is omitted (400
+   `params_missing` when some are not stored: pass the original `actions`
+   with identical params); passed `actions` must have exactly the original
+   card's digests (else 400 `digest_mismatch`) — same requester, the question
    「这张卡发出已超过 30 分钟（发出时间 X），是否仍按以下内容执行？」 and the
    options `继续执行` / `取消`.
 2. **Send the card**, as a `[CARD]` through the reply command (see
@@ -1470,8 +1487,9 @@ New `conn.invoke` params:
   (`execution_window_expired`), and nothing is sent.
 - **Retention:** card records (with their params) are dropped 30 days after
   the card was sent. Confirmation cards are counted on their own, at most
-  200 (the oldest dropped first); other pending questions keep their own cap
-  of 50. A dropped card tapped later is refused as `card_not_found`: tell the
+  200: past that, cards that can no longer lead to anything (used, stopped,
+  cancelled, execution window over) go first, then the oldest; other pending
+  questions keep their own cap of 50. A dropped card tapped later is refused as `card_not_found`: tell the
   requester and send a new card.
 
 **External IM** (Lark, Feishu, … — no card). Only for a request that came

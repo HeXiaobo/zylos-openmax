@@ -941,16 +941,20 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     // else), before the agent is woken — conn.invoke's gate trusts only this
     // outcome. The first receipt from the asked member wins; a tap by anyone
     // else is noted but not recorded as the answer; a redelivery writes nothing.
-    // OPENM-1668: once the requester's confirm is on record, the receipt the
-    // agent sees gets one line pointing at conn.confirm_actions (the original
+    // OPENM-1668: when this receipt records the requester's confirm, the
+    // receipt the agent sees gets one line pointing at conn.confirm_actions (the original
     // params stay local; they are never put in the receipt).
     let confirmHint = null;
     if (answeredCard) {
       try {
         const outcome = recordConfirmReceipt(receiptFacts(msg));
         if (outcome?.ignored) log(`[${orgConfig.slug}] connector confirm card ${answeredCard}: tap by ${outcome.actorMemberId || '?'} not accepted as the answer (not the member it was asked of)`);
-        else if (outcome) log(`[${orgConfig.slug}] connector confirm card ${answeredCard} answered by ${outcome.actorMemberId || '?'} option=${outcome.optionIndex}`);
-        confirmHint = confirmReceiptHint(answeredCard);
+        else if (outcome) {
+          log(`[${orgConfig.slug}] connector confirm card ${answeredCard} answered by ${outcome.actorMemberId || '?'} option=${outcome.optionIndex}`);
+          // Only for the requester's answer recorded just now: a redelivered
+          // receipt or a bystander's tap gets no hint.
+          confirmHint = confirmReceiptHint(answeredCard);
+        }
       } catch (e) {
         warn(`[${orgConfig.slug}] connector confirm receipt for card ${answeredCard} not recorded: ${e.message}`);
       }

@@ -32,12 +32,12 @@ import {
   appendEffectLog, classifyEffect, paramsDigest, readEffectLog, readOnlyMarkerCandidate, summarizeEffectLog,
 } from '../lib/conn-effect.js';
 import {
-  CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmActionsView, confirmPolicyLoosening, createExternalConfirmRecord,
+  CONFIRM_CARD_STALE_MS, CONFIRM_OPTION_INDEX, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmActionsView, confirmPolicyLoosening, createExternalConfirmRecord,
   confirmCardTemplate, describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
-import { askedOfList, findPendingQuestion } from '../lib/pending-question.js';
-import { storeConfirmParams } from '../lib/confirm-params.js';
+import { askedOfList, confirmParamDigestsInUse, findPendingQuestion, listPendingQuestions } from '../lib/pending-question.js';
+import { readConfirmParams, storeConfirmParams } from '../lib/confirm-params.js';
 import { capabilityHeaders, CAPABILITIES_HEADER_VALUE } from '../lib/request-spec/capabilities.js';
 
 const [command, ...rest] = process.argv.slice(2);
@@ -1872,16 +1872,20 @@ async function runConfirmPrepare() {
       throw Object.assign(new Error(`reconfirmOf: no local record of confirmation card ${reconfirmOf} (not sent by this Agent, cleared, or pushed out) — prepare a new card from the current params instead`), { status: 404, code: 'card_not_found' });
     }
     if (params.external !== undefined) throw bad('reconfirmOf re-asks a Workspace confirmation card; it cannot be combined with external');
+    const notStale = staleConfirmProblem(original);
+    if (notStale) {
+      throw Object.assign(bad(`reconfirmOf: card ${reconfirmOf} ${notStale} — a re-confirmation card is only for a card the requester confirmed more than 30 minutes after it was sent`), { code: 'not_stale' });
+    }
   }
   let list = params.actions;
   if (original && list === undefined) {
-    const stored = original.confirmParams && typeof original.confirmParams === 'object' ? original.confirmParams : {};
     const acts = Array.isArray(original.meta?.actions) ? original.meta.actions : [];
-    const missing = acts.filter((a) => !Object.prototype.hasOwnProperty.call(stored, a?.digest));
-    if (!acts.length || missing.length) {
-      throw bad(`reconfirmOf: card ${reconfirmOf} has no stored params for ${missing.length || 'its'} action(s) — pass actions with the original params (identical, so the digests match)`);
+    const stored = acts.map((a) => (typeof a?.digest === 'string' ? readConfirmParams(a.digest) : undefined));
+    const missing = stored.filter((p) => p === undefined).length;
+    if (!acts.length || missing) {
+      throw Object.assign(bad(`reconfirmOf: card ${reconfirmOf} has no stored params for ${missing || 'its'} action(s) (an older plugin's card, or params not stored because they looked like a credential) — pass actions with the original params (identical, so the digests match)`), { code: 'params_missing' });
     }
-    list = acts.map((a) => ({ connectionId: a.connectionId, action: a.action, params: stored[a.digest], summary: a.summary }));
+    list = acts.map((a, i) => ({ connectionId: a.connectionId, action: a.action, params: stored[i], summary: a.summary }));
   }
   if (!Array.isArray(list) || list.length === 0) throw bad('actions must be a non-empty array of {app|connectionId, action, params?, summary}');
   // external:{channel, endpoint} — the request came from an external IM: no
@@ -1966,6 +1970,12 @@ async function runConfirmPrepare() {
     .map(({ app, action, connectionId, summary, effect, digest }) => ({ app, action, connectionId, summary, effect, digest }));
   let requester = requesterMemberIdParam();
   if (original) {
+    // The re-confirmation asks about exactly the original card's actions.
+    const want = [...new Set((original.meta?.actions || []).map((a) => String(a?.digest)))].sort();
+    const got = [...new Set(metaActions.map((a) => a.digest))].sort();
+    if (want.length !== got.length || want.some((d, i) => d !== got[i])) {
+      throw Object.assign(bad(`reconfirmOf: the actions / params differ from card ${reconfirmOf}'s (digests must be the same set) — pass the original actions with identical params, or prepare a new card without reconfirmOf`), { code: 'digest_mismatch' });
+    }
     const was = askedOfList(original)[0];
     if (requester && was && requester !== was) {
       throw Object.assign(bad(`reconfirmOf: card ${reconfirmOf} was asked of ${was}, not ${requester} — the re-confirmation goes to the same requester`), { code: 'not_requester' });
@@ -2008,7 +2018,8 @@ async function runConfirmPrepare() {
     const { refused } = storeConfirmParams(out
       .map((x, i) => ({ x, i }))
       .filter(({ x }) => x.needs_confirmation)
-      .map(({ x, i }) => ({ digest: x.digest, params: paramsOf[i], where: `actions[${i}]` })));
+      .map(({ x, i }) => ({ digest: x.digest, params: paramsOf[i], where: `actions[${i}]` })),
+    { inUse: confirmParamDigestsInUse(listPendingQuestions()) });
     // A one-question form only the requester can answer (OPENM-1667): in a
     // group, the platform refuses anyone else's submit and the card stays open.
     res.card = confirmCardTemplate(requester, metaActions, original ? { reconfirm: { sentAt: original.askedAt } } : {});
@@ -2027,6 +2038,24 @@ async function runConfirmPrepare() {
   return res;
 }
 
+// Why a card cannot be re-asked with reconfirmOf, or null when it can: the
+// requester's own receipt chose 确认执行 more than 30 minutes after the send
+// (the gate's stale_reconfirm_required state) and the card is not used up.
+function staleConfirmProblem(r) {
+  if (r.status === 'used') return 'is already used';
+  if (r.status === 'stopped') return 'was stopped after a failed action';
+  const o = r.outcome;
+  if (o?.source !== 'receipt') return 'has no recorded answer yet';
+  if (!askedOfList(r).includes(String(o.actorMemberId))) return 'was not answered by the requester';
+  if (o.optionIndex !== CONFIRM_OPTION_INDEX) return 'was cancelled (or not confirmed)';
+  const asked = Date.parse(r.askedAt);
+  const answered = Date.parse(o.at);
+  if (!Number.isNaN(asked) && !Number.isNaN(answered) && answered - asked <= CONFIRM_CARD_STALE_MS) {
+    return 'was confirmed in time (within 30 minutes) — run its actions with conn.invoke instead';
+  }
+  return null;
+}
+
 // conn.confirm_actions (OPENM-1668): after the requester taps a confirmation
 // card, the confirmed actions with their original params, when the card was
 // sent and tapped, and whether the tap is stale (> 30 minutes after the send).
@@ -2042,7 +2071,7 @@ function runConfirmActions() {
   if (r.kind !== CONNECTOR_CONFIRM_KIND) {
     throw Object.assign(new Error(`conn.confirm_actions: card ${id} is not a connector write confirmation card`), { status: 400, code: 'wrong_kind' });
   }
-  return confirmActionsView(r);
+  return confirmActionsView(r, { paramsOf: (digest) => readConfirmParams(digest) });
 }
 
 // conn.confirm_config: view or change this org's connector_confirm block

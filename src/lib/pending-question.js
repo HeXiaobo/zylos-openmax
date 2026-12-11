@@ -34,7 +34,7 @@ import fs from 'fs';
 import path from 'path';
 import { RUNTIME_DIR } from './session.js';
 import { LOCK_STALE_MS, withFileLock } from './file-lock.js';
-import { confirmParamsPathFor, readConfirmParams } from './confirm-params.js';
+import { attachConfirmParams, confirmParamsPathFor } from './confirm-params.js';
 
 export const PENDING_QUESTIONS_PATH = path.join(RUNTIME_DIR, 'pending-questions.json');
 
@@ -71,9 +71,11 @@ function writeAll(file, records) {
   // Atomic replace: the bridge (receipts) and
   // the CLIs (cards, conn.invoke's confirmation gate) all write this file, and
   // a reader must never see half of it.
+  // 0600: the records name members, conversations and what was asked of them.
   const tmp = `${file}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
-  fs.writeFileSync(tmp, JSON.stringify(records, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(records, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, file);
+  try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
 }
 
 /** A lock with no live holder pid older than this is a crashed holder's (see file-lock.js). */
@@ -181,9 +183,40 @@ function isAgedConfirmCard(record, now) {
 }
 
 /**
+ * A confirmation card that can still lead to something: not used or stopped,
+ * not cancelled, sent within 30 days, and — when validly tapped — still inside
+ * its execution window. A stale tap counts (it leads to a re-confirmation).
+ */
+export function isConfirmCardInUse(record, now = Date.now()) {
+  if (record?.kind !== CONNECTOR_CONFIRM_KIND) return false;
+  if (['used', 'stopped'].includes(record.status)) return false;
+  const asked = Date.parse(record.askedAt);
+  if (Number.isNaN(asked) || now - asked > PENDING_QUESTION_TTL_MS) return false;
+  const o = record.outcome;
+  if (o?.source !== 'receipt') return true;
+  if (o.optionIndex !== 0) return false;
+  const answered = Date.parse(o.at);
+  if (Number.isNaN(answered) || answered - asked > CONFIRM_CARD_STALE_MS) return true;
+  return now - answered <= CONFIRM_EXEC_WINDOW_MS;
+}
+
+/** The params digests the confirmation cards still in use reference (confirm-params.js retention). */
+export function confirmParamDigestsInUse(records, now = Date.now()) {
+  const out = new Set();
+  for (const r of records || []) {
+    if (!isConfirmCardInUse(r, now)) continue;
+    for (const a of Array.isArray(r.meta?.actions) ? r.meta.actions : []) {
+      if (typeof a?.digest === 'string') out.add(a.digest);
+    }
+  }
+  return out;
+}
+
+/**
  * Bound the list. Connector confirmation cards (`connector.write_confirm`)
  * are counted on their own (OPENM-1668): any sent more than 30 days ago is
- * dropped, then the oldest beyond `confirmMax`. Everything else is bounded to
+ * dropped; beyond `confirmMax`, cards no longer in use go first, then the
+ * oldest. Everything else is bounded to
  * `max`, dropping the oldest first — except live prepared external-IM
  * confirmations, which go only once nothing else is left to drop (then the
  * oldest of them first). Order is preserved.
@@ -197,7 +230,17 @@ export function trimPendingQuestions(records, max = PENDING_QUESTIONS_MAX, now =
     if (isAgedConfirmCard(r, now)) drop.add(i);
     else cards.push(i);
   });
-  for (let k = 0; k < cards.length - confirmMax; k += 1) drop.add(cards[k]);
+  // Over the card cap: cards that can no longer lead to anything go first
+  // (used, stopped, cancelled, execution window over), then the oldest.
+  let cardExcess = cards.length - confirmMax;
+  for (const i of cards) {
+    if (cardExcess <= 0) break;
+    if (!isConfirmCardInUse(records[i], now)) { drop.add(i); cardExcess -= 1; }
+  }
+  for (const i of cards) {
+    if (cardExcess <= 0) break;
+    if (!drop.has(i)) { drop.add(i); cardExcess -= 1; }
+  }
   let excess = others.length - max;
   for (const i of others) {
     if (excess <= 0) break;
@@ -240,35 +283,26 @@ export function recordPendingQuestion(record, { file = PENDING_QUESTIONS_PATH, p
   } else if (!Array.isArray(actionIds) || actionIds.length === 0) {
     throw new Error('pending question: actionIds is required — without it an answer cannot be decoded');
   }
-  const stored = kind === CONNECTOR_CONFIRM_KIND ? attachConfirmParams(record, { paramsFile }) : record;
+  // The record keeps only the digests (meta.actions); the params stay in
+  // confirm-params.json alone (OPENM-1668).
   withPendingLock(file, () => {
     const records = readAll(file)
       .filter((r) => String(r.cardMessageId) !== String(cardMessageId));
-    records.push({ ...stored, cardMessageId: String(cardMessageId) });
-    const now = Date.parse(askedAt);
-    writeAll(file, trimPendingQuestions(records, PENDING_QUESTIONS_MAX, Number.isNaN(now) ? Date.now() : now));
+    records.push({ ...record, cardMessageId: String(cardMessageId) });
+    const asked = Date.parse(askedAt);
+    const clock = Number.isNaN(asked) ? Date.now() : asked;
+    const kept = trimPendingQuestions(records, PENDING_QUESTIONS_MAX, clock);
+    writeAll(file, kept);
+    if (kind === CONNECTOR_CONFIRM_KIND) {
+      // Under the pending lock (always taken before the params lock): the
+      // entries this card references follow its retention from now on.
+      const digests = (Array.isArray(record.meta?.actions) ? record.meta.actions : []).map((a) => a?.digest);
+      try {
+        attachConfirmParams(digests, cardMessageId, { file: paramsFile, inUse: confirmParamDigestsInUse(kept, clock) });
+      } catch { /* the card is recorded; without the mark its params age out after an hour */ }
+    }
   });
   return record;
-}
-
-/**
- * A connector confirmation card's record with its actions' original params
- * (OPENM-1668): `confirmParams` maps each `meta.actions[].digest` to the
- * params conn.confirm_prepare stored for it (confirm-params.js). A digest
- * with nothing on file (an older plugin's prepare, params refused as
- * credential-bearing, or aged out) is simply absent: after the tap the Agent
- * re-supplies identical params, as before. The record stays local.
- */
-function attachConfirmParams(record, { paramsFile }) {
-  const actions = Array.isArray(record.meta?.actions) ? record.meta.actions : [];
-  const confirmParams = {};
-  for (const a of actions) {
-    const digest = a?.digest;
-    if (typeof digest !== 'string' || digest in confirmParams) continue;
-    const p = readConfirmParams(digest, { file: paramsFile });
-    if (p !== undefined) confirmParams[digest] = p;
-  }
-  return Object.keys(confirmParams).length ? { ...record, confirmParams } : record;
 }
 
 /** The question a receipt answers, or null when this agent never asked it. */

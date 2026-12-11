@@ -866,7 +866,10 @@ const COMMANDS = {
       question: record,
       // A connector write confirmation is authorized by conn.invoke's gate
       // from the outcome the bridge wrote from the system receipt — never
-      // from these agent-supplied params, which are not written anywhere.
+      // from this call's agent-supplied answer fields, which comm.answered
+      // does not write for such a card. (The card's write params are not on
+      // this record at all: they live only in confirm-params.json, read by
+      // conn.confirm_actions — OPENM-1668.)
       ...(record.kind === CONNECTOR_CONFIRM_KIND ? connectorConfirmAnswerNote(record) : {}),
     };
   },

@@ -84,6 +84,16 @@ function runConn(home, command, params, apiUrl = 'http://127.0.0.1:1') {
     });
   });
 }
+const commPath = fileURLToPath(new URL('./comm.js', import.meta.url));
+function runComm(home, command, params) {
+  return new Promise((resolve) => {
+    const env = { ...process.env, HOME: home, ZYLOS_DIR: path.join(home, 'zylos'), COCO_API_URL: 'http://127.0.0.1:1', COCO_AUTH_TOKEN: 'test-token', COCO_RPC_LOG: '0' };
+    delete env.COCO_ORG_ID;
+    execFile(process.execPath, [commPath, command, JSON.stringify(params)], { env }, (error, stdout, stderr) => {
+      resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr });
+    });
+  });
+}
 const lastJsonLine = (s) => JSON.parse(s.trim().split('\n').filter((l) => l.startsWith('{')).pop());
 const executes = (seen) => seen.filter((s) => s.url.includes('/actions/execute'));
 
@@ -490,7 +500,18 @@ test('T1/T3: card tapped 3 days later → stale; confirm_actions returns the ori
     assert.match(prep.instruction, /conn\.confirm_actions/);
     const days3 = 3 * 24 * 60;
     recordCard(home, 'm-old', prep.card, { askedAt: minAgo(days3), tapAt: minAgo(1) });
-    assert.deepEqual(pendingOf(home)[0].confirmParams, { [paramsDigest(WRITE.params)]: WRITE.params });
+    // Single store: the card record keeps the digest only; the params sit in confirm-params.json.
+    assert.equal(pendingOf(home)[0].confirmParams, undefined);
+    assert.doesNotMatch(JSON.stringify(pendingOf(home)), /"values"/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(paramsStoreOf(home), 'utf8'))[paramsDigest(WRITE.params)].cards, ['m-old']);
+    // comm.pending / comm.answered never show the params.
+    const pend = await runComm(home, 'comm.pending', {});
+    assert.equal(pend.code, 0, pend.stderr);
+    assert.doesNotMatch(pend.stdout, /"values"|"range"/);
+    const ans = await runComm(home, 'comm.answered', { cardMessageId: 'm-old', actorMemberId: 'u-req', selectedActionIds: 'opt_1', otherSelected: '', otherTextKeys: '', textKeys: '' });
+    assert.equal(ans.code, 0, ans.stderr);
+    assert.match(ans.stdout, /"question"/);
+    assert.doesNotMatch(ans.stdout + ans.stderr, /"values"|"range"/);
 
     // The tap is not refused as expired; the original card does not release its action.
     const r0 = await runConn(home, 'conn.invoke', { ...WRITE, confirmation: 'm-old', requesterMemberId: 'u-req' }, url);
@@ -527,6 +548,48 @@ test('T1/T3: card tapped 3 days later → stale; confirm_actions returns the ori
     assert.equal(JSON.parse(r.stdout).confirmation.mode, 'card');
     assert.equal(executes(seen).length, 1);
   });
+});
+
+test('reconfirmOf: only for a stale confirm that is not used up; passed actions must carry the original digests', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  await withServer(async (url) => {
+    const prep = JSON.parse((await runConn(home, 'conn.confirm_prepare', {
+      requesterMemberId: 'u-req', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: '写入 A1' }],
+    }, url)).stdout);
+    recordCard(home, 'in-time', prep.card, { askedAt: minAgo(10), tapAt: minAgo(5) });
+    recordCard(home, 'cancelled', prep.card, { askedAt: minAgo(90), tapAt: minAgo(5), option: 'opt_2' });
+    recordCard(home, 'waiting', prep.card, { askedAt: minAgo(90) });
+    recordCard(home, 'stale', prep.card, { askedAt: minAgo(90), tapAt: minAgo(5) });
+    for (const [id, msg] of [['in-time', /confirmed in time/], ['cancelled', /cancelled/], ['waiting', /no recorded answer/]]) {
+      const r = await runConn(home, 'conn.confirm_prepare', { reconfirmOf: id }, url);
+      assert.equal(r.code, 1, id);
+      const err = lastJsonLine(r.stderr);
+      assert.equal(err.code, 'not_stale', id);
+      assert.match(err.error, msg, id);
+    }
+    const other = await runConn(home, 'conn.confirm_prepare', {
+      reconfirmOf: 'stale', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: { range: 'B2', values: [[2]] }, summary: 'x' }],
+    }, url);
+    assert.equal(lastJsonLine(other.stderr).code, 'digest_mismatch');
+    const same = await runConn(home, 'conn.confirm_prepare', {
+      reconfirmOf: 'stale', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: '写入 A1' }],
+    }, url);
+    assert.equal(same.code, 0, same.stderr);
+    // Used up → refused.
+    const file = path.join(runtimeOf(home), 'pending-questions.json');
+    const recs = JSON.parse(fs.readFileSync(file, 'utf8'));
+    recs.find((r) => r.cardMessageId === 'stale').status = 'used';
+    fs.writeFileSync(file, JSON.stringify(recs));
+    assert.match(lastJsonLine((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'stale' }, url)).stderr).error, /already used/);
+  });
+});
+
+test('reconfirmOf without actions on a card with no stored params (older plugin) → params_missing', async () => {
+  const outcome = { source: 'receipt', actorMemberId: 'u-req', actorKind: 'human_member', optionIndex: 0, at: minAgo(5) };
+  const home = setupHome({ confirm: ALL_ON, pending: [confirmCard({ actions: [metaFor(WRITE)], askedAt: minAgo(90), outcome })] });
+  const r = await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-card' });
+  assert.equal(r.code, 1);
+  assert.equal(lastJsonLine(r.stderr).code, 'params_missing');
 });
 
 test('T4: params over 64 KB → PARAMS_TOO_LARGE, no card, nothing stored', async () => {

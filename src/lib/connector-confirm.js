@@ -924,13 +924,13 @@ export function confirmReceiptHint(cardMessageId, { file = PENDING_QUESTIONS_PAT
 
 /**
  * What conn.confirm_actions returns for a confirmation card record: each
- * action with its original params (when stored), when the card was sent and
+ * action with its original params (looked up by digest with `paramsOf`, from
+ * confirm-params.json — the record itself holds only digests), when the card was sent and
  * answered, and whether the tap is stale (more than 30 minutes after the send,
  * or — not answered yet — the card is already older than that).
  */
-export function confirmActionsView(r, { now = Date.now() } = {}) {
+export function confirmActionsView(r, { now = Date.now(), paramsOf = () => undefined } = {}) {
   const actions = Array.isArray(r.meta?.actions) ? r.meta.actions : [];
-  const stored = r.confirmParams && typeof r.confirmParams === 'object' ? r.confirmParams : {};
   const consumed = new Set(Array.isArray(r.consumed) ? r.consumed : []);
   const asked = Date.parse(r.askedAt);
   const o = r.outcome?.source === 'receipt' ? r.outcome : null;
@@ -939,12 +939,13 @@ export function confirmActionsView(r, { now = Date.now() } = {}) {
   const ref = Number.isNaN(answeredAt) ? now : answeredAt;
   const stale = Number.isNaN(asked) || ref - asked > CONFIRM_CARD_STALE_MS;
   const list = actions.map((a, i) => {
-    const has = Object.prototype.hasOwnProperty.call(stored, a?.digest);
+    const p = typeof a?.digest === 'string' ? paramsOf(a.digest) : undefined;
+    const has = p !== undefined;
     return {
       index: i, app: a?.app, action: a?.action, connectionId: a?.connectionId, summary: a?.summary,
       ...(a?.effect ? { effect: a.effect } : {}),
       digest: a?.digest,
-      params: has ? stored[a.digest] : null,
+      params: has ? p : null,
       params_available: has,
       used: consumed.has(i),
     };

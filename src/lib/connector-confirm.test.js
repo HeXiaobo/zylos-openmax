@@ -12,11 +12,11 @@ import {
   EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
   confirmCardTemplate, CONFIRM_FIELD_KEY,
 } from './connector-confirm.js';
-import * as connectorConfirm from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
-  CONFIRM_CARDS_MAX, PENDING_QUESTION_TTL_MS, isLiveConfirmCard,
+  CONFIRM_CARDS_MAX, PENDING_QUESTION_TTL_MS, isLiveConfirmCard, confirmParamDigestsInUse,
 } from './pending-question.js';
+import { listConfirmParams, readConfirmParams, storeConfirmParams } from './confirm-params.js';
 import { classifyEffect, paramsDigest } from './conn-effect.js';
 
 const T0 = Date.parse('2026-11-23T10:00:00.000Z');
@@ -810,13 +810,7 @@ test('isLiveConfirmCard: an unanswered card is live for 30 days; an answered one
 
 // --- T6: no expiry scan, no 「已取消（30 分钟内未确认）」 -------------------------
 
-test('T6: the expiry scan and its notice are gone; an unanswered card past 30 minutes keeps no expired mark and can still be confirmed', () => {
-  assert.equal(connectorConfirm.scanExpiredConfirmCards, undefined);
-  assert.equal(connectorConfirm.expiredCardNotice, undefined);
-  assert.equal(connectorConfirm.EXPIRED_USER_TEXT, undefined);
-  assert.doesNotMatch(Object.values(connectorConfirm.GATE_HINTS).join('\n'), /30 分钟内未确认/);
-  const bridge = fs.readFileSync(new URL('../comm-bridge.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(bridge, /write-confirm-expiry|scanExpiredConfirmCards|expiredCardNotice/);
+test('T6: an unanswered card 3 days later is not marked expired and its tap is still recorded', () => {
   const f = tmpFile();
   card(f, { id: 'old' });
   // Recording other records 3 days later does not mark it either.
@@ -824,6 +818,9 @@ test('T6: the expiry scan and its notice are gone; an unanswered card past 30 mi
   const rec = findPendingQuestion('old', { file: f });
   assert.equal(rec.status, undefined);
   assert.equal(rec.expiryNotifiedAt, undefined);
+  assert.equal(isLiveConfirmCard(rec, T0 + 3 * 86_400_000), true);
+  const out = recordConfirmReceipt(facts({ cardMessageId: 'old', settledAt: iso(T0 + 3 * 86_400_000) }), { now: T0 + 3 * 86_400_000 + 1000, file: f });
+  assert.equal(out.source, 'receipt');
 });
 
 // --- T1 / T3: late taps --------------------------------------------------------
@@ -831,14 +828,16 @@ test('T6: the expiry scan and its notice are gone; an unanswered card past 30 mi
 test('T1: tapped 3 days after the send → the tap is recorded (not expired); the gate asks to re-confirm, confirm_actions has the params', () => {
   const f = tmpFile();
   const pf = path.join(path.dirname(f), 'confirm-params.json');
-  fs.writeFileSync(pf, JSON.stringify({ [paramsDigest(P1)]: { params: P1, storedAt: iso(Date.now()) }, [paramsDigest(P2)]: { params: P2, storedAt: iso(Date.now()) } }));
+  storeConfirmParams([{ digest: paramsDigest(P1), params: P1 }, { digest: paramsDigest(P2), params: P2 }], { file: pf });
   card(f);
-  assert.deepEqual(findPendingQuestion('m1', { file: f }).confirmParams, { [paramsDigest(P1)]: P1, [paramsDigest(P2)]: P2 });
+  // Single store: the record holds digests only; the entries are now attached to the card.
+  assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /179\.10/);
+  assert.deepEqual(listConfirmParams({ file: pf })[paramsDigest(P1)].cards, ['m1']);
   const tap = T0 + 3 * 86_400_000;
   const out = recordConfirmReceipt(facts({ settledAt: iso(tap) }), { now: tap + 1000, file: f });
   assert.equal(out.source, 'receipt');
   assert.match(confirmReceiptHint('m1', { file: f }), /conn\.confirm_actions \{"card":"m1"\}/);
-  const view = confirmActionsView(findPendingQuestion('m1', { file: f }), { now: tap + 2000 });
+  const view = confirmActionsView(findPendingQuestion('m1', { file: f }), { now: tap + 2000, paramsOf: (d) => readConfirmParams(d, { file: pf }) });
   assert.equal(view.stale, true);
   assert.equal(view.answer, 'confirmed');
   assert.equal(view.sent_at, iso(T0));
@@ -914,6 +913,28 @@ test('T11: confirm cards are counted apart (cap 200, oldest dropped); other pend
   assert.equal(after.filter((id) => id.startsWith('q')).length, PENDING_QUESTIONS_MAX);
   assert.ok(!after.includes('q0'));
   assert.equal(after.filter((id) => id.startsWith('card')).length, CONFIRM_CARDS_MAX);
+});
+
+test('T11: past the 200-card cap, cards no longer in use go before older live ones', () => {
+  const now = T0 + 2 * 60 * 60_000;
+  const live = (i) => ({ kind: CONNECTOR_CONFIRM_KIND, cardMessageId: `live${i}`, askedOf: 'u-req', askedAt: iso(T0 + i) });
+  const used = { ...live(0), cardMessageId: 'used', status: 'used', askedAt: iso(T0 + 500_000) };
+  const cancelled = { ...live(0), cardMessageId: 'cancelled', outcome: receiptOutcome({ optionIndex: 1 }), askedAt: iso(T0 + 500_001) };
+  const windowOver = { ...live(0), cardMessageId: 'window-over', outcome: receiptOutcome({ at: iso(T0 + 60_000) }), askedAt: iso(T0 + 1) };
+  const stale = { ...live(0), cardMessageId: 'stale', outcome: receiptOutcome({ at: iso(T0 + 3_600_000) }), askedAt: iso(T0 + 2) };
+  const recs = [stale, ...Array.from({ length: 3 }, (_, i) => live(i + 10)), used, cancelled, windowOver];
+  const kept = trimPendingQuestions(recs, PENDING_QUESTIONS_MAX, now, { confirmMax: 4 }).map((r) => r.cardMessageId);
+  assert.deepEqual(kept, ['stale', 'live10', 'live11', 'live12'], 'used / cancelled / window-over dropped first; a stale tap is still in use');
+  assert.deepEqual([...confirmParamDigestsInUse([{ ...live(1), meta: { actions: [A(P1)] } }, { ...used, meta: { actions: [A(P2)] } }], now)], [paramsDigest(P1)]);
+});
+
+test('file modes: pending-questions.json and confirm-params.json are written 0600', () => {
+  const f = tmpFile();
+  const pf = path.join(path.dirname(f), 'confirm-params.json');
+  storeConfirmParams([{ digest: paramsDigest(P1), params: P1 }], { file: pf });
+  card(f);
+  assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(pf).mode & 0o777, 0o600);
 });
 
 test('confirmPolicyLoosening: off/on, all/list, removed entries, swaps', () => {
