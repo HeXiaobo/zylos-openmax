@@ -53,14 +53,17 @@ const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return fal
 // change first, then C-08 / C-09). Every request is journaled by phase before its effects, so a restart resumes it:
 // requested -> accepted -> landing -> landed -> reporting -> reported (or closed). Reports wait in the
 // outbox until the market answers and are resent unchanged.
-// onSkillsChanged({skillId, op, at}) is called once a disable, uninstall or revocation took a skill out of the skills
-// directory: the running session still lists it until a new session starts (activation.recordSkillChange asks for one).
+// A revoked installed skill is uninstalled the same way, reported with reason 'revoked' (uninstallRevoked).
+// onSkillsChanged({skillId, op, at}) is called once a disable, uninstall or revocation (op 'revoke') took a skill out of
+// the skills directory: the running session still lists it until a new session starts (activation.recordSkillChange
+// asks for one).
 export function createSkills({
   api, state, orgs, logger, bffUrl, skillsDir, dataDir, emulatorOrigin = null, fetchImpl, inspect = inspectInWorker,
-  installsAllowed = true, now = Date.now, sleep, signal = null, onRevoked = null, onSkillsChanged = null,
+  installsAllowed = true, now = Date.now, sleep, signal = null, onSkillsChanged = null,
 }) {
   const iso = () => new Date(now()).toISOString();
-  // Quarantine keeps one subdirectory per quarantined copy: quarantine/market--<slug>/<version_no>-<skill_version_id>[.n]/.
+  // Older clients quarantined revoked copies: quarantine/market--<slug>/<version_no>-<skill_version_id>[.n]/. Only
+  // removed now, when the skill is uninstalled.
   const areas = { enabled: skillsDir, disabled: path.join(dataDir, 'disabled'), revoked_disabled: path.join(dataDir, 'quarantine') };
   const dirOf = (slug, where) => path.join(areas[where], `${SKILL_DIR_PREFIX}${slug}`);
   const rollbackDir = (slug, no) => path.join(dataDir, 'rollback', slug, String(no));
@@ -107,15 +110,6 @@ export function createSkills({
     if (readMarker(dir)?.skill_id === skillId) drop(dir);
   }
 
-  // Moves a revoked copy into its own quarantine subdirectory; an earlier copy is never replaced.
-  function quarantine(src, rec, skillId) {
-    const base = dirOf(rec.slug, 'revoked_disabled');
-    const name = `${rec.version_no}-${rec.skill_version_id}`;
-    let dst = path.join(base, name);
-    for (let n = 2; exists(dst); n++) dst = path.join(base, `${name}.${n}`);
-    return moveDir(src, dst, skillId);
-  }
-
   // Reads a journal or outbox entry. An unreadable one is moved aside with an alert so it no longer holds anything back.
   function readEntry(kind, id) {
     try {
@@ -140,6 +134,14 @@ export function createSkills({
     return SHOWN.has(err.code) ? 'shown' : 'alert';
   }
 
+  // 400 VALIDATION_FAILED that names the reason field, or an unknown field.
+  function refusesReason(err) {
+    if (!(err instanceof MarketError) || err.status !== 400 || err.code !== 'VALIDATION_FAILED') return false;
+    const unknown = (t) => typeof t === 'string' && /unknown|unrecognized|unexpected|additional|not allowed/i.test(t);
+    if (err.details?.field === 'reason' || unknown(err.reason) || err.reason === 'reason') return true;
+    return (err.errors ?? []).some((e) => e?.field === 'reason' || unknown(e?.message) || unknown(e?.code));
+  }
+
   function rejected(err, it, what) {
     const c = classify(err, it.org_id);
     if (c === 'defer') {
@@ -162,25 +164,18 @@ export function createSkills({
     return m?.skill_id === res.skill_id && m.package_sha256 === res.package_sha256;
   });
 
-  const revokedRec = (rec) => ({ ...rec, state: 'revoked_disabled', revoked_at: iso() });
-
-  function revokedAlert(skillId, rec) {
-    const msg = `skill ${rec.slug} version ${rec.version_no} was revoked; it is disabled and quarantined`;
-    state.setAlert(`revoked:${skillId}`, msg);
-    logger.warn(msg);
-  }
-
-  // Puts the version a landing replaced back where it was, unless it is still there; one revoked meanwhile goes to
-  // quarantine instead. Returns the record to keep. Idempotent.
+  // Puts the version a landing replaced back where it was, unless it is still there; one revoked meanwhile is
+  // uninstalled instead (uninstallRevoked; only while the skill is still recorded, so a repeated call reports nothing
+  // more). Returns the record to keep. Idempotent.
   function restorePrior(skillId, prior) {
     if (!prior || prior.state === 'revoked_disabled') return prior;
     const src = rollbackDir(prior.slug, prior.version_no);
     const live = dirOf(prior.slug, prior.state);
     const isPrior = (d) => readMarker(d)?.package_sha256 === prior.package_sha256;
     if (isRevoked(prior)) {
-      for (const d of [live, src]) if (isPrior(d)) quarantine(d, prior, skillId);
-      revokedAlert(skillId, prior);
-      return revokedRec(prior);
+      const cur = installs()[skillId];
+      if (cur) uninstallRevoked(skillId, { ...prior, revoke_request_id: cur.revoke_request_id });
+      return null;
     }
     if (isPrior(live)) return prior;
     try {
@@ -194,15 +189,13 @@ export function createSkills({
     return prior;
   }
 
-  // Takes a landing back: the landed copy is discarded (quarantined when revoked) and the replaced version restored.
+  // Takes a landing back: the landed copy is discarded (also when revoked) and the replaced version restored.
   // A no-op landing (the version was already in place) leaves the directories to restorePrior alone.
-  function undoLanding(j, revoked = isRevoked(j.response)) {
+  function undoLanding(j) {
     const { response: res, prior } = j;
     for (const w of j.noop ? [] : ['enabled', 'disabled']) {
       const d = dirOf(res.slug, w);
-      if (readMarker(d)?.package_sha256 !== res.package_sha256) continue;
-      if (revoked) quarantine(d, res, res.skill_id);
-      else removeOurs(d, res.skill_id);
+      if (readMarker(d)?.package_sha256 === res.package_sha256) removeOurs(d, res.skill_id);
     }
     putRec(res.skill_id, restorePrior(res.skill_id, prior));
   }
@@ -240,6 +233,14 @@ export function createSkills({
     try {
       res = await send(o);
     } catch (err) {
+      // A market that does not know the uninstall reason yet may refuse the field: the same request (same request_id) is
+      // sent again once without it, and stays in the outbox that way.
+      if (o.kind === 'uninstall' && o.body.reason && refusesReason(err)) {
+        const { reason: _, ...body } = o.body;
+        state.outbox.put(id, { ...o, body });
+        logger.warn(`uninstall report ${id}: the market refused the reason field (${err.code}); resent without it`);
+        return deliver(id);
+      }
       const c = classify(err, o.org_id);
       if (c === 'defer') {
         logger.warn(`${o.kind} report ${id} not delivered (${err.code || err.status}); kept for resend`);
@@ -258,8 +259,7 @@ export function createSkills({
       else if (res.error_code === 'INSTALL_TIMEOUT') logger.warn(`install ${id}: market timed it out; the landed version stays for reconcile`);
       else {
         logger.warn(`install ${id}: market refused the result (${res.error_code}); rolling back`);
-        // The market knows of the revocation before the next C-11 pull does: the landed copy is quarantined, not discarded.
-        undoLanding(j, res.error_code === 'VERSION_REVOKED' || isRevoked(j.response));
+        undoLanding(j);
       }
     }
     state.outbox.remove(id);
@@ -446,26 +446,66 @@ export function createSkills({
     }
   }
 
-  // Local change first, then C-08 / C-09. Enabling revoked content, or moving onto a directory that is not ours, is refused
-  // and not reported. The skill is looked for in both areas, so a move whose record update was lost is completed.
-  function applyLocal(op, skillId) {
-    enforceRevocations();
-    const rec = installs()[skillId];
-    if (!rec) return 'absent';
-    if (op === 'uninstall') {
-      const wasEnabled = rec.state === 'enabled' || readMarker(dirOf(rec.slug, 'enabled'))?.skill_id === skillId;
-      for (const w of ['enabled', 'disabled']) removeOurs(dirOf(rec.slug, w), skillId);
-      const q = dirOf(rec.slug, 'revoked_disabled');
-      let names = [];
-      try { names = fs.readdirSync(q); } catch { /* none */ }
-      for (const n of names) removeOurs(path.join(q, n), skillId);
-      try { fs.rmdirSync(q); } catch { /* absent, or holds something that is not ours */ }
-      drop(path.join(dataDir, 'rollback', rec.slug));
-      putRec(skillId, null);
-      if (wasEnabled) left(op, skillId);
-      return 'done';
+  // The local part of an uninstall: every copy of the skill that carries its marker (both areas, the quarantined copies of
+  // older clients, the rollback area) and then its record. A copy already gone is skipped. op ('uninstall' or 'revoke')
+  // names the change when the skill was enabled.
+  function removeLocal(op, skillId, rec) {
+    const wasEnabled = rec.state === 'enabled' || readMarker(dirOf(rec.slug, 'enabled'))?.skill_id === skillId;
+    for (const w of ['enabled', 'disabled']) removeOurs(dirOf(rec.slug, w), skillId);
+    const q = dirOf(rec.slug, 'revoked_disabled');
+    let names = [];
+    try { names = fs.readdirSync(q); } catch { /* none */ }
+    for (const n of names) removeOurs(path.join(q, n), skillId);
+    try { fs.rmdirSync(q); } catch { /* absent, or holds something that is not ours */ }
+    drop(path.join(dataDir, 'rollback', rec.slug));
+    putRec(skillId, null);
+    if (wasEnabled) left(op, skillId);
+  }
+
+  // A C-08 / C-09 request journaled before its local change. reason is sent with an uninstall only when set ('revoked').
+  function newRequest(rid, { op, skillId, orgId, intentId = null, reason = null }) {
+    const body = {
+      request_id: rid, ...(op === 'uninstall' ? {} : { enabled: op === 'enable' }), ...(intentId ? { intent_id: intentId } : {}),
+      ...(reason ? { reason } : {}),
+    };
+    return journal(rid, { intent_id: intentId, org_id: orgId, op, skill_id: skillId, body, phase: 'requested' });
+  }
+
+  // Puts the report of a journaled C-08 / C-09 request in the outbox; deliver() sends it, flushOutbox() resends it.
+  function queueReport(rid, j) {
+    state.outbox.put(rid, { kind: j.op === 'uninstall' ? 'uninstall' : 'set-enabled', org_id: j.org_id, intent_id: j.intent_id, skill_id: j.skill_id, body: j.body });
+    return journal(rid, { phase: 'reporting' });
+  }
+
+  // A revoked skill (enabled or disabled, or quarantined by an older client) is uninstalled as the user's uninstall is:
+  // removeLocal, and C-09 reported with reason 'revoked' through the outbox (resent like any report; a refused one is
+  // dropped with an alert). The request id is kept in the record first, so a crash before the record is gone reuses it
+  // and never reports twice; once the record is gone a repeated revocation finds nothing. A new session is asked for
+  // (op 'revoke') when the skill was enabled.
+  function uninstallRevoked(skillId, rec) {
+    let rid = rec.revoke_request_id;
+    if (!rid) {
+      rid = uuidv7(now());
+      putRec(skillId, { ...installs()[skillId], revoke_request_id: rid });
     }
-    if (rec.state === 'revoked_disabled') return op === 'enable' ? 'revoked' : 'done';
+    if (!readEntry('journal', rid)) queueReport(rid, newRequest(rid, { op: 'uninstall', skillId, orgId: rec.org_id, reason: 'revoked' }));
+    removeLocal('revoke', skillId, rec);
+    const msg = `skill ${rec.slug} version ${rec.version_no} was revoked; it was uninstalled and the market is told so`;
+    state.setAlert(`revoked:${skillId}`, msg);
+    logger.warn(msg);
+  }
+
+  // Local change first, then C-08 / C-09. Enabling or disabling a skill whose version was revoked (it is uninstalled
+  // here), or moving onto a directory that is not ours, is refused and not reported. A user's uninstall of a revoked
+  // skill is reported once, as the user's. The skill is looked for in both areas, so a move whose record update was
+  // lost is completed.
+  function applyLocal(op, skillId) {
+    const before = installs()[skillId];
+    if (op === 'uninstall' && before) removeLocal(op, skillId, before);
+    enforceRevocations();
+    if (op === 'uninstall') return before ? 'done' : 'absent';
+    const rec = installs()[skillId];
+    if (!rec) return before ? 'revoked' : 'absent';
     const want = op === 'enable' ? 'enabled' : 'disabled';
     let moved;
     try {
@@ -484,15 +524,14 @@ export function createSkills({
     let j = readEntry('journal', rid);
     if (j === CORRUPT || j?.phase === 'reported' || j?.phase === 'closed') return setIntent(intentId, null), 'closed';
     if (!j) {
-      const body = { request_id: rid, ...(op === 'uninstall' ? {} : { enabled: op === 'enable' }), ...(intentId ? { intent_id: intentId } : {}) };
-      j = journal(rid, { intent_id: intentId, org_id: orgId, op, skill_id: skillId, body, phase: 'requested' });
+      j = newRequest(rid, { op, skillId, orgId, intentId });
       setIntent(intentId, { status: 'running', request_id: rid });
     }
     const local = applyLocal(op, skillId);
     if (local === 'revoked' || local === 'conflict') {
       // C-08 has no way to report a refusal, so the market's intent stays pending until it expires and may hold back
       // later intents of this org until then.
-      const why = local === 'revoked' ? 'its version was revoked and it is quarantined'
+      const why = local === 'revoked' ? 'its version was revoked and it was uninstalled'
         : `the ${op === 'enable' ? 'skills' : 'disabled'} directory already holds a market--<slug> entry that is not market-managed`;
       const msg = `${op} of skill ${skillId} was refused: ${why}${intentId ? `; intent ${intentId} stays pending at the market until it expires` : ''}`;
       state.setAlert(`${local === 'revoked' ? 'revoked' : 'conflict'}:${skillId}`, msg);
@@ -502,8 +541,7 @@ export function createSkills({
       return 'refused';
     }
     if (local === 'absent') logger.warn(`${op} of skill ${skillId}: not installed locally; reporting anyway`);
-    state.outbox.put(rid, { kind: op === 'uninstall' ? 'uninstall' : 'set-enabled', org_id: orgId, intent_id: intentId, skill_id: skillId, body: j.body });
-    journal(rid, { phase: 'reporting' });
+    queueReport(rid, j);
     return deliver(rid);
   }
 
@@ -567,29 +605,15 @@ export function createSkills({
     return manage({ op, skillId, orgId: rec.org_id });
   };
 
-  // Revoked installed versions move to quarantine as revoked_disabled; never deleted. Both areas are checked, also for a
-  // record already quarantined, so a move lost in a crash is completed. Idempotent. onRevoked(skillId, rec) is called
-  // for each record newly revoked, so it can be reported at once; onSkillsChanged once a copy left the skills directory.
+  // Uninstalls every installed skill whose version is revoked (uninstallRevoked), also a record an older client left
+  // quarantined (revoked_disabled) or one whose uninstall a crash cut short. Returns how many. Idempotent: an uninstalled
+  // skill has no record left.
   function enforceRevocations() {
     const revoked = revokedSet(state);
     let n = 0;
     for (const [skillId, rec] of Object.entries(installs())) {
-      if (rec.state !== 'revoked_disabled' && !isRevoked(rec, revoked)) continue;
-      let leftSkills = false;
-      for (const w of ['enabled', 'disabled']) {
-        const d = dirOf(rec.slug, w);
-        const m = readMarker(d);
-        if (m?.skill_id !== skillId || m.package_sha256 !== rec.package_sha256) continue;
-        if (quarantine(d, rec, skillId) && w === 'enabled') leftSkills = true;
-      }
-      // An enabled copy left the skills directory, or the record still says enabled (a crash after the move lost the
-      // request): the running session still lists it.
-      if (leftSkills || rec.state === 'enabled') left('revoke', skillId);
-      if (rec.state === 'revoked_disabled') continue;
-      // Queued before the record changes, so a crash in between queues it again (the same key) on the next sweep.
-      onRevoked?.(skillId, rec);
-      putRec(skillId, revokedRec(rec));
-      revokedAlert(skillId, rec);
+      if (rec.state !== 'revoked_disabled' && !rec.revoke_request_id && !isRevoked(rec, revoked)) continue;
+      uninstallRevoked(skillId, rec);
       n += 1;
     }
     return n;

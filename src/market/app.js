@@ -19,7 +19,7 @@ import { createSkills } from './skills.js';
 import { createTemplates } from './templates.js';
 import { STARTER_CHECK_MS, createStarter } from './starter.js';
 import { createOpenmaxIm } from './starter/im.js';
-import { createReconciler, enqueueUrgent, revokedEntry } from './reconcile.js';
+import { createReconciler } from './reconcile.js';
 import { ACTIVATION_CHECK_MS, createActivation } from './activation.js';
 import { WELCOME_POLL_MS } from './group-activation.js';
 import { createDashboard } from './dashboard.js';
@@ -111,9 +111,9 @@ export function buildTasks(logger, runtime = {}, commands = null, { pollNow = ()
   ];
 }
 
-// New revocations quarantine installed skills first, then template adoptions. Both always run; a failure is rethrown
-// afterwards so the revocation cursor stays put and the page is enforced again. The revoked_disabled items queued by
-// the skills step are reported at once.
+// New revocations uninstall installed skills first, then quarantine template adoptions. Both always run; a failure is
+// rethrown afterwards so the revocation cursor stays put and the page is enforced again. The skills' uninstall reports
+// (reason 'revoked') wait in the outbox for the skills round that follows; urgent template items are reported at once.
 export function revocationEnforcer({ skills, templates, reconcile = () => null }) {
   return async () => {
     let failure = null;
@@ -181,11 +181,7 @@ export function createRuntime({
     const skills = createSkills({
       api, state, orgs, logger, bffUrl: config.bff_url, skillsDir, dataDir, emulatorOrigin: config.storage_emulator_origin ?? null, fetchImpl, signal,
       installsAllowed: pinned,
-      onRevoked: (skillId, rec) => {
-        const e = revokedEntry(skillId, rec);
-        if (e) enqueueUrgent(state, [e], { logger });
-      },
-      // A skill turned off, uninstalled or revoked: the running session is renewed once the Agent is idle.
+      // A skill turned off, uninstalled or uninstalled on its revocation: the running session is renewed once the Agent is idle.
       onSkillsChanged: ({ at }) => activation?.recordSkillChange({ at }),
     });
     let templates = null;
