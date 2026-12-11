@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
-import { createDefaultReadinessGate } from './agent-readiness.js';
+import { createDefaultReadinessGate, READINESS_DEFAULTS } from './agent-readiness.js';
 import { createChannelLivenessReporter } from './channel-liveness-reporter.js';
 import { checkForUpdates } from './auto-upgrade.js';
 import { getDashboardPort } from './dashboard-address.js';
@@ -284,7 +284,41 @@ test('sandbox readiness stays unknown when the gateway is unavailable', async ()
   assert.equal((await gate.evaluate()).reason, 'core_version_unknown');
 });
 
-test('sandbox channel liveness maps Dashboard service statuses without running PM2', async () => {
+test('sandbox readiness with a forbidden Dashboard probe permits fail-open at the wait cap', { timeout: 1000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { maxWaitMs } = READINESS_DEFAULTS;
+  const gate = createDefaultReadinessGate({
+    options: () => ({ poll_ms: maxWaitMs }),
+    sandboxed: true,
+    env: { HOME: '/nonexistent', ZYLOS_DIR: '/nonexistent' },
+    async fetch(url) {
+      if (url === 'http://127.0.0.1:18765/api/instance') {
+        return Response.json({ versions: { zylos: { installed: '1.1.0-beta.4' } } });
+      }
+      assert.equal(url, 'http://127.0.0.1:18765/api/health/ready');
+      return Response.json({ error: 'forbidden' }, { status: 403 });
+    },
+  });
+
+  let pendingVerdict;
+  const firstWait = new Promise(resolve => {
+    pendingVerdict = gate.waitUntilReady({ onWait: resolve });
+  });
+  const initial = await firstWait;
+  assert.equal(initial.reason, 'dashboard_unavailable');
+  assert.equal(initial.detail.http_status, 403);
+  assert.equal(initial.waitedMs, 0);
+
+  t.mock.timers.tick(maxWaitMs);
+  const verdict = await pendingVerdict;
+  assert.equal(verdict.ready, false);
+  assert.equal(verdict.reason, 'dashboard_unavailable');
+  assert.equal(verdict.waitedMs, maxWaitMs);
+  assert.equal(verdict.timedOut, true);
+  assert.equal(verdict.failOpenAllowed, true);
+});
+
+test('sandbox channel liveness reports a null status offline alongside online services', async () => {
   const puts = [];
   const dashboardClient = createDashboardClient({
     sandboxed: true,
@@ -293,7 +327,7 @@ test('sandbox channel liveness maps Dashboard service statuses without running P
       return Response.json({
         services: { online: 1, total: 2, channels: [
           { service: 'zylos-lark', status: 'online' },
-          { service: 'zylos-telegram', status: 'stopped' },
+          { service: 'zylos-telegram', status: null },
         ] },
       });
     },
@@ -311,12 +345,36 @@ test('sandbox channel liveness maps Dashboard service statuses without running P
   assert.equal(byType.get('discord'), false);
 });
 
+test('sandbox channel liveness reports all channels offline when Dashboard lists no channels', async () => {
+  const puts = [];
+  const dashboardClient = createDashboardClient({
+    sandboxed: true,
+    async fetch(url) {
+      assert.equal(url, 'http://127.0.0.1:18765/api/instance');
+      return Response.json({ services: { total: 1, channels: [] } });
+    },
+  });
+  const report = createChannelLivenessReporter(new Map([['org', { org_id: 'org', self: { member_id: 'agent' } }]]), {
+    sandboxed: true, dashboardClient, readPm2Statuses: unexpected, warn: unexpected,
+    putForOrg: async (_org, _route, payload) => puts.push(payload),
+    apiPath: route => route,
+  });
+  await report();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].channels.length, 13);
+  assert.ok(puts[0].channels.every(({ online }) => online === false));
+});
+
 test('sandbox channel liveness suppresses all-offline reports when observations are unavailable', async () => {
   const warnings = [];
   const replies = [
     () => Response.json({}),
     () => Response.json({ services: { total: 2, channels: null } }),
     () => Response.json({ services: { total: 0, channels: [{ service: 'zylos-lark', status: 'online' }] } }),
+    () => Response.json({ services: { total: 2, channels: [
+      { service: '', status: null },
+      { service: 'zylos-lark', status: 'online' },
+    ] } }),
     () => { throw new Error('offline'); },
   ];
   const dashboardClient = createDashboardClient({ sandboxed: true, fetch: async () => replies.shift()() });
@@ -326,7 +384,8 @@ test('sandbox channel liveness suppresses all-offline reports when observations 
     warn: message => warnings.push(message),
     putForOrg: async () => { puts++; },
   });
-  for (let attempt = 0; attempt < 4; attempt++) await report();
+  const attempts = replies.length;
+  for (let attempt = 0; attempt < attempts; attempt++) await report();
   assert.equal(replies.length, 0);
   assert.equal(puts, 0);
   assert.equal(warnings.length, 1);
