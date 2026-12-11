@@ -551,6 +551,8 @@ const codexAdapter = {
   file: 'codex',
   mountOp: 'add',
   removeOp: 'remove',
+  sharedConfigLock: true,
+  headerWriteFailure: 'codex-http-headers-write-failed',
   buildMountPlan(spec) {
     const args = ['mcp', 'add', spec.name];
     if (spec.transport === 'stdio') {
@@ -570,6 +572,21 @@ const codexAdapter = {
   buildRemovePlan(name) {
     return { args: ['mcp', 'remove', name] };
   },
+  async persistHeaders({ cwd, name, headers, run }) {
+    const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+    const configPath = path.resolve(cwd, home, 'config.toml');
+    await writeHttpHeaders(configPath, name, headers);
+
+    // stdout can contain plaintext credentials. Compare only the header names.
+    const { stdout } = await run(['mcp', 'get', name, '--json']);
+    const actual = JSON.parse(stdout).transport?.http_headers;
+    const expected = Object.keys(headers);
+    if (!actual || typeof actual !== 'object' || Array.isArray(actual) ||
+        Object.keys(actual).length !== expected.length ||
+        !expected.every((key) => Object.hasOwn(actual, key))) {
+      throw new Error('Codex MCP headers failed verification');
+    }
+  },
 };
 
 const ADAPTERS = { claude: claudeAdapter, codex: codexAdapter };
@@ -579,12 +596,12 @@ function adapterFor(clientType) {
   return ADAPTERS[clientType] || claudeAdapter;
 }
 
-// Different connections share one Codex config even when their events run in parallel.
-let codexConfigQueue = Promise.resolve();
+// Different connections can share one config even when their events run in parallel.
+let configQueue = Promise.resolve();
 function withConfigLock(adapter, operation) {
-  if (adapter !== codexAdapter) return operation();
-  const result = codexConfigQueue.then(operation);
-  codexConfigQueue = result.catch(() => {});
+  if (!adapter.sharedConfigLock) return operation();
+  const result = configQueue.then(operation);
+  configQueue = result.catch(() => {});
   return result;
 }
 
@@ -592,9 +609,7 @@ function tomlString(value) {
   return JSON.stringify(String(value)).replace(/\x7f/g, '\\u007f');
 }
 
-async function writeCodexHttpHeaders(cwd, name, headers) {
-  const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-  const configPath = path.resolve(cwd, home, 'config.toml');
+async function writeHttpHeaders(configPath, name, headers) {
   const config = await fs.promises.readFile(configPath, 'utf8');
   // The CLI emits this literal table name for our sanitized server name.
   const table = new RegExp(`^\\[mcp_servers\\.${name}\\][ \\t]*(\\r?\\n)`, 'gm');
@@ -679,47 +694,39 @@ export async function upsertMcpServer(conn, acquireResponse, deps = {}) {
       return { ok: false, reason: 'no-mcp-server' };
     }
 
-    const headerNames = Object.keys(spec.headers);
     headerSecrets = Object.values(spec.headers).flatMap((value) => [
       String(value), tomlString(value).slice(1, -1), JSON.stringify(String(value)).slice(1, -1),
     ]);
-    const writeHeaders = adapter === codexAdapter && !isStdio && headerNames.length > 0;
+    const persistHeaders = adapter.persistHeaders && !isStdio && Object.keys(spec.headers).length > 0;
     const mount = adapter.buildMountPlan(spec);
     mountUrl = spec.url; // capture for failure-path redaction (query token in URL)
     const run = (args) => execFile(adapter.file, args, { cwd, timeout: timeoutMs });
     const remove = adapter.buildRemovePlan(name).args;
-    const mounted = await withConfigLock(adapter, async () => {
+    const failure = await withConfigLock(adapter, async () => {
       try {
         await run(remove);
       } catch { /* first-time registration has nothing to remove */ }
+      let added = false;
       try {
         await run(mount.args);
-        if (writeHeaders) {
-          await writeCodexHttpHeaders(cwd, name, spec.headers);
-          // stdout can contain plaintext credentials. Compare only the header names.
-          const { stdout } = await run(['mcp', 'get', name, '--json']);
-          const actual = JSON.parse(stdout).transport?.http_headers;
-          if (!actual || typeof actual !== 'object' || Array.isArray(actual) ||
-              Object.keys(actual).length !== headerNames.length ||
-              !headerNames.every((key) => Object.hasOwn(actual, key))) {
-            throw new Error('Codex MCP headers failed verification');
-          }
+        added = true;
+        if (persistHeaders) {
+          await adapter.persistHeaders({ cwd, name, headers: spec.headers, run });
         }
-        return true;
       } catch (error) {
-        if (!writeHeaders) throw error;
+        if (!persistHeaders) throw error;
         try {
           await run(remove);
         } catch {
-          warn(`[mcp-config] Codex MCP rollback failed conn=${connId}`);
+          warn(`[mcp-config] MCP rollback failed (${adapter.clientType}) conn=${connId}`);
         }
-        return false;
+        if (!added) throw error;
+        return adapter.headerWriteFailure;
       }
     });
-    if (!mounted) {
-      const reason = 'codex-http-headers-write-failed';
-      warn(`[mcp-config] upsertMcpServer failed conn=${connId}: ${reason}`);
-      return { ok: false, reason };
+    if (failure) {
+      warn(`[mcp-config] upsertMcpServer failed conn=${connId}: ${failure}`);
+      return { ok: false, reason: failure };
     }
     // NEVER log the payload — it carries the injected credential (env value / header /
     // URL query). Name + type + command-or-host + cwd only (host = url with any

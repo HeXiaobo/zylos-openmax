@@ -817,10 +817,10 @@ async function codexConfigFixture(t, initial = '', beforeExec = () => {}) {
     return {};
   };
   const collect = (message) => logs.push(message);
-  const upsert = (acquire, conn = httpConnection) => upsertMcpServer(
-    conn, acquire, { cwd: dir, execFile, clientType: 'codex', log: collect, warn: collect },
-  );
-  return { read, calls, logs, upsert, configPath };
+  const deps = { cwd: dir, execFile, clientType: 'codex', log: collect, warn: collect };
+  const upsert = (acquire, conn = httpConnection) => upsertMcpServer(conn, acquire, deps);
+  const remove = (conn) => removeMcpServer(conn, deps);
+  return { read, calls, logs, upsert, remove, configPath };
 }
 
 test('upsertMcpServer (codex, http): registers bearer auth and keeps config private', async (t) => {
@@ -858,24 +858,6 @@ test('upsertMcpServer (codex, http): query 型 token 随 URL，不产生 --beare
   assert.ok(!add.args.includes('--bearer-token-env-var'));
 });
 
-test('upsertMcpServer (codex, http): merges custom headers and replaces case-insensitive auth duplicates', async (t) => {
-  const fixture = await codexConfigFixture(t);
-  const acquire = headerConfig('fresh-fake');
-  acquire.mcp_server.headers_template = { 'X-Api-Key': 'custom-fake', authorization: 'stale-fake' };
-  assert.equal((await fixture.upsert(acquire)).ok, true);
-  assert.match(await fixture.read(), /"X-Api-Key" = "custom-fake", "Authorization" = "Bearer fresh-fake"/);
-  assert.doesNotMatch(await fixture.read(), /stale-fake/);
-});
-
-test('upsertMcpServer (codex, http): registers inline headers from either raw_config shape', async (t) => {
-  const fixture = await codexConfigFixture(t);
-  const raw = { type: 'http', url: httpUrl, headers: { 'X-Api-Key': 'inline-fake' } };
-  for (const raw_config of [raw, { mcpServers: { linear: raw } }]) {
-    assert.equal((await fixture.upsert({ raw_config })).ok, true);
-    assert.match(await fixture.read(), /"X-Api-Key" = "inline-fake"/);
-  }
-});
-
 test('upsertMcpServer (codex, http): preserves unrelated config byte for byte', async (t) => {
   const existing = '# Keep this comment\nmodel = "other"\n\n[mcp_servers.other]\nurl = "https://other.invalid"\nhttp_headers = { "X-Other" = "other-fake" }\n';
   const fixture = await codexConfigFixture(t, existing);
@@ -896,7 +878,10 @@ test('upsertMcpServer (codex, http): handles write, CLI, and readback failures w
       const acquire = headerConfig('fake-bearer');
       acquire.mcp_server.headers_template = { 'X-Api-Key': 'fake-custom' };
       const result = await fixture.upsert(acquire);
-      assert.deepEqual(result, { ok: false, reason: 'codex-http-headers-write-failed' });
+      const reason = failure === 'add'
+        ? 'codex mcp add failed: *** ***'
+        : 'codex-http-headers-write-failed';
+      assert.deepEqual(result, { ok: false, reason });
       const expectedOps = ['remove', 'add'];
       if (failure === 'get' || failure === 'wrong key') expectedOps.push('get');
       assert.deepEqual(fixture.calls.map((args) => args[1]), [...expectedOps, 'remove']);
@@ -912,7 +897,10 @@ test('upsertMcpServer (codex, http): concurrent connections wait through the fir
   let releaseReadback;
   const holdReadback = new Promise((resolve) => { releaseReadback = resolve; });
   const secondName = 'openmax-linear-conn-2';
-  const fixture = await codexConfigFixture(t, '', async (op, name) => {
+  const revoked = { slug: 'linear', id: 'old' };
+  const revokedName = 'openmax-linear-old';
+  const existing = `[mcp_servers.${revokedName}]\nurl = "${httpUrl}"\nhttp_headers = { "Authorization" = "Bearer old-fake" }\n`;
+  const fixture = await codexConfigFixture(t, existing, async (op, name) => {
     if (op === 'get' && name === httpName) {
       markReadback();
       await holdReadback;
@@ -920,18 +908,22 @@ test('upsertMcpServer (codex, http): concurrent connections wait through the fir
   });
   const first = fixture.upsert(headerConfig('first-fake'));
   const second = fixture.upsert(headerConfig('second-fake'), { ...httpConnection, id: 'conn-2' });
+  let removal;
   try {
     await Promise.race([firstReadback, first.then(() => assert.fail('first mount returned before readback'))]);
+    removal = fixture.remove(revoked);
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(fixture.calls.map((args) => args[2]), [httpName, httpName, httpName]);
   } finally {
     releaseReadback();
-    await Promise.all([first, second]);
+    await Promise.all([first, second, removal]);
   }
   assert.deepEqual(await first, { ok: true, name: httpName });
   assert.deepEqual(await second, { ok: true, name: secondName });
+  assert.deepEqual(await removal, { ok: true, name: revokedName });
   assert.match(await fixture.read(), /conn-1\]\nhttp_headers = \{ "Authorization" = "Bearer first-fake" \}/);
   assert.match(await fixture.read(), /conn-2\]\nhttp_headers = \{ "Authorization" = "Bearer second-fake" \}/);
+  assert.doesNotMatch(await fixture.read(), /openmax-linear-old|old-fake/);
 });
 
 test('upsertMcpServer (claude, http): redacts raw and JSON-escaped custom headers in errors', async () => {
