@@ -31,8 +31,13 @@
  * renders byte-identically whichever key carried it; the envelope is
  * unchanged. A `forwarded` item, like the old `forwarded_from` key, is not
  * rendered: a one-by-one forwarded copy reads as an ordinary message. An
- * `answer-depth` item is read by answer-depth.js (no old key). Other types
- * (including subconversation) are ignored.
+ * `answer-depth` item is read by answer-depth.js (no old key). Any other
+ * type addressed to the Agent (excluding subconversation) is rendered
+ * generically, one <agent-context> line per item (generic-context.js: type,
+ * source and the scalar attrs; data is not rendered), so a type an app adds
+ * reaches the Agent without a plugin change. `subconversation` stays
+ * unrendered: the bridge takes sub-conversations from the conversation
+ * record (<subconversation-context>).
  * There is no trust logic here: cws-comm drops client-supplied platform-only
  * items (such as forwarded) and stamps `source`.
  */
@@ -166,4 +171,18 @@ export function agentContextItems(msg, type) {
 /** The first agent item of `type`, or undefined. */
 export function agentContextItem(msg, type) {
   return agentContextItemsFrom(msg).find((it) => it.type === type);
+}
+
+// Types with a dedicated reader elsewhere: rendered through their own element,
+// or read for routing and not rendered (`forwarded`, `priority`, `delivery`,
+// `subconversation`). Every other agent item goes to the generic
+// <agent-context> line.
+export const DEDICATED_TYPES = Object.freeze(new Set([
+  'connectors', 'skills', 'answer-depth', 'priority', 'workflow', 'quote',
+  'delivery', 'forwarded', 'subconversation',
+]));
+
+/** The agent items with no dedicated reader, in order. */
+export function genericAgentContextItems(msg) {
+  return agentContextItemsFrom(msg).filter((it) => !DEDICATED_TYPES.has(it.type));
 }
