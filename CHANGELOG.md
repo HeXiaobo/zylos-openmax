@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `CONNECT_SHOP_NOT_AUTHORIZED` (request signing): the error now passes through the server's detail instead of replacing it with a fixed "the user must re-authorize the connection" line. An active connection cannot be re-authorized; cws-connect 627da981 (!310) tells the merchant to create a new connection with the same seller account, grant it to the Agent and disconnect the old one. Without a server detail (the body has none) the fallback says the same. Found in TikTok Shop cross-border INT acceptance.
+
 ## [2.41.0] - 2026-12-11
 
 ### Summary

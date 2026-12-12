@@ -830,7 +830,7 @@ them except `signed_request_redirected` nothing was sent; the CLI error carries
 
 | `code` | status | What to do |
 |---|---|---|
-| `CONNECT_SHOP_NOT_AUTHORIZED` | 400 | The `shop_cipher` you passed is not a shop of this connection. Call the connector's `get_authorized_shops` action and pass one of its `cipher` values (a connection with several shops needs `shop_cipher` on shop actions; with one shop it is filled in for you). If the shop is missing, the user must re-authorize. |
+| `CONNECT_SHOP_NOT_AUTHORIZED` | 400 | The `shop_cipher` you passed is not a shop of this connection. Call the connector's `get_authorized_shops` action and pass one of its `cipher` values (a connection with several shops needs `shop_cipher` on shop actions; with one shop it is filled in for you). If the shop is missing, follow the server's text in the error (an active connection cannot be re-authorized: the user creates a new connection with the same seller account, grants it to this Agent, then disconnects the old one). |
 | `CONNECT_REQUEST_NOT_IN_CATALOG` | 400 | The request did not match the action (method, host, path, query params). Refresh the catalog (`conn.catalog {refresh:true}`), check the action with `conn.action_describe`, pass only declared params (no `_query` extras). |
 | `CONNECT_BODY_TOO_LARGE` | 400 | The body is over the signing limit; send less per call. |
 | `CONNECT_CLIENT_UPGRADE_REQUIRED` | 426 | The plugin is too old for this connection — the plugin must be upgraded. |
