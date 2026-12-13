@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { SANDBOX_DASHBOARD_PORT } from '../lib/dashboard-address.js';
+import { isSandboxed } from '../lib/sandbox.js';
 import { sendJson } from './http.js';
 import { readJson, writeJsonAtomic } from './state.js';
 
-// Client of the zylos 1.x Dashboard API through an API key limited to groups.read and groups.control: session group
-// observations, and the restart of a group. The key is exchanged for a session token, which is kept in memory only.
+// Client for session group observations and restarts. Core authenticates sandbox gateway requests.
+// Host installs exchange a scoped Dashboard API key for a session token kept in memory only.
 
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 3470;
@@ -109,17 +111,18 @@ export class DashboardError extends Error {
 }
 
 // True when the error means no group can be restarted at all; the other kinds concern one request.
-export const credentialUnavailable = (err) => err instanceof DashboardError && ['no_credential', 'not_local', 'credential', 'unreachable'].includes(err.kind);
+export const credentialUnavailable = (err) => err instanceof DashboardError && ['no_credential', 'not_local', 'credential', 'unreachable', 'sandbox_grant'].includes(err.kind);
 
 const errorCode = (data) => {
   const c = data?.error?.code ?? data?.code;
   return typeof c === 'string' && CODE_RE.test(c) ? c : null;
 };
 
-function classify(label, r, { exchange = false } = {}) {
+function classify(label, r, { exchange = false, sandboxed = false } = {}) {
   const code = errorCode(r.data);
   let kind = 'invalid';
-  if (r.status === 401 || (r.status === 403 && code === 'insufficient_scope')) kind = 'credential';
+  if (sandboxed && r.status === 403 && code === 'API_NOT_ALLOWED') kind = 'sandbox_grant';
+  else if (r.status === 401 || (r.status === 403 && code === 'insufficient_scope')) kind = 'credential';
   else if (r.status === 404) kind = 'not_found';
   else if (r.status >= 500) kind = exchange ? 'unreachable' : 'unavailable';
   return new DashboardError(`${label}: HTTP ${r.status}${code ? ` ${code}` : ''}`, { kind, status: r.status, code });
@@ -185,6 +188,7 @@ function restartOutcome(r) {
 // throws as a request would.
 export function createDashboard({
   zylosDir, dataDir, fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = DASHBOARD_TIMEOUT_MS, signal = null,
+  sandboxed = isSandboxed(),
 }) {
   let token = null;
   let failures = 0;
@@ -192,6 +196,16 @@ export function createDashboard({
   let lastError = null;
   let failedKey = null;
   let exchanging = null;
+
+  const origin = () => sandboxed ? `http://127.0.0.1:${SANDBOX_DASHBOARD_PORT}` : originOf(zylosDir);
+
+  function headers(token, json = false) {
+    return {
+      Accept: 'application/json',
+      ...(json && { 'Content-Type': 'application/json' }),
+      ...(token && { Authorization: `Bearer ${token}` }),
+    };
+  }
 
   const send = (url, method, headers, label) => sendJson({ fetchImpl, url, method, headers, timeoutMs, label, signal }).catch((err) => {
     throw new DashboardError(`${label}: ${err.code === 'TIMEOUT' ? 'timed out' : err.code === 'REDIRECT_REFUSED' ? 'redirect refused' : 'not reachable'}`,
@@ -239,26 +253,37 @@ export function createDashboard({
   }
 
   async function get(pathname, query = {}) {
-    const url = new URL(pathname, originOf(zylosDir));
+    const url = new URL(pathname, origin());
     for (const [k, v] of Object.entries(query)) url.searchParams.set(k, String(v));
     const label = `dashboard GET ${pathname}`;
     const call = async (force) => {
-      const t = await getToken(force);
-      return { t, r: await send(url, 'GET', { Authorization: `Bearer ${t}`, Accept: 'application/json' }, label) };
+      const t = sandboxed ? null : await getToken(force);
+      return { t, r: await send(url, 'GET', headers(t), label) };
     };
     let { t, r } = await call(false);
-    if (r.status === 401) {
+    if (!sandboxed && r.status === 401) {
       if (token?.value === t) token = null;
       ({ r } = await call(true));
     }
-    if (r.status !== 200) throw classify(label, r);
+    if (r.status !== 200) throw classify(label, r, { sandboxed });
     if (!r.data || typeof r.data !== 'object' || Array.isArray(r.data)) throw new DashboardError(`${label}: answer unreadable`, { kind: 'invalid', status: r.status });
     return r.data;
   }
 
   return {
     async check() {
-      await getToken();
+      if (!sandboxed) {
+        await getToken();
+        return;
+      }
+      const { component, dashboardApi } = await get('/api/host/grants');
+      if (component !== 'openmax' || !Array.isArray(dashboardApi)) {
+        throw new DashboardError('Dashboard gateway grants response unreadable', { kind: 'invalid' });
+      }
+      if (!REQUIRED_SCOPES.every(action => dashboardApi.some(grant =>
+        grant?.action === action && grant.scope?.channel === component))) {
+        throw new DashboardError('Dashboard gateway group permissions are missing', { kind: 'sandbox_grant' });
+      }
     },
     // The Origin keeps its extras by default; an empty include leaves them out.
     async group(id) {
@@ -285,13 +310,13 @@ export function createDashboard({
       if (typeof id !== 'string' || !id || typeof runId !== 'string' || !runId) throw new TypeError('invalid restart target');
       const pathname = `/api/groups/${encodeURIComponent(id)}/actions/restart`;
       const label = `dashboard POST ${pathname}`;
-      const url = new URL(pathname, originOf(zylosDir));
-      const t = await getToken();
+      const url = new URL(pathname, origin());
+      const t = sandboxed ? null : await getToken();
       let r;
       try {
         r = await sendJson({
           fetchImpl, url, method: 'POST', timeoutMs, label, signal,
-          headers: { Authorization: `Bearer ${t}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+          headers: headers(t, true),
           body: { runId, sessionId: sessionId ?? null },
         });
       } catch (err) {
@@ -299,9 +324,10 @@ export function createDashboard({
         throw new DashboardError(`${label}: ${err.code === 'REDIRECT_REFUSED' ? 'redirect refused' : 'not reachable'}`,
           { kind: 'unreachable', status: err.status ?? 0, code: err.code ?? null });
       }
-      if (r.status === 401 || (r.status === 403 && errorCode(r.data) === 'insufficient_scope')) {
-        if (token?.value === t) token = null;
-        throw classify(label, r);
+      const code = errorCode(r.data);
+      if (r.status === 401 || (r.status === 403 && (code === 'insufficient_scope' || (sandboxed && code === 'API_NOT_ALLOWED')))) {
+        if (!sandboxed && token?.value === t) token = null;
+        throw classify(label, r, { sandboxed });
       }
       return restartOutcome(r);
     },
@@ -312,6 +338,7 @@ const ADVICE = {
   no_credential: 'there is no Dashboard API key; it is issued by the post-install and post-upgrade hooks on zylos-core 1.0.0-beta.18 or later'
     + ' (run hooks/post-upgrade.js of this component to issue it)',
   credential: 'the Dashboard refused the API key; run hooks/post-upgrade.js of this component to issue a new one',
+  sandbox_grant: 'grant openmax groups.read and groups.control for its own channel in the Core sandbox profile',
   unreachable: 'the Dashboard is not reachable; check that the zylos dashboard service is running',
   not_local: 'the Dashboard config names a host that is not this machine; the API key is sent only to 127.0.0.1, ::1 or localhost',
 };

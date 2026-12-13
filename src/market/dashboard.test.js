@@ -57,6 +57,65 @@ const GROUP = {
   runtimeInfo: { runtime: 'claude' }, raw: 'not kept',
 };
 
+test('sandbox checks grants, reads groups and submits restart only through the gateway', async () => {
+  const s = setup({ dashboardConfig: { host: 'localhost', port: 9999 } });
+  const calls = [];
+  const dashboard = createDashboard({
+    ...s, sandboxed: true,
+    async fetchImpl(url, init) {
+      calls.push([url.host, url.pathname + url.search, init.method, init.headers.Authorization, init.body]);
+      if (url.pathname === '/api/host/grants') {
+        return json(200, { component: 'openmax', dashboardApi: ['groups.read', 'groups.control']
+          .map(action => ({ action, scope: { channel: 'openmax' } })) });
+      }
+      if (url.pathname === '/api/groups') return json(200, { items: [GROUP] });
+      if (init.method === 'GET') return json(200, GROUP);
+      return json(202, { submission: 'accepted', requestId: 'restart-1' });
+    },
+  });
+  await dashboard.check();
+  assert.equal((await dashboard.runningGroups()).groups[0].id, GROUP.id);
+  assert.equal((await dashboard.group(GROUP.id)).runId, 'run-1');
+  assert.equal((await dashboard.restart(GROUP.id, GROUP.run)).outcome, 'accepted');
+  assert.deepEqual(calls, [
+    ['127.0.0.1:18765', '/api/host/grants', 'GET', undefined, undefined],
+    ['127.0.0.1:18765', '/api/groups?side=running&limit=100', 'GET', undefined, undefined],
+    ['127.0.0.1:18765', '/api/groups/openmax%3Adm-c1', 'GET', undefined, undefined],
+    ['127.0.0.1:18765', '/api/groups/openmax%3Adm-c1/actions/restart', 'POST', undefined,
+      JSON.stringify({ runId: 'run-1', sessionId: 'sess-1' })],
+  ]);
+});
+
+test('sandbox handles missing grants and gateway refusals without falling back to a host key', async () => {
+  const calls = [];
+  const dashboard = createDashboard({
+    ...setup(), sandboxed: true,
+    async fetchImpl(url, init) {
+      calls.push([url.host, url.pathname, init.headers.Authorization]);
+      if (url.pathname === '/api/host/grants') {
+        return json(200, { component: 'openmax', dashboardApi: [
+          { action: 'groups.read', scope: { channel: 'openmax' } },
+          { action: 'groups.control', scope: { channel: 'telegram' } },
+        ] });
+      }
+      if (url.pathname.endsWith('/origin/actions/restart')) return fail(403, 'CROSS_CHANNEL_FORBIDDEN');
+      return fail(403, 'API_NOT_ALLOWED');
+    },
+  });
+  await assert.rejects(dashboard.check(), { kind: 'sandbox_grant' });
+  await assert.rejects(dashboard.runningGroups(), { kind: 'sandbox_grant', code: 'API_NOT_ALLOWED' });
+  await assert.rejects(dashboard.restart(GROUP.id, GROUP.run), { kind: 'sandbox_grant', code: 'API_NOT_ALLOWED' });
+  assert.deepEqual(await dashboard.restart('origin', GROUP.run), {
+    outcome: 'rejected', reason: 'CROSS_CHANNEL_FORBIDDEN', requestId: null,
+  });
+  assert.deepEqual(calls, [
+    ['127.0.0.1:18765', '/api/host/grants', undefined],
+    ['127.0.0.1:18765', '/api/groups', undefined],
+    ['127.0.0.1:18765', '/api/groups/openmax%3Adm-c1/actions/restart', undefined],
+    ['127.0.0.1:18765', '/api/groups/origin/actions/restart', undefined],
+  ]);
+});
+
 test('the address comes only from host and port of the Dashboard config, with defaults', () => {
   assert.deepEqual(dashboardAddress(setup().zylosDir), { host: '127.0.0.1', port: 3470, origin: 'http://127.0.0.1:3470' });
   assert.equal(dashboardAddress(setup({ dashboardConfig: { host: '127.0.0.1', port: 3471, auth: { password_hash: 'h' } } }).zylosDir).origin, 'http://127.0.0.1:3471');
