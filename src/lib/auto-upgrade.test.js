@@ -14,6 +14,7 @@ const mod = await import('./auto-upgrade.js');
 const {
   readAndClearMarker,
   resolveAutoUpgradeSchedule,
+  startAutoUpgradeSchedule,
   formatUpgradeNotification,
   getFailedVersion,
   clearFailedVersion,
@@ -68,6 +69,156 @@ describe('resolveAutoUpgradeSchedule', () => {
       runOnStart: false,
     });
   });
+});
+
+describe('startAutoUpgradeSchedule', () => {
+  function hostPackage(t, contents) {
+    const root = fs.mkdtempSync(path.join(runtimeDir, 'core-package-'));
+    const previous = process.env.ZYLOS_PACKAGE_ROOT;
+    process.env.ZYLOS_PACKAGE_ROOT = root;
+    t.after(() => {
+      if (previous === undefined) delete process.env.ZYLOS_PACKAGE_ROOT;
+      else process.env.ZYLOS_PACKAGE_ROOT = previous;
+    });
+    if (contents !== undefined) fs.writeFileSync(path.join(root, 'package.json'), contents);
+  }
+
+  function gateway(body) {
+    return async (...args) => {
+      assert.deepEqual(args, [undefined, '/api/instance', { readBody: true }]);
+      return Response.json(body);
+    };
+  }
+
+  async function start({ sandboxed = false, get = assert.fail, enabled = true, check = async () => {} } = {}) {
+    const calls = [];
+    const tasks = {
+      register(name, run, interval, options) {
+        calls.push(['register', name, interval, options]);
+        this.tick = run;
+      },
+      start(name) { calls.push(['start', name]); },
+    };
+    await startAutoUpgradeSchedule({
+      tasks, sandboxed, dashboardClient: { get }, log() {},
+      readSettings() {
+        calls.push(['readSettings']);
+        return { enabled, intervalHours: 6 };
+      },
+      async checkForUpdates() {
+        calls.push(['checkForUpdates']);
+        await check();
+      },
+    });
+    return { calls, tick: tasks.tick };
+  }
+
+  function assertScheduled(calls) {
+    assert.deepEqual(calls, [
+      ['readSettings'],
+      ['register', 'auto-upgrade', 6 * 3600_000, { delay: 0, runOnStart: false }],
+      ['start', 'auto-upgrade'],
+    ]);
+  }
+
+  for (const version of ['1.1.0', '1.2.0']) {
+    it(`Core ${version} skips the legacy config and task on host and sandbox`, async (t) => {
+      hostPackage(t, JSON.stringify({ name: 'zylos', version }));
+      assert.deepEqual((await start()).calls, []);
+      assert.deepEqual((await start({
+        sandboxed: true, get: gateway({ versions: { zylos: { installed: version } } }),
+      })).calls, []);
+    });
+  }
+
+  for (const [label, contents] of [
+    ['old', '{"name":"zylos","version":"1.0.5"}'],
+    ['prerelease', '{"name":"zylos","version":"1.1.0-beta.6"}'],
+    ['missing', undefined],
+    ['corrupt', '{'],
+  ]) {
+    it(`${label} host version still honours the legacy switch`, async (t) => {
+      hostPackage(t, contents);
+      const { calls, tick } = await start();
+      assertScheduled(calls);
+      await tick();
+      assert.deepEqual(calls.at(-1), ['checkForUpdates']);
+      assert.deepEqual((await start({ enabled: false })).calls, [['readSettings']]);
+    });
+  }
+
+  for (const [label, get] of [
+    ['old version', gateway({ versions: { zylos: { installed: '1.0.5', latest: '1.1.0' } } })],
+    ['denial', async () => new Response(null, { status: 403 })],
+    ['timeout', async () => { throw new DOMException('timed out', 'TimeoutError'); }],
+    ['missing version', gateway({ versions: { zylos: { latest: '1.1.0' } } })],
+    ['invalid version', gateway({ versions: { zylos: { installed: 'unknown' } } })],
+  ]) {
+    it(`sandbox ${label} still honours the legacy switch`, async (t) => {
+      // Do not accidentally fall back to a visible host package on a sandbox error.
+      hostPackage(t, '{"name":"zylos","version":"1.1.0"}');
+      const options = { sandboxed: true, get };
+      assertScheduled((await start(options)).calls);
+      assert.deepEqual((await start({ ...options, enabled: false })).calls, [['readSettings']]);
+    });
+  }
+
+  it('uses the startup decision for every legacy tick', async () => {
+    let requests = 0;
+    const get = (...args) => gateway({
+      versions: { zylos: { installed: ++requests === 1 ? '1.0.5' : '1.1.0' } },
+    })(...args);
+    const { calls, tick } = await start({ sandboxed: true, get });
+    await tick();
+    await tick();
+    assert.equal(requests, 1);
+    assert.deepEqual(calls.slice(-2), [['checkForUpdates'], ['checkForUpdates']]);
+  });
+
+  for (const route of ['Core script', 'sandbox gateway', 'legacy PM2']) {
+    it(`runs the ${route} upgrade path on an older Core's scheduled tick`, async (t) => {
+      hostPackage(t, '{"name":"zylos","version":"1.0.5"}');
+      const fixture = fs.mkdtempSync(path.join(runtimeDir, 'legacy-route-'));
+      const script = path.join(process.env.ZYLOS_DIR, '.claude/skills/comm-bridge/scripts/upgrade-request.js');
+      const sandboxed = route === 'sandbox gateway';
+      const latest = '999.0.0';
+      const unexpected = () => assert.fail('unexpected upgrade request');
+      const requests = [];
+      if (route === 'Core script') {
+        fs.mkdirSync(path.dirname(script), { recursive: true });
+        fs.writeFileSync(script, 'console.log(JSON.stringify({ ok: true, opId: "test-upgrade" }));');
+        t.after(() => fs.unlinkSync(script));
+      }
+      if (route === 'legacy PM2') {
+        const previous = process.env.PATH;
+        process.env.PATH = fixture + path.delimiter + previous;
+        t.after(() => { process.env.PATH = previous; });
+        fs.writeFileSync(path.join(fixture, 'pm2'), '#!/bin/sh\ncase "$1" in\n  jlist) echo "[]";;\n  start) exit 0;;\n  *) exit 1;;\nesac\n', { mode: 0o700 });
+      }
+      const { calls, tick } = await start({
+        sandboxed,
+        get: gateway({ versions: { zylos: { installed: '1.0.5' } } }),
+        check: () => checkForUpdates([], unexpected, unexpected, {
+          sandboxed, runtimeDir: fixture,
+          fetchFn: async () => Response.json({ tag_name: `v${latest}` }),
+          postHost: sandboxed ? async (...args) => {
+            requests.push(args);
+            return { status: 202 };
+          } : unexpected,
+        }),
+      });
+      assertScheduled(calls);
+      await tick();
+      if (route === 'legacy PM2') {
+        const marker = JSON.parse(fs.readFileSync(MARKER_PATH, 'utf8'));
+        assert.equal(marker.to, latest);
+        assert.equal(marker.status, 'running');
+      } else {
+        assert.equal(fs.readFileSync(path.join(fixture, 'upgrade-notified-version'), 'utf8'), latest);
+      }
+      assert.deepEqual(requests, sandboxed ? [['/component/upgrade-request', {}]] : []);
+    });
+  }
 });
 
 describe('readAndClearMarker race-condition fix', () => {

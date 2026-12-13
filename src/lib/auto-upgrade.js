@@ -38,6 +38,7 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { coreScript, requestCoreUpgrade } from './core-scripts.js';
+import { compareCoreVersions, readCoreVersion } from './core-version.js';
 import { isSandboxed, openmaxDataDir, postSandboxHost } from './sandbox.js';
 
 const execFileAsync = promisify(execFile);
@@ -64,6 +65,43 @@ export function resolveAutoUpgradeSchedule(settings = {}) {
     delay: 0,
     runOnStart: false,
   };
+}
+
+async function readUpgradeCoreVersion(sandboxed, dashboardClient) {
+  try {
+    if (!sandboxed) return readCoreVersion();
+    const response = await dashboardClient.get(undefined, '/api/instance', { readBody: true });
+    if (!response?.ok) return null;
+    const instance = await response.json();
+    return instance?.versions?.zylos?.installed;
+  } catch {
+    return null;
+  }
+}
+
+export async function startAutoUpgradeSchedule({
+  tasks, readSettings, checkForUpdates, dashboardClient, sandboxed = isSandboxed(), log,
+}) {
+  const version = await readUpgradeCoreVersion(sandboxed, dashboardClient);
+  const comparison = compareCoreVersions(version, '1.1.0');
+  if (comparison !== null && comparison >= 0) {
+    log('automatic upgrade checks are managed by Core');
+    return;
+  }
+
+  const schedule = resolveAutoUpgradeSchedule(readSettings());
+  if (!schedule.enabled) {
+    log('auto-upgrade disabled in config');
+    return;
+  }
+
+  tasks.register('auto-upgrade', checkForUpdates, schedule.intervalMs, {
+    delay: schedule.delay,
+    runOnStart: schedule.runOnStart,
+  });
+  tasks.start('auto-upgrade');
+  const hours = Math.round(schedule.intervalMs / 3600_000);
+  log(`auto-upgrade scheduled: first check in ${hours}h, then every ${hours}h`);
 }
 
 // PM2 app name for the on-demand upgrade executor. It is started as its own PM2
