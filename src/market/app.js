@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isSandboxed } from '../lib/sandbox.js';
 import { ConfigError, EXIT_CONFIG, EXIT_GUARDED, SETUP_PENDING_FILE, loadRuntimeConfig, resolveDataDir, zylosDirOf } from './config.js';
 import { checkStandaloneGuard, describeGuard, guardFailure, recordGuard } from './guard.js';
 import { CLIENT_VERSION } from './version.js';
@@ -162,6 +163,7 @@ function identityCheck({ config, auth, state, logger }) {
 export function createRuntime({
   config, dataDir, logger, fetchImpl, signal = null, skillsDir = path.join(process.env.HOME || os.homedir(), 'zylos', '.claude', 'skills'),
   zylosDir = defaultZylosDir(),
+  sandboxed = isSandboxed(),
 }) {
   const state = openState(dataDir, { bffUrl: config.bff_url, orgId: config.org_id, memberId: config.member_id });
   try {
@@ -190,15 +192,30 @@ export function createRuntime({
       api, state, orgs, logger, enforce: revocationEnforcer({ skills, templates: () => templates, reconcile: () => reconcile }),
     });
     const im = createOpenmaxIm({ zylosDir });
-    const dashboard = createDashboard({ zylosDir, dataDir, fetchImpl, signal });
-    const activation = createActivation({ state, dataDir, zylosDir, logger, im, flush: () => reconcile?.flushUrgent(), dashboard });
+    const dashboard = createDashboard({ zylosDir, dataDir, fetchImpl, signal, sandboxed });
+    // The host config is absent in the sandbox. Share one refresh between the two runtime tasks.
+    let sandboxMode = null;
+    let modeRequest;
+    const sessionMode = sandboxed ? {
+      mode: () => sandboxMode,
+      refreshMode() {
+        modeRequest ??= dashboard.sessionMode().then(mode => { sandboxMode = mode; }).catch(err => {
+          sandboxMode = null;
+          logger.debug(`activation: Dashboard session mode unavailable (${err.message})`);
+        }).finally(() => { modeRequest = undefined; });
+        return modeRequest;
+      },
+    } : {};
+    const activation = createActivation({
+      state, dataDir, zylosDir, logger, im, flush: () => reconcile?.flushUrgent(), dashboard, ...sessionMode,
+    });
     const starter = createStarter({
       api, state, orgs, logger, im, enabled: config.starter_message?.enabled !== false, activation,
       structured: config.starter_message?.structured !== false,
     });
     templates = createTemplates({
       api, state, orgs, logger, dataDir, zylosDir, revocations, emulatorOrigin: config.storage_emulator_origin ?? null, fetchImpl, signal, starter,
-      activation,
+      activation, ...sessionMode,
     });
     reconcile = createReconciler({ api, state, orgs, skills, templates, logger, onInjectMissing: (id) => activation.dropTarget(id) });
     return {

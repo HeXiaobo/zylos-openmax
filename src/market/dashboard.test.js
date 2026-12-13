@@ -99,12 +99,12 @@ test('sandbox handles missing grants and gateway refusals without falling back t
         ] });
       }
       if (url.pathname.endsWith('/origin/actions/restart')) return fail(403, 'CROSS_CHANNEL_FORBIDDEN');
-      return fail(403, 'API_NOT_ALLOWED');
+      return json(403, { code: 'SANDBOX_PERMISSION_DENIED' });
     },
   });
   await assert.rejects(dashboard.check(), { kind: 'sandbox_grant' });
-  await assert.rejects(dashboard.runningGroups(), { kind: 'sandbox_grant', code: 'API_NOT_ALLOWED' });
-  await assert.rejects(dashboard.restart(GROUP.id, GROUP.run), { kind: 'sandbox_grant', code: 'API_NOT_ALLOWED' });
+  await assert.rejects(dashboard.runningGroups(), { kind: 'sandbox_grant', code: 'SANDBOX_PERMISSION_DENIED' });
+  await assert.rejects(dashboard.restart(GROUP.id, GROUP.run), { kind: 'sandbox_grant', code: 'SANDBOX_PERMISSION_DENIED' });
   assert.deepEqual(await dashboard.restart('origin', GROUP.run), {
     outcome: 'rejected', reason: 'CROSS_CHANNEL_FORBIDDEN', requestId: null,
   });
@@ -113,6 +113,34 @@ test('sandbox handles missing grants and gateway refusals without falling back t
     ['127.0.0.1:18765', '/api/groups', undefined],
     ['127.0.0.1:18765', '/api/groups/openmax%3Adm-c1/actions/restart', undefined],
     ['127.0.0.1:18765', '/api/groups/origin/actions/restart', undefined],
+  ]);
+});
+
+test('sandbox accepts all-channel grants and treats gateway-wide refusals as unavailable', async () => {
+  let refusal;
+  const calls = [];
+  const dashboard = createDashboard({
+    ...setup(), sandboxed: true,
+    async fetchImpl(url, init) {
+      calls.push([url.pathname, init.method]);
+      return refusal ? json(403, { code: refusal }) : json(200, {
+        component: 'openmax',
+        dashboardApi: ['groups.read', 'groups.control'].map(action => ({ action, scope: { channel: '*' } })),
+      });
+    },
+  });
+  await dashboard.check();
+  for (const code of ['SANDBOX_SUSPENDED', 'SANDBOX_RUN_UNVERIFIED', 'SANDBOX_POLICY_CHANGED']) {
+    refusal = code;
+    const unavailable = err => credentialUnavailable(err) && err.code === code;
+    await assert.rejects(dashboard.group(GROUP.id), unavailable);
+    await assert.rejects(dashboard.restart(GROUP.id, GROUP.run), unavailable);
+  }
+  assert.deepEqual(calls, [
+    ['/api/host/grants', 'GET'],
+    ...Array.from({ length: 3 }, () => [
+      ['/api/groups/openmax%3Adm-c1', 'GET'], ['/api/groups/openmax%3Adm-c1/actions/restart', 'POST'],
+    ]).flat(),
   ]);
 });
 

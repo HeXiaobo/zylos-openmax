@@ -4,6 +4,7 @@ import { SANDBOX_DASHBOARD_PORT } from '../lib/dashboard-address.js';
 import { isSandboxed } from '../lib/sandbox.js';
 import { sendJson } from './http.js';
 import { readJson, writeJsonAtomic } from './state.js';
+import { usesSessionGroups } from './zylos-mode.js';
 
 // Client for session group observations and restarts. Core authenticates sandbox gateway requests.
 // Host installs exchange a scoped Dashboard API key for a session token kept in memory only.
@@ -40,6 +41,13 @@ const STATE_KINDS = new Set(['working', 'idle', 'starting', 'stopping', 'offline
 const FLAGS = ['queued', 'blocked', 'waitingSlot', 'startFailed', 'unreadable', 'noResponse'];
 const SUBMISSIONS = new Set(['accepted', 'rejected', 'not_submitted', 'unknown']);
 const REQUIRED_SCOPES = KEY_SCOPE.split(',');
+const SANDBOX_REFUSALS = new Map([
+  ['SANDBOX_PERMISSION_DENIED', 'sandbox_grant'],
+  ['API_NOT_ALLOWED', 'sandbox_grant'],
+  ['SANDBOX_SUSPENDED', 'unreachable'],
+  ['SANDBOX_RUN_UNVERIFIED', 'unreachable'],
+  ['SANDBOX_POLICY_CHANGED', 'unreachable'],
+]);
 
 // True when a scope (comma separated, in any order) grants every permission of KEY_SCOPE.
 export function scopeCovers(scope) {
@@ -118,10 +126,15 @@ const errorCode = (data) => {
   return typeof c === 'string' && CODE_RE.test(c) ? c : null;
 };
 
+function sandboxRefusal(r) {
+  return r.status === 403 ? SANDBOX_REFUSALS.get(errorCode(r.data)) : undefined;
+}
+
 function classify(label, r, { exchange = false, sandboxed = false } = {}) {
   const code = errorCode(r.data);
   let kind = 'invalid';
-  if (sandboxed && r.status === 403 && code === 'API_NOT_ALLOWED') kind = 'sandbox_grant';
+  const refusal = sandboxed && sandboxRefusal(r);
+  if (refusal) kind = refusal;
   else if (r.status === 401 || (r.status === 403 && code === 'insufficient_scope')) kind = 'credential';
   else if (r.status === 404) kind = 'not_found';
   else if (r.status >= 500) kind = exchange ? 'unreachable' : 'unavailable';
@@ -281,9 +294,14 @@ export function createDashboard({
         throw new DashboardError('Dashboard gateway grants response unreadable', { kind: 'invalid' });
       }
       if (!REQUIRED_SCOPES.every(action => dashboardApi.some(grant =>
-        grant?.action === action && grant.scope?.channel === component))) {
+        grant?.action === action && [component, '*'].includes(grant.scope?.channel)))) {
         throw new DashboardError('Dashboard gateway group permissions are missing', { kind: 'sandbox_grant' });
       }
+    },
+    async sessionMode() {
+      const instance = await get('/api/instance');
+      const mode = instance.session_mode?.sessionMode;
+      return usesSessionGroups(mode) ? mode : null;
     },
     // The Origin keeps its extras by default; an empty include leaves them out.
     async group(id) {
@@ -325,7 +343,7 @@ export function createDashboard({
           { kind: 'unreachable', status: err.status ?? 0, code: err.code ?? null });
       }
       const code = errorCode(r.data);
-      if (r.status === 401 || (r.status === 403 && (code === 'insufficient_scope' || (sandboxed && code === 'API_NOT_ALLOWED')))) {
+      if (r.status === 401 || (r.status === 403 && code === 'insufficient_scope') || (sandboxed && sandboxRefusal(r))) {
         if (!sandboxed && token?.value === t) token = null;
         throw classify(label, r, { sandboxed });
       }

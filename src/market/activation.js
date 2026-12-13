@@ -180,7 +180,7 @@ const isList = Array.isArray;
 export function createActivation({
   state, dataDir, zylosDir, logger, im = null, flush = async () => null, now = Date.now,
   statusFile = defaultStatusFile(zylosDir), control = createControl(zylosDir), mode = () => sessionMode(zylosDir), dashboard = null,
-  sessionGroups,
+  sessionGroups, refreshMode,
 }) {
   const iso = () => new Date(now()).toISOString();
   const times = (x) => (isList(x) ? x.filter((t) => Number.isFinite(Date.parse(t))) : []);
@@ -665,6 +665,7 @@ export function createActivation({
   // onHooksReady: called once the Codex slot hooks a template write was held for are present. Nothing is done
   // ('mode_unreadable') while the session mode cannot be read.
   async function tick({ onHooksReady = () => {} } = {}) {
+    if (refreshMode) await refreshMode();
     const m = mode();
     if (m === null) {
       logger.debug('activation: zylos session mode unreadable; check skipped');

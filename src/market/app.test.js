@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { FAKE_KEY, ROOT, VALID_ENV, baseEnv, tmpHome } from './test-support/helpers.js';
 import { fakeCursor, marketHarness, startFakeMarket } from './test-support/fake/market.js';
-import { AGENT, ORG } from './test-support/fake/pull.js';
+import { AGENT, ORG, U } from './test-support/fake/pull.js';
 import { fakeZylos, writeSlotHooks } from './test-support/fake/zylos.js';
 import { attachSupervisorIpc, buildTasks, createRuntime, finishPendingSetup, main, passesGuard, revocationEnforcer } from './app.js';
 import { GUARD_FILE } from './guard.js';
@@ -107,6 +107,55 @@ test('the poll round is skipped while the token belongs to another member', asyn
   assert.equal(fake.market().length, 0);
   assert.match(rt.state.read('status', null).alerts.identity_mismatch.message, new RegExp(`belongs to member ${AGENT}`));
   assert.equal(lines.filter((l) => l.includes('belongs to member')).length, 1);
+});
+
+test('sandbox activation waits for the Dashboard session mode, then lists groups and restarts the idle run', async (t) => {
+  const { fake, lines } = await marketHarness(t);
+  const logger = { debug: l => lines.push(l), info() {}, warn() {}, error() {} };
+  const config = { bff_url: fake.url, api_key: FAKE_KEY, org_id: ORG, member_id: AGENT };
+  const zylosDir = tmpHome();
+  let instance = Response.json({ code: 'SANDBOX_SUSPENDED' }, { status: 403 });
+  const calls = [];
+  const restarts = [];
+  const group = {
+    id: 'openmax:dm-test', presence: 'running', state: { kind: 'idle' }, duration: 30,
+    run: { runId: 'run-1', sessionId: 'session-1' },
+  };
+  const detail = '/api/groups/openmax%3Adm-test';
+  const rt = createRuntime({
+    config, zylosDir, dataDir: path.join(tmpHome(), 'd'), logger, sandboxed: true,
+    async fetchImpl(url, init) {
+      assert.equal(url.host, '127.0.0.1:18765');
+      assert.equal(init.headers.Authorization, undefined);
+      calls.push(url.pathname);
+      if (url.pathname === '/api/instance') return instance.clone();
+      if (url.pathname === '/api/host/grants') {
+        return Response.json({ component: 'openmax', dashboardApi: ['groups.read', 'groups.control']
+          .map(action => ({ action, scope: { channel: 'openmax' } })) });
+      }
+      if (url.pathname === '/api/groups') return Response.json({ items: [group] });
+      if (url.pathname === detail) return Response.json(group);
+      assert.equal(url.pathname, detail + '/actions/restart');
+      assert.equal(init.method, 'POST');
+      restarts.push(JSON.parse(init.body));
+      return Response.json({ submission: 'accepted', requestId: 'req-1' }, { status: 202 });
+    },
+  });
+  t.after(() => rt.state.close());
+  const tick = buildTasks(logger, rt).find(task => task.name === 'activation').run;
+  rt.activation.recordWrite({ adoptionId: U(11), renderedSha: 'a'.repeat(64), at: new Date().toISOString() });
+  assert.equal(await tick(), 'mode_unreadable');
+  assert.deepEqual(calls, ['/api/instance']);
+  instance = Response.json({ session_mode: { sessionMode: 'legacy' } });
+  assert.equal(await tick(), 'mode_unreadable');
+  assert.deepEqual(calls, ['/api/instance', '/api/instance']);
+  instance = Response.json({ session_mode: { sessionMode: 'multi' } });
+  await tick();
+  await rt.activation.settled();
+  assert.equal(rt.activation.groupMode(), 'multi');
+  assert.ok(calls.includes('/api/groups'));
+  assert.deepEqual(restarts, [group.run]);
+  assert.equal(rt.state.read('activation', null).pending, null);
 });
 
 test('aborting the runtime signal ends an in-flight pull promptly', async (t) => {
