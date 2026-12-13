@@ -163,6 +163,37 @@ test('bad packet, path, or unsupported body fails before uploads or messages', a
   assert.deepEqual(messages, []);
 });
 
+test('a missing seventh attachment of ten prevents every upload and the message POST', async t => {
+  const { server, port, messages, prepared } = await startUploadServer();
+  t.after(() => server.close());
+  const attachments = Array.from({ length: 10 }, (_, index) => fixture('file', `batch-${index + 1}.txt`));
+  attachments[6].path += '.missing';
+  const result = await runSend(port, null, null, { ...outboundPacket, attachments });
+  assert.equal(result.code, 1, result.stdout);
+  assert.deepEqual(JSON.parse(result.stderr), {
+    error: 'Attachment 7 cannot be read (ENOENT)',
+    code: 'ATTACHMENT_UNREADABLE',
+  });
+  assert.equal(prepared.length, 0, 'upload prepare requests');
+  assert.deepEqual(messages, []);
+});
+
+test('an attachment at 2 GiB exceeds the readFile limit and stops the batch before upload', async t => {
+  const { server, port, messages, prepared } = await startUploadServer();
+  t.after(() => server.close());
+  const file = fixture('file', 'small.txt');
+  const oversized = fixture('file', 'oversized.bin');
+  fs.truncateSync(oversized.path, 2 ** 31);
+  const result = await runSend(port, null, null, { ...outboundPacket, attachments: [file, oversized] });
+  assert.equal(result.code, 1, result.stdout);
+  assert.deepEqual(JSON.parse(result.stderr), {
+    error: 'Attachment 2 is 2147483648 bytes and exceeds the Node.js readFile limit of 2147483647 bytes for uploads',
+    code: 'ATTACHMENT_TOO_LARGE',
+  });
+  assert.deepEqual(prepared, []);
+  assert.deepEqual(messages, []);
+});
+
 test('an upload failure after an earlier success prevents the message POST', async t => {
   const { server, port, messages, prepared } = await startUploadServer({ failAt: 2 });
   t.after(() => server.close());
