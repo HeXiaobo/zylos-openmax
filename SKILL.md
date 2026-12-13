@@ -93,8 +93,6 @@ sandbox:
 
 Each section names the `references/` file to read first (all in the Operation Guide Index).
 
-For new Marketplace templates to take effect immediately in eligible running groups on Telegram, Lark, Dashboard, and other channels, set both `groups.read` and `groups.control` to **All channels** on the sandbox permissions page. With the default **Own channel** grants, those groups load the template at their next session start.
-
 ## Role Model
 
 ### Automation creation form handoff (before Issue intake)
