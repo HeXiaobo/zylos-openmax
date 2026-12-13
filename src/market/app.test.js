@@ -109,19 +109,21 @@ test('the poll round is skipped while the token belongs to another member', asyn
   assert.equal(lines.filter((l) => l.includes('belongs to member')).length, 1);
 });
 
-test('sandbox activation waits for the Dashboard session mode, then lists groups and restarts the idle run', async (t) => {
+async function sandboxActivation(t, { scope = 'openmax', sessionMode = null } = {}) {
   const { fake, lines } = await marketHarness(t);
   const logger = { debug: l => lines.push(l), info() {}, warn() {}, error() {} };
   const config = { bff_url: fake.url, api_key: FAKE_KEY, org_id: ORG, member_id: AGENT };
   const zylosDir = tmpHome();
-  let instance = Response.json({ code: 'SANDBOX_SUSPENDED' }, { status: 403 });
+  let instance = sessionMode ? Response.json({ session_mode: { sessionMode } })
+    : Response.json({ code: 'SANDBOX_SUSPENDED' }, { status: 403 });
   const calls = [];
   const restarts = [];
-  const group = {
-    id: 'openmax:dm-test', presence: 'running', state: { kind: 'idle' }, duration: 30,
-    run: { runId: 'run-1', sessionId: 'session-1' },
-  };
-  const detail = '/api/groups/openmax%3Adm-test';
+  const groups = ['openmax', 'telegram'].map(channel => ({
+    id: `${channel}:dm-test`, presence: 'running', state: { kind: 'idle' }, duration: 30,
+    run: { runId: `run-${channel}`, sessionId: `session-${channel}` },
+  }));
+  // The gateway projects the group list to the authorized channel scope.
+  const visible = groups.filter(group => scope === '*' || group.id.startsWith(`${scope}:`));
   const rt = createRuntime({
     config, zylosDir, dataDir: path.join(tmpHome(), 'd'), logger, sandboxed: true,
     async fetchImpl(url, init) {
@@ -131,32 +133,63 @@ test('sandbox activation waits for the Dashboard session mode, then lists groups
       if (url.pathname === '/api/instance') return instance.clone();
       if (url.pathname === '/api/host/grants') {
         return Response.json({ component: 'openmax', dashboardApi: ['groups.read', 'groups.control']
-          .map(action => ({ action, scope: { channel: 'openmax' } })) });
+          .map(action => ({ action, scope: { channel: scope } })) });
       }
-      if (url.pathname === '/api/groups') return Response.json({ items: [group] });
-      if (url.pathname === detail) return Response.json(group);
-      assert.equal(url.pathname, detail + '/actions/restart');
-      assert.equal(init.method, 'POST');
-      restarts.push(JSON.parse(init.body));
-      return Response.json({ submission: 'accepted', requestId: 'req-1' }, { status: 202 });
+      if (url.pathname === '/api/groups') {
+        assert.equal(url.search, '?side=running&limit=100');
+        return Response.json({ items: visible });
+      }
+      for (const group of visible) {
+        const detail = `/api/groups/${encodeURIComponent(group.id)}`;
+        if (url.pathname === detail && init.method === 'GET') return Response.json(group);
+        if (url.pathname === detail + '/actions/restart' && init.method === 'POST') {
+          restarts.push([group.id, JSON.parse(init.body)]);
+          return Response.json({ submission: 'accepted', requestId: 'req-1' }, { status: 202 });
+        }
+      }
+      return Response.json({ code: 'CROSS_CHANNEL_FORBIDDEN' }, { status: 403 });
     },
   });
   t.after(() => rt.state.close());
   const tick = buildTasks(logger, rt).find(task => task.name === 'activation').run;
   rt.activation.recordWrite({ adoptionId: U(11), renderedSha: 'a'.repeat(64), at: new Date().toISOString() });
+  return { rt, tick, calls, restarts, setMode: sessionMode => { instance = Response.json({ session_mode: { sessionMode } }); } };
+}
+
+test('sandbox activation waits for the Dashboard session mode, then lists groups and restarts the idle run', async (t) => {
+  const { rt, tick, calls, restarts, setMode } = await sandboxActivation(t);
   assert.equal(await tick(), 'mode_unreadable');
   assert.deepEqual(calls, ['/api/instance']);
-  instance = Response.json({ session_mode: { sessionMode: 'legacy' } });
+  setMode('legacy');
   assert.equal(await tick(), 'mode_unreadable');
   assert.deepEqual(calls, ['/api/instance', '/api/instance']);
-  instance = Response.json({ session_mode: { sessionMode: 'multi' } });
+  setMode('multi');
   await tick();
   await rt.activation.settled();
   assert.equal(rt.activation.groupMode(), 'multi');
   assert.ok(calls.includes('/api/groups'));
-  assert.deepEqual(restarts, [group.run]);
+  assert.deepEqual(restarts, [['openmax:dm-test', { runId: 'run-openmax', sessionId: 'session-openmax' }]]);
   assert.equal(rt.state.read('activation', null).pending, null);
 });
+
+for (const [scope, expected] of [['openmax', ['openmax']], ['*', ['openmax', 'telegram']]]) {
+  test(`sandbox with ${scope} group grants restarts the groups listed by the gateway`, async (t) => {
+    const { rt, tick, calls, restarts } = await sandboxActivation(t, { scope, sessionMode: 'multi' });
+    await tick();
+    await rt.activation.settled();
+    const targets = calls.filter(pathname => pathname.startsWith('/api/groups'));
+    assert.deepEqual(targets.sort(), [
+      '/api/groups',
+      ...expected.flatMap(channel => {
+        const detail = `/api/groups/${channel}%3Adm-test`;
+        return [detail, detail + '/actions/restart'];
+      }),
+    ].sort());
+    assert.deepEqual(restarts.sort(([a], [b]) => a.localeCompare(b)), expected.map(channel => [
+      `${channel}:dm-test`, { runId: `run-${channel}`, sessionId: `session-${channel}` },
+    ]));
+  });
+}
 
 test('aborting the runtime signal ends an in-flight pull promptly', async (t) => {
   const { fake, lines } = await marketHarness(t);
