@@ -1,10 +1,17 @@
 import fs from 'node:fs';
+import { constants as bufferConstants } from 'node:buffer';
 
 const PACKET_FIELDS = ['version', 'c4_id', 'channel', 'endpoint_id', 'session_group', 'content'];
 const ATTACHMENT_FIELDS = ['kind', 'path', 'name'];
 const STAGING_DIR = '/zylos/data/.c4-outbound';
 const STAGED_PATH = /^\/zylos\/data\/\.c4-outbound\/[0-9a-f]{32}\/([^/]+)$/;
 const MAX_SQLITE_ID = '9223372036854775807';
+// Node 20 and 22 enforce kIoMaxLength in fs/promises readFile without
+// exporting it. Buffer.MAX_LENGTH alone can be larger than that read limit.
+const READ_FILE_MAX_BYTES = Math.min(2 ** 31 - 1, bufferConstants.MAX_LENGTH);
+// ArtifactStore's documented single-file limit (references/as-operations.md).
+const AS_MAX_UPLOAD_BYTES = 5_000_000_000;
+const MAX_ATTACHMENT_BYTES = Math.min(READ_FILE_MAX_BYTES, AS_MAX_UPLOAD_BYTES);
 
 function hasFields(value, required, optional = []) {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -57,19 +64,37 @@ export function parseOutboundPacket(raw) {
   return packet;
 }
 
-export async function readOutboundAttachment(file, index) {
+function unreadableAttachment(index, error) {
+  return Object.assign(new Error(`Attachment ${index + 1} cannot be read (${error.code || error.message})`), {
+    code: 'ATTACHMENT_UNREADABLE',
+  });
+}
+
+export async function openOutboundAttachment(file, index) {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  let handle;
   try {
-    const handle = await fs.promises.open(file, O_RDONLY | (O_NOFOLLOW || 0) | (O_NONBLOCK || 0));
-    try {
-      if (!(await handle.stat()).isFile()) throw new Error('expected a regular file');
-      return await handle.readFile();
-    } finally {
-      await handle.close();
+    handle = await fs.promises.open(file, O_RDONLY | (O_NOFOLLOW || 0) | (O_NONBLOCK || 0));
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error('expected a regular file');
+    if (stat.size > MAX_ATTACHMENT_BYTES) {
+      throw Object.assign(
+        new Error(`Attachment ${index + 1} is ${stat.size} bytes and exceeds the Node.js readFile limit of ${MAX_ATTACHMENT_BYTES} bytes for uploads`),
+        { code: 'ATTACHMENT_TOO_LARGE' },
+      );
     }
+    return handle;
   } catch (error) {
-    throw Object.assign(new Error(`Attachment ${index + 1} cannot be read (${error.code || error.message})`), {
-      code: 'ATTACHMENT_UNREADABLE',
-    });
+    await handle?.close();
+    if (error.code === 'ATTACHMENT_TOO_LARGE') throw error;
+    throw unreadableAttachment(index, error);
+  }
+}
+
+export async function readOutboundAttachment(handle, index) {
+  try {
+    return await handle.readFile();
+  } catch (error) {
+    throw unreadableAttachment(index, error);
   }
 }

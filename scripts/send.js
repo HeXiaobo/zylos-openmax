@@ -90,7 +90,7 @@ import {
 import { planFirstReply, postRecordingFirstReply } from '../src/lib/activity/skills-used.js';
 import { buildTextBody, buildMediaBody } from '../src/lib/outbound-body.js';
 import { SENT_DIR, writeSentMarker, sentMessageId } from '../src/lib/dm-seen-watch.js';
-import { parseOutboundPacket, readOutboundAttachment } from '../src/lib/outbound-packet.js';
+import { openOutboundAttachment, parseOutboundPacket, readOutboundAttachment } from '../src/lib/outbound-packet.js';
 
 const TYPING_DIR = path.join(RUNTIME_DIR, 'typing');
 
@@ -244,21 +244,29 @@ async function sendAttachedMessage(ep, message, files) {
   const convId = ep.conversationId;
   const attachments = [];
   const digests = [];
-  for (const [index, file] of files.entries()) {
-    const bytes = await readOutboundAttachment(file.path, index);
-    const { artifactId, mimeType, sizeBytes } = await uploadMediaBytes(file.path, bytes, {
-      conversationId: convId,
-      mediaType: file.kind,
-      filename: file.name,
-    });
-    if (!artifactId) throw new Error(`Attachment ${index + 1} upload returned no artifact ID`);
-    attachments.push({
-      artifact_id: artifactId,
-      file_name: file.name,
-      content_type: mimeType,
-      size_bytes: sizeBytes,
-    });
-    digests.push(sha256(bytes));
+  const handles = [];
+  try {
+    for (const [index, file] of files.entries()) {
+      handles.push(await openOutboundAttachment(file.path, index));
+    }
+    for (const [index, file] of files.entries()) {
+      const bytes = await readOutboundAttachment(handles[index], index);
+      const { artifactId, mimeType, sizeBytes } = await uploadMediaBytes(file.path, bytes, {
+        conversationId: convId,
+        mediaType: file.kind,
+        filename: file.name,
+      });
+      if (!artifactId) throw new Error(`Attachment ${index + 1} upload returned no artifact ID`);
+      attachments.push({
+        artifact_id: artifactId,
+        file_name: file.name,
+        content_type: mimeType,
+        size_bytes: sizeBytes,
+      });
+      digests.push(sha256(bytes));
+    }
+  } finally {
+    await Promise.allSettled(handles.map(handle => handle.close()));
   }
   const semantic = buildSendBody({ content: { text: message, attachments }, replyTo: ep.replyTo });
   const plan = planReplyMetadata({
