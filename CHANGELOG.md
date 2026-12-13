@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Native C4 attachments.** OpenMax can send text and 1–10 files in one message (#419). Attachments need Core 1.1.0 or later, where this was verified. Because the manifest now declares `c4.delivery: stdin`, Core 1.0.0 and later deliver **all** outgoing OpenMax messages as stdin packets, including messages without attachments. Older Core versions still use argv.
+- **Native C4 attachments.** OpenMax can send text and 1–10 files in one message (#419). Attachments need Core 1.1.0 or later, where this was verified. Because the manifest now declares `c4.delivery: stdin`, Core 1.0.0 and later (checked on Core 1.0.5; 1.0.0–1.0.4 run the same delivery code) deliver **all** outgoing OpenMax messages as stdin packets, including messages without attachments. Older Core versions still use argv.
 
 ### Changed
 
