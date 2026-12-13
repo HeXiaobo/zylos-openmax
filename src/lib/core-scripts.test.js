@@ -10,7 +10,7 @@ fs.mkdirSync(scripts, { recursive: true });
 fs.mkdirSync(runtime, { recursive: true });
 const { createDedup, handleImOwnerNotice, refreshOwnerEndpoint } = await import('./im-owner-notice.js');
 const { checkForUpdates, notifyUpgradeComplete } = await import('./auto-upgrade.js');
-const { coreScript } = await import('./core-scripts.js');
+const { coreScript, sendCoreNotice } = await import('./core-scripts.js');
 const notice = path.join(scripts, 'c4-owner-notice.js');
 const upgrade = path.join(scripts, 'upgrade-request.js');
 
@@ -85,7 +85,43 @@ test('Core owns notices including refresh, identity rejection and delivery failu
   assert.equal(legacy, 0);
 });
 
-test('a Core notice delivered before timeout is sent only once, including after dedup reload', async () => {
+test('Core maps the unconfirmed delivery code to unknown', async () => {
+  fs.writeFileSync(notice, "console.error('OWNER_NOTICE_SEND_UNKNOWN'); process.exitCode = 1;");
+  assert.equal(await sendCoreNotice(notice, 'hello'), 'unknown');
+});
+
+test('Core unconfirmed delivery is recorded without retry or replay', async () => {
+  const sends = path.join(home, 'unconfirmed-sends');
+  fs.writeFileSync(notice, `
+    require('node:fs').appendFileSync(${JSON.stringify(sends)}, 'x');
+    console.error('OWNER_NOTICE_SEND_UNKNOWN');
+    process.exitCode = 1;
+  `);
+  const dedupFile = path.join(runtime, 'unconfirmed-notices.json');
+  const dedup = createDedup({ file: dedupFile });
+  const retries = [];
+  const warnings = [];
+  const event = { event_id: 'core-unconfirmed', text: 'hello' };
+  const options = {
+    dedup, maxAttempts: 3,
+    setTimer: retry => retries.push(retry),
+    warn: warning => warnings.push(warning),
+  };
+
+  assert.equal(await handleImOwnerNotice(event, options), 'unknown');
+  assert.equal(retries.length, 0);
+  assert.equal(dedup.has(event.event_id), true);
+  assert.equal(await handleImOwnerNotice(event, {
+    ...options, dedup: createDedup({ file: dedupFile }),
+  }), 'duplicate');
+  assert.equal(fs.readFileSync(sends, 'utf8'), 'x');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /event_id=core-unconfirmed status=unknown/);
+});
+
+test('a Core notice delivered before timeout is sent only once, including after dedup reload', async t => {
+  const timeout = AbortSignal.timeout;
+  const deadline = t.mock.method(AbortSignal, 'timeout', () => timeout(1000));
   const deliveries = path.join(home, 'notice-deliveries');
   const dedupFile = path.join(runtime, 'timeout-notices.json');
   const event = { event_id: 'core-timeout', text: 'hello' };
@@ -116,6 +152,7 @@ test('a Core notice delivered before timeout is sent only once, including after 
   assert.equal(retryCount, 0);
   assert.equal(replay, 'duplicate');
   assert.match(warnings.join('\n'), /event_id=core-timeout status=unknown/);
+  assert.deepEqual(deadline.mock.calls.map(call => call.arguments), [[90000]]);
 });
 
 test('an explicit Core notice delivery failure still retries', async () => {

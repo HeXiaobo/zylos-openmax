@@ -4,6 +4,8 @@ import { execFile } from 'node:child_process';
 import { zylosDir } from './sandbox.js';
 
 const SCRIPT_TIMEOUT_MS = 30000;
+// Core can spend 30 seconds per destination and try Origin after a definite failure.
+const OWNER_NOTICE_TIMEOUT_MS = 90000;
 
 export function coreScript(name) {
   const file = path.join(zylosDir(), '.claude/skills/comm-bridge/scripts', name);
@@ -28,10 +30,11 @@ function run(file, input = '', options = { timeout: SCRIPT_TIMEOUT_MS }) {
 
 export async function sendCoreNotice(file, text) {
   if (Buffer.byteLength(text) > 65536 || text.includes('\0')) return 'invalid';
-  const { error, stderr } = await run(file, text, { signal: AbortSignal.timeout(SCRIPT_TIMEOUT_MS) });
+  const { error, stderr } = await run(file, text, { signal: AbortSignal.timeout(OWNER_NOTICE_TIMEOUT_MS) });
   if (!error) return 'sent';
   if (error.code === 'ABORT_ERR') return 'unknown';
   switch (stderr.trim()) {
+    case 'OWNER_NOTICE_SEND_UNKNOWN': return 'unknown';
     case 'INVALID_ARGS': return 'invalid';
     case 'COMPONENT_IDENTITY_REQUIRED':
     case 'COMPONENT_IDENTITY_INVALID': return 'forbidden';
