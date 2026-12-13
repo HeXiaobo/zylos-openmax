@@ -692,7 +692,7 @@ export async function handleImOwnerNotice(se, {
       let status;
       let target = null;
       if (sandboxed) {
-        status = await sendSandboxNotice(se.text, postHost);
+        status = await sendSandboxNotice(text, postHost);
       } else {
         try { target = await resolveEndpoint(); } catch (e) { warn(`[im-owner-notice] resolve endpoint: ${e.message}`); }
         if (!target) {

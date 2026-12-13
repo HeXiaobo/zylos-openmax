@@ -408,11 +408,13 @@ test('handleImOwnerNotice: sends; duplicate is a no-op; report_token ignored', a
   const sends = [];
   const deps = {
     dedup: createDedup({ file: path.join(tmp(), 's.json') }),
+    sandboxed: false,
     resolveEndpoint: async () => ({ channel: 'lark', endpoint: 'oc_a|type:p2p' }),
     send: async (...a) => { sends.push(a); return true; },
   };
-  assert.equal(await handleImOwnerNotice(SE, deps), 'sent');
-  assert.equal(await handleImOwnerNotice(SE, deps), 'duplicate');
+  const notice = { ...SE, text: ' \thello\n ' };
+  assert.equal(await handleImOwnerNotice(notice, deps), 'sent');
+  assert.equal(await handleImOwnerNotice(notice, deps), 'duplicate');
   assert.deepEqual(sends, [['lark', 'oc_a|type:p2p', 'hello']]);
 });
 
@@ -722,9 +724,9 @@ test('handleImOwnerNotice: default retry timer is unref\'d (does not keep the pr
   assert.equal(timers[0].hasRef(), false);
 });
 
-test('sandbox owner notices send only the original text and reuse event dedup', async () => {
+test('sandbox owner notices send trimmed text and reuse event dedup', async () => {
   const dedup = createDedup({ file: path.join(tmp(), 'sandbox.json') });
-  const notice = { ...SE, text: '  credits out  ' };
+  const notice = { ...SE, text: ' \thello\n ' };
   const calls = [];
   const deps = {
     dedup,
@@ -736,7 +738,23 @@ test('sandbox owner notices send only the original text and reuse event dedup', 
   };
   assert.equal(await handleImOwnerNotice(notice, deps), 'sent');
   assert.equal(await handleImOwnerNotice(notice, deps), 'duplicate');
-  assert.deepEqual(calls, [['/c4/owner-notice', { text: notice.text }]]);
+  assert.deepEqual(calls, [['/c4/owner-notice', { text: 'hello' }]]);
+});
+
+test('whitespace-only owner notices are rejected before delivery in both modes', async () => {
+  for (const sandboxed of [false, true]) {
+    const dedup = createDedup({ file: path.join(tmp(), 'seen.json') });
+    let deliveryCalls = 0;
+    const status = await handleImOwnerNotice({ ...SE, text: ' \t\n ' }, {
+      dedup,
+      sandboxed,
+      postHost: async () => { deliveryCalls++; return { status: 200 }; },
+      resolveEndpoint: async () => ({ channel: 'lark', endpoint: 'oc_a|type:p2p' }),
+      send: async () => { deliveryCalls++; return true; },
+    });
+    assert.equal(status, 'invalid', `sandboxed=${sandboxed}`);
+    assert.equal(deliveryCalls, 0, `sandboxed=${sandboxed}`);
+  }
 });
 
 test('sandbox owner notices persist terminal failures and retry transient failures', async (t) => {
