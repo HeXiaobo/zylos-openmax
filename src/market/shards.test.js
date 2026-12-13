@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, tmpHome } from './test-support/helpers.js';
@@ -466,6 +467,76 @@ test('shard 1 entry file passes the hook input on, so the group marker carries t
   t.after(() => { for (const k of ['OM_MARKETPLACE_CLIENT_HOME', 'ZYLOS_DIR', 'ZYLOS_SESSION_GROUP', 'ZYLOS_RUN_ID']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
   await (await import('./shards/market-template-1.js')).emit({ session_id: 'sess-1', source: 'startup' });
   assert.deepEqual(JSON.parse(fs.readFileSync(groupMarkerFile(d, 'origin'), 'utf8')).session_id, 'sess-1');
+});
+
+test('manifest scripts read the packet and use the default data directory for an Origin session', () => {
+  const z = zylos({ version: '1.1.0' });
+  configure(z, { session_mode: 'single' });
+  const d = slotted('manifest template\n', { d: path.join(z, 'components', 'openmax', 'market') });
+  const override = slotted('template from the override\n');
+  const env = { ZYLOS_DIR: z, OM_MARKETPLACE_CLIENT_HOME: override, ZYLOS_SESSION_GROUP: 'ignored', ZYLOS_RUN_ID: 'ignored' };
+  const packet = {
+    version: 1, hook_event_name: 'SessionStart', hook_id: 'market-template-1', request_id: 'request', invocation_id: 'call',
+    context: { component: 'openmax', session_group: 'origin', session_id: 'session' },
+  };
+  const run = (n, input) => {
+    const result = spawnSync(process.execPath, [path.join(ROOT, 'shards', `session-start-${n}.js`)], { input, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.deepEqual(run(1, '{bad json'), { version: 1, text: '' });
+  assert.deepEqual(run(1, JSON.stringify({ ...packet, version: 2 })), { version: 1, text: '' });
+  assert.equal(fs.existsSync(path.join(d, MARKER_FILE)), false);
+  for (const n of [2, 3, 4]) {
+    assert.deepEqual(run(n, JSON.stringify({ ...packet, hook_id: shardName(n) })), { version: 1, text: '' });
+  }
+  assert.equal(fs.existsSync(path.join(d, MARKER_FILE)), false);
+  const expectedText = `${PRIORITY_LINE}\nTemplate files are under ${path.join(d, 'templates', ID)}/\n\nmanifest template\n`;
+  assert.deepEqual(run(1, JSON.stringify(packet)), { version: 1, text: expectedText });
+  const marker = JSON.parse(fs.readFileSync(groupMarkerFile(d, 'origin'), 'utf8'));
+  assert.deepEqual(marker, { group: 'origin', run_id: null, session_id: 'session', at: marker.at, items: [{ adoption_id: ID }] });
+  assert.equal(readGroupMarker(d, 'ignored'), null);
+  assert.equal(readGroupMarker(override, 'origin'), null);
+  const group = 'openmax:dm-conversation';
+  run(1, JSON.stringify({ ...packet, context: { component: 'openmax', session_group: group } }));
+  const dmMarker = JSON.parse(fs.readFileSync(groupMarkerFile(d, group), 'utf8'));
+  assert.equal(dmMarker.session_id, null);
+});
+
+test('Core 1.1.0 host cleanup preserves other declarations and skips hook sync', () => {
+  const z = zylos({ version: '1.1.0' });
+  ensureDeclarations(z);
+  const foreign = path.join(shardsDir(z), 'market-template-2.json');
+  fs.writeFileSync(foreign, JSON.stringify({ ...declaration(2), emitter: 'skills/om-marketplace-client/entry.js' }));
+  const errors = [];
+  const sync = () => assert.fail('manifest declarations are synced by Core');
+  assert.equal(declarationsReady(z), true);
+  assert.equal(installShards({ zylosDir: z, sync, log: () => {}, error: (msg) => errors.push(msg) }), true);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(fs.readdirSync(shardsDir(z)), ['market-template-2.json']);
+});
+
+test('a host without a readable Core version keeps legacy setup and readiness', () => {
+  const z = zylos();
+  const env = { ZYLOS_PACKAGE_ROOT: path.join(z, 'missing') };
+  assert.equal(declarationsReady(z, { env, sandboxed: false }), false);
+  assert.equal(installShards({ env, zylosDir: z, sandboxed: false, sync: writeSlotHooks, log: () => {} }), true);
+  assert.deepEqual(fs.readdirSync(shardsDir(z)), [1, 2, 3, 4].map((n) => `${shardName(n)}.json`));
+  assert.equal(declarationsReady(z, { env, sandboxed: false }), true);
+});
+
+test('sandbox setup works without host files and reports all four approvals', () => {
+  const z = path.join(tmpHome(), 'missing-host');
+  const messages = [];
+  const sync = () => assert.fail('the sandbox must not run hook sync');
+  assert.equal(declarationsReady(z, { sandboxed: true }), true);
+  assert.equal(installShards({ zylosDir: z, sandboxed: true, sync, log: (msg) => messages.push(msg) }), true);
+  assert.equal(fs.existsSync(z), false);
+  for (const n of [1, 2, 3, 4]) {
+    const hook = `session_start:${shardName(n)}`;
+    assert.ok(messages.some((msg) => msg.includes(`inspect openmax ${hook}`)));
+    assert.ok(messages.some((msg) => msg.includes(`approve openmax ${hook} <digest> all`)));
+  }
 });
 
 test('shard 1 with the largest template and its markers stays far inside the 5.5 s emitter limit', () => {
