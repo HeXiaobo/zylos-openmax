@@ -66,9 +66,14 @@ config:
 
 dependencies:
   - comm-bridge
+c4:
+  delivery: stdin
+c4_capabilities:
+  attachments: true
 sandbox:
   domains:
     - openmax.com
+    - "*"
   dashboard_api:
     - instance.read
     - groups.counts
