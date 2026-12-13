@@ -219,6 +219,23 @@ test('full-access peer mismatches fall back to legacy HTTP until socket access r
   ]);
 });
 
+test('group peer mismatch fallback warns once with the groups label', async t => {
+  const warnings = [];
+  const { client, listen } = fixture(undefined, message => warnings.push(message));
+  await listen(t, (req, res) => {
+    req.resume();
+    if (req.url === '/api/host/grants') return res.end(JSON.stringify({ dashboardApi: groupGrants }));
+    res.writeHead(403).end(JSON.stringify({ error: { code: 'COMPONENT_PEER_MISMATCH' } }));
+  });
+  const groups = client({ dashboardApiKey: storedKey, keyName: 'openmax-groups', fetch: legacyFetch });
+  const start = () => groups.request(3470, 'POST', '/api/groups/one/actions/start');
+  assert.equal(await (await start()).text(), 'legacy');
+  assert.equal(await (await start()).text(), 'legacy');
+  assert.deepEqual(warnings, [
+    'Dashboard socket peer verification failed (COMPONENT_PEER_MISMATCH) for groups; falling back to legacy HTTP',
+  ]);
+});
+
 test('a stale Unix socket falls back for metrics, schedules, and group writes', async t => {
   const warnings = [];
   const { client, listen, dashboardSocket, socketPath } = fixture(undefined, message => warnings.push(message));
@@ -245,7 +262,8 @@ test('a stale Unix socket falls back for metrics, schedules, and group writes', 
 });
 
 test('a Unix socket removed after the availability check falls back on ENOENT', async t => {
-  const { client, listen, dashboardSocket, socketPath } = fixture();
+  const warnings = [];
+  const { client, listen, dashboardSocket, socketPath } = fixture(undefined, message => warnings.push(message));
   await listen(t, () => assert.fail('request should use legacy HTTP'));
   const available = dashboardSocket.available;
   dashboardSocket.available = () => {
@@ -255,6 +273,33 @@ test('a Unix socket removed after the availability check falls back on ENOENT', 
   };
   const metrics = client({ dashboardApiKey: storedKey, fetch: legacyFetch });
   assert.equal(await (await metrics.get(3470, '/api/instance')).text(), 'legacy');
+  assert.deepEqual(warnings, ['Dashboard socket connection failed (ENOENT); falling back to legacy HTTP']);
+});
+
+test('a group POST reset after delivery throws without replay over legacy HTTP', async t => {
+  const { client, listen } = fixture();
+  const pathname = '/api/groups/one/actions/start';
+  const delivered = [];
+  let legacyCalls = 0;
+  await listen(t, async (req, res) => {
+    if (req.url === '/api/host/grants') return res.end(JSON.stringify({ dashboardApi: groupGrants }));
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    delivered.push([req.method, req.url, body]);
+    req.socket.destroy();
+  });
+  const groups = client({
+    dashboardApiKey: storedKey,
+    keyName: 'openmax-groups',
+    fetch: async (url, opts) => {
+      legacyCalls++;
+      return legacyFetch(url, opts);
+    },
+  });
+  const body = { model: 'test' };
+  await assert.rejects(groups.request(3470, 'POST', pathname, { body }), { code: 'ECONNRESET' });
+  assert.deepEqual(delivered, [['POST', pathname, JSON.stringify(body)]]);
+  assert.equal(legacyCalls, 0);
 });
 
 test('socket authorization refusals return unchanged without a legacy HTTP call', async t => {

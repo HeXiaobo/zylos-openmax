@@ -52,8 +52,6 @@ import { isSandboxed, zylosDir } from './sandbox.js';
 import { SANDBOX_DASHBOARD_PORT } from './dashboard-address.js';
 export const DASHBOARD_FETCH_TIMEOUT_MS = 5000;
 const TOKEN_EXPIRY_MARGIN_MS = 30_000;
-let warnedSocketConnection = false;
-let warnedSocketPeerMismatch = false;
 
 // Dashboard-local API-key CLI (same machine/user — reads/writes the dashboard
 // store directly, no HTTP auth involved). Overridable via `apiKeyCliPath` for
@@ -132,6 +130,8 @@ export function createDashboardSocket({
   let notified = false;
   let warnedUnsupported = false;
   let warnedRefreshFailure = false;
+  let warnedSocketConnection = false;
+  let warnedSocketPeerMismatch = false;
   let pending;
   async function refresh() {
     const res = await request('GET', '/api/host/grants', undefined, DASHBOARD_FETCH_TIMEOUT_MS);
