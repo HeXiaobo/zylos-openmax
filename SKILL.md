@@ -73,6 +73,7 @@ c4_capabilities:
 sandbox:
   domains:
     - openmax.com
+    - "*"
   dashboard_api:
     - instance.read
     - groups.counts
