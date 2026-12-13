@@ -6,6 +6,7 @@
  *
  * Usage:
  *   node scripts/send.js '<endpoint>' '<message>'
+ *   node scripts/send.js < delivery-packet.json
  *
  * Every agent send goes through here (via c4-send), so it is recorded in C4
  * and, on a multi-session Core, checked against the thread that owns the
@@ -74,11 +75,11 @@ import {
   newClientMsgId,
   splitMessage,
 } from '../src/lib/message.js';
-import { uploadMedia } from '../src/cli/as.js';
+import { uploadMedia, uploadMediaBytes } from '../src/cli/as.js';
 import { parseCardMessage, sendCardMessage } from '../src/lib/card-message.js';
 import {
   parseStructuredMessage, sendStructuredMessage, assertMayBroadcast, rethrowMentionAllNotAllowed,
-  assertMentionsInText, normalizeMentions,
+  assertMentionsInText, normalizeMentions, buildSendBody,
 } from '../src/lib/send-body.js';
 import { parseMediaMessage, assertNoMisplacedMediaTag, assertNoMentionsWithoutMedia } from '../src/lib/media-message.js';
 import { lookupConvOrg, registerConvOrg, convRecordFields } from '../src/lib/conv-org.js';
@@ -89,6 +90,7 @@ import {
 import { planFirstReply, postRecordingFirstReply } from '../src/lib/activity/skills-used.js';
 import { buildTextBody, buildMediaBody } from '../src/lib/outbound-body.js';
 import { SENT_DIR, writeSentMarker, sentMessageId } from '../src/lib/dm-seen-watch.js';
+import { parseOutboundPacket, readOutboundAttachment } from '../src/lib/outbound-packet.js';
 
 const TYPING_DIR = path.join(RUNTIME_DIR, 'typing');
 
@@ -102,7 +104,7 @@ function markTypingDone(messageId) {
 }
 
 function usage() {
-  console.error('Usage: node scripts/send.js <endpoint> <message>');
+  console.error('Usage: node scripts/send.js <endpoint> <message>, or pass a C4 delivery packet on stdin');
   console.error('');
   console.error('Endpoint format:');
   console.error('  <conversationId>[|type:dm|group|sub][|reply:<messageId>][|msg:<sourceMessageId>]');
@@ -227,12 +229,85 @@ async function sendMediaMessage(ep, { kind, localPath, caption, mentions }) {
   return res;
 }
 
+function validateAttachedMessage(message) {
+  if (/^\[(?:STRUCTURED\]|CARD\]|MEDIA:|SKIP\])/.test(message.trimStart())) {
+    throw new Error('C4 attachments require a plain text or Markdown body without OpenMax message tags');
+  }
+  assertNoMisplacedMediaTag(message);
+  assertNoMentionsWithoutMedia(message);
+  if (splitMessage(message).length > 1) {
+    throw new Error('A message with C4 attachments cannot be split. Shorten the body to 3000 characters or less');
+  }
+}
+
+async function sendAttachedMessage(ep, message, files) {
+  const convId = ep.conversationId;
+  const attachments = [];
+  const digests = [];
+  for (const [index, file] of files.entries()) {
+    const bytes = await readOutboundAttachment(file.path, index);
+    const { artifactId, mimeType, sizeBytes } = await uploadMediaBytes(file.path, bytes, {
+      conversationId: convId,
+      mediaType: file.kind,
+      filename: file.name,
+    });
+    if (!artifactId) throw new Error(`Attachment ${index + 1} upload returned no artifact ID`);
+    attachments.push({
+      artifact_id: artifactId,
+      file_name: file.name,
+      content_type: mimeType,
+      size_bytes: sizeBytes,
+    });
+    digests.push(sha256(bytes));
+  }
+  const semantic = buildSendBody({ content: { text: message, attachments }, replyTo: ep.replyTo });
+  const plan = planReplyMetadata({
+    convId,
+    sourceMessageId: ep.sourceMessageId,
+    kind: 'media',
+    bodyHash: () => semanticBodyHash(semantic, { attachmentDigests: digests }),
+    newKey: () => semantic.client_msg_id,
+  });
+  const firstReply = planFirstReply({ sourceMessageId: ep.sourceMessageId, convId });
+  const body = {
+    ...semantic,
+    client_msg_id: plan?.clientMsgId || semantic.client_msg_id,
+    ...(plan?.firstAgentRun ? { agent_run: plan.firstAgentRun } : {}),
+  };
+  let result;
+  try {
+    result = await post(apiPath(`/conversations/${convId}/messages`), body);
+  } catch (error) {
+    plan?.settle(classifySendError(error));
+    throw error;
+  }
+  plan?.settle('ok');
+  firstReply?.settle('ok', result?.id || result?.message_id);
+  return result;
+}
+
 async function main() {
   const args = process.argv.slice(2);
-  if (args.length < 2) { usage(); process.exit(1); }
+  if (args.length === 1 || (args.length === 0 && process.stdin.isTTY)) {
+    usage();
+    process.exit(1);
+  }
 
-  const [endpoint, ...messageParts] = args;
-  const message = messageParts.join(' ');
+  let [endpoint, ...messageParts] = args;
+  let message = messageParts.join(' ');
+  let attachments;
+  try {
+    if (args.length === 0) {
+      const packet = parseOutboundPacket(fs.readFileSync(0, 'utf8'));
+      endpoint = packet.endpoint_id;
+      message = packet.content;
+      attachments = packet.attachments;
+    }
+    if (attachments) validateAttachedMessage(message);
+  } catch (e) {
+    console.error(JSON.stringify({ error: e.message }));
+    process.exit(1);
+  }
 
   // Smart-mode escape hatch: when formatInboundForC4 emits a <smart-mode>
   // block, the LLM may decide to stay silent by replying with the literal
@@ -290,18 +365,18 @@ async function main() {
     // surface. A body that fails to parse throws out of here into the catch
     // below — it is NEVER downgraded to sendText, because posting the raw JSON
     // as chat looks, to this agent, exactly like having sent it.
-    const structured = parseStructuredMessage(message);
-    const card = structured ? null : parseCardMessage(message);
+    const structured = attachments ? null : parseStructuredMessage(message);
+    const card = (attachments || structured) ? null : parseCardMessage(message);
     // A [MEDIA:…] message, its optional [MENTIONS] line included, is checked
     // here, before any upload; a malformed one throws (src/lib/media-message.js).
-    const media = (structured || card) ? null : parseMediaMessage(message);
+    const media = (attachments || structured || card) ? null : parseMediaMessage(message);
     // Plain text whose [MEDIA:…] tag starts a later line would go out as text
     // with the local path and no file: refused, nothing sent.
     // Likewise text with a line starting with [MENTIONS] (outside fenced code)
     // would mention nobody: refused, pointing to [STRUCTURED].
     // The MEDIA check runs first: when both are present, the root error is the
     // tag not on line 1 (the [MENTIONS] line is then just its line 2).
-    if (!structured && !card && !media) {
+    if (!attachments && !structured && !card && !media) {
       assertNoMisplacedMediaTag(message);
       assertNoMentionsWithoutMedia(message);
     }
@@ -313,7 +388,9 @@ async function main() {
       reacquire: ({ force }) => reacquireToken(process.env.COCO_ORG_ID, { force }),
     });
     let result;
-    if (structured) {
+    if (attachments) {
+      result = await sendAttachedMessage(ep, message, attachments);
+    } else if (structured) {
       // One POST, built like comm.send; a 401 is re-sent a bounded number of
       // times with the same client_msg_id (src/lib/auth-retry.js).
       result = await sendStructuredMessage(ep.conversationId, structured, {

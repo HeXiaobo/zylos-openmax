@@ -30,9 +30,10 @@ function startCaptureServer() {
   });
 }
 
-function runSend(port, endpoint, message) {
+function runSend(port, endpoint, message, packet) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [SEND_JS, endpoint, message], {
+    const args = packet ? [SEND_JS] : [SEND_JS, endpoint, message];
+    const child = spawn(process.execPath, args, {
       env: {
         ...process.env,
         HOME: tmpHome,
@@ -47,8 +48,130 @@ function runSend(port, endpoint, message) {
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
     child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(packet ? JSON.stringify(packet) : undefined);
   });
 }
+
+const outboundPacket = {
+  version: 1, c4_id: 123, channel: 'openmax', endpoint_id: 'conv-send-398|reply:102',
+  session_group: 'openmax', content: 'attachment caption',
+};
+
+function startUploadServer({ failAt, lostMessageResponses = 0 } = {}) {
+  const messages = [];
+  const prepared = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; });
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      let response;
+      if (req.url.endsWith('/uploads/prepare')) {
+        prepared.push(body);
+        response = { upload_token: String(prepared.length), instant_upload: true };
+      } else if (req.url.endsWith('/uploads/finalize')) {
+        if (Number(body.upload_token) === failAt) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { title: 'upload failed' } }));
+          return;
+        }
+        response = { artifact_id: `artifact-${body.upload_token}`, media_id: `media-${body.upload_token}` };
+      } else {
+        assert.match(req.url, /\/messages$/);
+        messages.push(body);
+        if (messages.length <= lostMessageResponses) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { title: 'response lost' } }));
+          return;
+        }
+        response = { id: '7400000000000000398' };
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(response));
+    });
+  });
+  return new Promise(resolve => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, messages, prepared, port: server.address().port }));
+  });
+}
+
+function fixture(kind, name) {
+  const source = path.join(tmpHome, `resolved-${name}`);
+  fs.writeFileSync(source, `bytes for ${name}`);
+  return { kind, path: source, name };
+}
+
+test('stdin version 1 without attachments preserves the text and quote', async t => {
+  const { server, port, posts } = await startCaptureServer();
+  t.after(() => server.close());
+  const result = await runSend(port, null, null, outboundPacket);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body.parent_id, '102');
+  assert.equal(posts[0].body.content.body.text, outboundPacket.content);
+});
+
+test('one image, mixed attachments, and ten files each produce one native message', async t => {
+  const image = fixture('image', 'image.png');
+  const file = fixture('file', 'document.txt');
+  const cases = [
+    { attachments: [image], type: 'IMAGE', content: outboundPacket.content },
+    { attachments: [image, file], type: 'FILE', content: outboundPacket.content },
+    { attachments: Array(10).fill(file), type: 'FILE', content: '' },
+  ];
+  for (const { attachments, type, content } of cases) {
+    const { server, port, messages, prepared } = await startUploadServer();
+    t.after(() => server.close());
+    const result = await runSend(port, null, null, { ...outboundPacket, attachments, content });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].type, type);
+    assert.equal(messages[0].parent_id, '102');
+    assert.equal(messages[0].content.body.text, content || undefined);
+    assert.deepEqual(prepared.map(entry => entry.filename), attachments.map(entry => entry.name));
+    assert.deepEqual(messages[0].content.attachments.map(({ file_name, artifact_id }) => [file_name, artifact_id]),
+      attachments.map(({ name }, index) => [name, `artifact-${index + 1}`]));
+  }
+});
+
+test('bad packet, path, or unsupported body fails before uploads or messages', async t => {
+  const { server, port, messages, prepared } = await startUploadServer();
+  t.after(() => server.close());
+  const file = fixture('file', 'document.txt');
+  const packets = [
+    [{ ...outboundPacket, version: 2 }, /version 1/],
+    [{ ...outboundPacket, c4_id: '9223372036854775808' }, /version 1/],
+    [{ ...outboundPacket, attachments: [] }, /1.10 attachments/],
+    [{ ...outboundPacket, attachments: Array(11).fill(file) }, /1.10 attachments/],
+    [{ ...outboundPacket, attachments: [{ ...file, name: 'dir/file' }] }, /name must be a file name/],
+    ...['relative', '/a//b', '/a/./b', '/a/../b', '/a/'].map(path =>
+      [{ ...outboundPacket, attachments: [{ ...file, path }] }, /normalized absolute path/]),
+    ...['ABC', 'a'.repeat(32)].map(id =>
+      [{ ...outboundPacket, attachments: [{ ...file, path: `/zylos/data/.c4-outbound/${id}/wrong.txt` }] }, /staged copy path/]),
+    [{ ...outboundPacket, attachments: [{ ...file, path: `${tmpHome}/missing` }] }, /ATTACHMENT_UNREADABLE/],
+    [{ ...outboundPacket, attachments: [{ ...file, path: tmpHome }] }, /ATTACHMENT_UNREADABLE/],
+    ...['[STRUCTURED]{"content":"hello","mentions":[]}', '[CARD]{}', '[SKIP]'].map(content =>
+      [{ ...outboundPacket, attachments: [file], content }, /without OpenMax message tags/]),
+    [{ ...outboundPacket, attachments: [file], content: 'a'.repeat(3001) }, /cannot be split/],
+  ];
+  for (const [packet, error] of packets) {
+    const result = await runSend(port, null, null, packet);
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, error);
+  }
+  assert.deepEqual(prepared, []);
+  assert.deepEqual(messages, []);
+});
+
+test('an upload failure after an earlier success prevents the message POST', async t => {
+  const { server, port, messages, prepared } = await startUploadServer({ failAt: 2 });
+  t.after(() => server.close());
+  const file = fixture('file', 'document.txt');
+  const result = await runSend(port, null, null, { ...outboundPacket, attachments: [file, file, file] });
+  assert.equal(result.code, 1, result.stdout);
+  assert.equal(prepared.length, 2);
+  assert.deepEqual(messages, []);
+});
 
 test('send.js sends `@name` in text as plain text: no mentions on any chunk (explicit mentions only, via [STRUCTURED])', async () => {
   const conv = 'conv-send-350';
@@ -491,6 +614,40 @@ function registerTurn(conv, src) {
 const replyOf = (src) => {
   try { return JSON.parse(fs.readFileSync(path.join(SKILLS_STATE_DIR, `${src}.reply`), 'utf8')).reply_message_id; } catch { return null; }
 };
+
+test('attached reply hashes every file in order and records metadata on the delivered message', async t => {
+  const conv = 'conv-1337-attachments';
+  writeMergedRuns(conv);
+  registerTurn(conv, SRC_A);
+  const { server, port, messages } = await startUploadServer({ lostMessageResponses: 2 });
+  t.after(() => server.close());
+  const image = fixture('image', 'first.png');
+  const file = fixture('file', 'second.txt');
+  const packet = {
+    ...outboundPacket, endpoint_id: `${conv}|reply:102|msg:${SRC_A}`, attachments: [image, file],
+  };
+
+  const first = await runSend(port, null, null, packet);
+  assert.equal(first.code, 1, first.stdout);
+  assert.equal(replyOf(SRC_A), null);
+  const send = await runSend(port, null, null, packet);
+  assert.equal(send.code, 1, send.stdout);
+  assert.equal(messages[1].client_msg_id, messages[0].client_msg_id);
+  assert.notEqual(messages[1].content.attachments[0].artifact_id, messages[0].content.attachments[0].artifact_id);
+  assert.equal(messages[1].agent_run.run_id, 'r_000013a0');
+  assert.equal(messages[1].parent_id, '102');
+  assert.equal(replyOf(SRC_A), null);
+
+  // Keep the second file's name, MIME and size so only its byte digest changes.
+  const fileSize = fs.statSync(file.path).size;
+  fs.writeFileSync(file.path, 'x'.repeat(fileSize));
+  const changed = await runSend(port, null, null, packet);
+  assert.equal(changed.code, 0, changed.stderr);
+  assert.notEqual(messages[2].client_msg_id, messages[1].client_msg_id);
+  assert.equal(messages[2].agent_run.run_id, 'r_000013a0');
+  assert.equal(messages[2].parent_id, '102');
+  assert.equal(replyOf(SRC_A), '7400000000000000398');
+});
 
 /** Answers POST …/messages with numeric ids 7400…01, 7400…02, …; `fail` lists 1-based send numbers that get 400. */
 function startNumericServer({ fail = [] } = {}) {

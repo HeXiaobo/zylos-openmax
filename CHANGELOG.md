@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- **Native C4 attachments.** OpenMax can send text and 1–10 files in one message. With `c4.delivery: stdin`, Core 1.0.0 and later deliver **all** outgoing OpenMax messages as stdin packets, including messages without attachments. Older Core versions still use argv.
 
 ### Fixed
 
