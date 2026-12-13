@@ -48,6 +48,7 @@
  */
 
 import fs from 'node:fs';
+import { coreScript, sendCoreNotice } from './core-scripts.js';
 import { isSandboxed, openmaxDataDir, postSandboxHost, zylosDir } from './sandbox.js';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -533,7 +534,7 @@ export async function refreshOwnerEndpoint({
   componentsDir = DEFAULT_COMPONENTS_DIR,
   sandboxed = isSandboxed(),
 } = {}) {
-  if (sandboxed) return null;
+  if (sandboxed || coreScript('c4-owner-notice.js')) return null;
   const fresh = selectOwnerDm(await readRows(dbPath), loadConfig, { componentsDir });
   if (fresh) {
     const entry = { channel: fresh.channel, endpoint: fresh.endpoint, source: fresh.source, at: fresh.at };
@@ -675,6 +676,7 @@ export async function handleImOwnerNotice(se, {
     return 'invalid';
   }
   inFlight.add(eventId); // synchronous claim before the first await
+  const script = coreScript('c4-owner-notice.js');
 
   const run = async () => {
     try {
@@ -691,7 +693,9 @@ export async function handleImOwnerNotice(se, {
       const attempt = dedup ? dedup.attempt(eventId) : 1;
       let status;
       let target = null;
-      if (sandboxed) {
+      if (script) {
+        status = await sendCoreNotice(script, text);
+      } else if (sandboxed) {
         status = await sendSandboxNotice(text, postHost);
       } else {
         try { target = await resolveEndpoint(); } catch (e) { warn(`[im-owner-notice] resolve endpoint: ${e.message}`); }

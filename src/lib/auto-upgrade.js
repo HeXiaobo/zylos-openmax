@@ -37,6 +37,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { coreScript, requestCoreUpgrade } from './core-scripts.js';
 import { isSandboxed, openmaxDataDir, postSandboxHost } from './sandbox.js';
 
 const execFileAsync = promisify(execFile);
@@ -460,6 +461,7 @@ export function formatUpgradeNotification(marker) {
  * and notify owners of the outcome.
  */
 export async function notifyUpgradeComplete(enabledOrgConfigs, postForOrgFn, apiPathFn) {
+  if (coreScript('upgrade-request.js')) return;
   if (isSandboxed()) return;
   const marker = readAndClearMarker();
   if (!marker) return;
@@ -792,14 +794,16 @@ export async function checkForUpdates(enabledOrgConfigs, postForOrgFn, apiPathFn
 } = {}) {
   // Guard against concurrent upgrades and clear any zombie upgrader left behind
   // by a crashed previous run (which also converts a stuck marker to failed).
-  if (!sandboxed && await upgradeInProgress(enabledOrgConfigs, postForOrgFn, apiPathFn)) {
+  const script = coreScript('upgrade-request.js');
+  const legacyHost = !script && !sandboxed;
+  if (legacyHost && await upgradeInProgress(enabledOrgConfigs, postForOrgFn, apiPathFn)) {
     log('upgrade in progress, skipping check');
     return;
   }
 
   // The executor may have written a terminal marker after the post-restart
   // startup already ran notifyUpgradeComplete. Pick it up here.
-  if (!sandboxed) await notifyUpgradeComplete(enabledOrgConfigs, postForOrgFn, apiPathFn);
+  if (legacyHost) await notifyUpgradeComplete(enabledOrgConfigs, postForOrgFn, apiPathFn);
 
   const current = readPkgVersion();
   log(`checking for updates (current: v${current})...`);
@@ -811,14 +815,25 @@ export async function checkForUpdates(enabledOrgConfigs, postForOrgFn, apiPathFn
     }
     const notifiedVersionPath = path.join(runtimeDir, 'upgrade-notified-version');
     if (compareSemver(current, latest.tag) >= 0) {
-      if (sandboxed) fs.rmSync(notifiedVersionPath, { force: true });
+      if (!legacyHost) fs.rmSync(notifiedVersionPath, { force: true });
       log(`up to date (latest: v${latest.tag})`);
       return;
     }
 
-    if (sandboxed) {
+    if (!legacyHost) {
       if (fs.existsSync(notifiedVersionPath) && fs.readFileSync(notifiedVersionPath, 'utf8').trim() === latest.tag) {
         log(`v${latest.tag}: host already notified, skipping upgrade request`);
+        return;
+      }
+      if (script) {
+        const { status, opId, code } = await requestCoreUpgrade(script);
+        const detail = opId ? ` (opId: ${opId})` : code ? ` (${code})` : '';
+        const logRequest = status === 'failed' && code !== 'UPGRADE_IN_PROGRESS' ? warn : log;
+        logRequest(`v${latest.tag}: Core upgrade request ${status}${detail}`);
+        if (status === 'accepted') {
+          fs.mkdirSync(runtimeDir, { recursive: true });
+          fs.writeFileSync(notifiedVersionPath, latest.tag);
+        }
         return;
       }
       const { status } = await postHost('/component/upgrade-request', {});

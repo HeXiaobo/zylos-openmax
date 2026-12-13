@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `CONNECT_SHOP_NOT_AUTHORIZED` (request signing): the error now passes through the server's detail instead of replacing it with a fixed "the user must re-authorize the connection" line. An active connection cannot be re-authorized; cws-connect 627da981 (!310) tells the merchant to create a new connection with the same seller account, grant it to the Agent and disconnect the old one. Without a server detail (the body has none) the fallback says the same. Found in TikTok Shop cross-border INT acceptance.
 
+### Changed
+
+- On Core versions with the owner notice script, platform owner notices on the host and in the sandbox go to `alert_target`. With the default or unset target, look in the pinned Dashboard Origin conversation instead of your most recent IM private chat.
+- When Core provides the upgrade request script, enable both the OpenMax schedule and Core automatic upgrades. In the OpenMax `config.json`, set `autoUpgrade.enabled` to `true` (the default is `false`), then restart OpenMax to load the schedule. In the Dashboard, open **Components & skills**, select OpenMax, turn on **Upgrade automatically** under **Sandbox profile**, and click **Save**. Owners can also run `zylos sandbox auto-upgrade openmax on` on the host or ask their Agent to enable it and confirm when prompted. The command also works for host components with sandboxing disabled. Core acknowledges the request when it starts or queues the upgrade. Core handles installation and attempts to notify the owner if the upgrade fails. Older Core versions retain their existing behavior.
+
 ## [2.41.0] - 2026-12-11
 
 ### Summary
