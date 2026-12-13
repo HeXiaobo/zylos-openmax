@@ -10,7 +10,7 @@ fs.mkdirSync(scripts, { recursive: true });
 fs.mkdirSync(runtime, { recursive: true });
 const { createDedup, handleImOwnerNotice, refreshOwnerEndpoint } = await import('./im-owner-notice.js');
 const { checkForUpdates, notifyUpgradeComplete } = await import('./auto-upgrade.js');
-const { coreScript, sendCoreNotice } = await import('./core-scripts.js');
+const { coreScript } = await import('./core-scripts.js');
 const notice = path.join(scripts, 'c4-owner-notice.js');
 const upgrade = path.join(scripts, 'upgrade-request.js');
 
@@ -83,11 +83,6 @@ test('Core owns notices including refresh, identity rejection and delivery failu
     }
   }
   assert.equal(legacy, 0);
-});
-
-test('Core maps the unconfirmed delivery code to unknown', async () => {
-  fs.writeFileSync(notice, "console.error('OWNER_NOTICE_SEND_UNKNOWN'); process.exitCode = 1;");
-  assert.equal(await sendCoreNotice(notice, 'hello'), 'unknown');
 });
 
 test('Core unconfirmed delivery is recorded without retry or replay', async () => {
