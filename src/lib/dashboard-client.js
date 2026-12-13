@@ -9,7 +9,7 @@
  * attaches it to its Dashboard reads. A 401 from a read triggers one
  * re-exchange + one retry.
  *
- * Key auto-provisioning (zero operator action on upgrade): when the client
+ * Legacy HTTP key auto-provisioning: when the client
  * has no working key — none configured and the dashboard demands auth
  * (a read answers 401), or the exchange itself returns 401 (invalid key) — it
  * self-provisions via the dashboard's local CLI
@@ -18,6 +18,7 @@
  * the `Key: zylos_ak_...` line from stdout, persists it into config.json
  * `metricsReport.dashboardApiKey` (via updateConfig, so the in-memory config
  * stays coherent), and proceeds with the normal exchange in the same read.
+ * Core decides whether the component may provision a key.
  * A manually configured key is always tried first. Auto-provision runs at
  * most ONCE per client (success or fail — no rotate-loops); if the CLI is
  * missing/fails/unparseable, or a provisioned key is still rejected, the
@@ -41,6 +42,7 @@
  */
 
 import fs from 'fs';
+import http from 'node:http';
 import path from 'path';
 import { execFile as execFileCb } from 'child_process';
 import { promisify } from 'util';
@@ -70,6 +72,93 @@ function persistKeyToConfig(key) {
   persistKeyToConfigSection('metricsReport')(key);
 }
 
+// Only the main service supplies this transport. Core checks the component
+// on each new connection, so all Dashboard callers share its keep-alive pool.
+export function createDashboardSocket({
+  socketPath = path.join(zylosDir(), 'sock/dashboard.sock'),
+  component = process.env.ZYLOS_COMPONENT || 'openmax',
+  notify = () => {},
+  warn = () => {},
+} = {}) {
+  const agent = new http.Agent({ keepAlive: true });
+  function available() {
+    return fs.statSync(socketPath, { throwIfNoEntry: false }) !== undefined;
+  }
+
+  async function request(method, pathname, body, timeout, allowPeerFallback = false) {
+    const signal = AbortSignal.timeout(timeout);
+    const res = await new Promise((resolve, reject) => {
+      const req = http.request({
+        socketPath, agent, method, path: pathname, signal,
+        headers: {
+          'X-Zylos-Component': component,
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
+      }, resolve);
+      req.on('error', reject);
+      req.end(body);
+    });
+    const chunks = [];
+    for await (const chunk of res) chunks.push(chunk);
+    const bytes = Buffer.concat(chunks);
+    if (allowPeerFallback && res.statusCode === 403) {
+      let error;
+      try { error = JSON.parse(bytes.toString()).error; } catch { /* preserve non-JSON refusals */ }
+      if (error?.code === 'COMPONENT_PEER_MISMATCH') return null;
+    }
+    return new Response([204, 205, 304].includes(res.statusCode) ? null : bytes, {
+      status: res.statusCode, headers: res.headers,
+    });
+  }
+  let schedules = false;
+  let groups = false;
+  let notified = false;
+  let warnedUnsupported = false;
+  let warnedRefreshFailure = false;
+  let pending;
+  async function refresh() {
+    const res = await request('GET', '/api/host/grants', undefined, DASHBOARD_FETCH_TIMEOUT_MS);
+    if (res?.status === 404 || (res?.status === 403 && (await res.json()).error?.code === 'API_NOT_REGISTERED')) {
+      schedules = groups = false;
+      if (!warnedUnsupported) {
+        warnedUnsupported = true;
+        warn('Dashboard grants endpoint is unavailable on this Core');
+      }
+      return;
+    }
+    if (res?.status !== 200) throw new Error('grants unavailable');
+    const grants = (await res.json()).dashboardApi;
+    if (!Array.isArray(grants)) throw new Error('invalid grants');
+    warnedRefreshFailure = false;
+    const full = action => grants.some(g => g?.action === action && g.scope?.channel === '*');
+    const read = full('groups.read');
+    const control = full('groups.control');
+    const settings = grants.some(g => g?.action === 'groups.settings' && g.scope == null);
+    schedules = full('schedules.read');
+    groups = read && control && settings;
+    if (!notified && !schedules && !read && !control && !settings) {
+      notified = true;
+      void Promise.resolve().then(() => notify({
+        event_id: 'openmax-dashboard-grants-v1',
+        text: '如需通过 Dashboard 上报任务清单和按会话设置模型，请在支持组件完全访问的 Core 中打开 openmax 权限，'
+          + '为 schedules.read、groups.read、groups.control 选择所有频道，并勾选 groups.settings。',
+      })).catch(() => warn('Dashboard grant notice failed'));
+    }
+  }
+  function refreshGrants() {
+    pending ??= refresh().catch(() => {
+      schedules = groups = false;
+      if (!warnedRefreshFailure) {
+        warnedRefreshFailure = true;
+        warn('Dashboard grants unavailable');
+      }
+    }).finally(() => { pending = undefined; });
+    return pending;
+  }
+  return { available, request, refreshGrants,
+    canReadSchedules: () => schedules, canLaunchGroups: () => groups };
+}
+
 /** A persister writing the key to `config[section].dashboardApiKey`. */
 export function persistKeyToConfigSection(section) {
   return (key) => updateConfig((cfg) => {
@@ -95,6 +184,7 @@ export function createDashboardClient({
   warn,
   dashboardApiKey = '',
   sandboxed = isSandboxed(),
+  dashboardSocket = null,
   fetch = globalThis.fetch,
   now = Date.now,
   execFile = realExecFile,
@@ -108,6 +198,10 @@ export function createDashboardClient({
   configKey = 'metricsReport.dashboardApiKey',
 } = {}) {
   let apiKey = dashboardApiKey;       // may be replaced by an auto-provisioned key
+  const useSocket = () => !sandboxed && dashboardSocket?.available();
+  async function refreshGrants() {
+    if (useSocket()) await dashboardSocket.refreshGrants();
+  }
   let provisionAttempted = false;     // auto-provision runs at most once per client
   let provisionPromise = null;        // serialize overlapping reads onto one attempt
   let authQuiet = false;              // unrecoverable auth state — warned once, quiet until restart
@@ -255,6 +349,17 @@ export function createDashboardClient({
         ...init, redirect: 'error', ...(body === undefined ? {} : { headers: jsonHeaders }),
       }, { readBody });
     }
+    const groupRequest = keyName === 'openmax-groups';
+    const scheduleRequest = /^\/api\/schedules(?:[/?]|$)/.test(pathname);
+    if (groupRequest) await refreshGrants();
+    if (useSocket()) {
+      if (groupRequest ? dashboardSocket.canLaunchGroups() : !scheduleRequest || dashboardSocket.canReadSchedules()) {
+        const response = await dashboardSocket.request(method, pathname, init.body, fetchTimeoutMs,
+          groupRequest || scheduleRequest);
+        if (response) return response;
+      }
+      if (authQuiet) return null;
+    }
     const get = (token) => fetchWithTimeout(`http://127.0.0.1:${port}${pathname}`, {
       ...init,
       headers: { ...jsonHeaders, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -277,5 +382,6 @@ export function createDashboardClient({
     return res;
   }
 
-  return { get: dashboardGet, request: dashboardRequest, isQuiet: () => authQuiet };
+  return { get: dashboardGet, request: dashboardRequest, refreshGrants,
+    isQuiet: () => authQuiet && !useSocket() };
 }
