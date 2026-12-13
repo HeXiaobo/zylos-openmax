@@ -52,6 +52,8 @@ import { isSandboxed, zylosDir } from './sandbox.js';
 import { SANDBOX_DASHBOARD_PORT } from './dashboard-address.js';
 export const DASHBOARD_FETCH_TIMEOUT_MS = 5000;
 const TOKEN_EXPIRY_MARGIN_MS = 30_000;
+let warnedSocketConnection = false;
+let warnedSocketPeerMismatch = false;
 
 // Dashboard-local API-key CLI (same machine/user — reads/writes the dashboard
 // store directly, no HTTP auth involved). Overridable via `apiKeyCliPath` for
@@ -85,7 +87,7 @@ export function createDashboardSocket({
     return fs.statSync(socketPath, { throwIfNoEntry: false }) !== undefined;
   }
 
-  async function request(method, pathname, body, timeout, allowPeerFallback = false) {
+  async function request(method, pathname, body, timeout, peerFallbackKind) {
     const signal = AbortSignal.timeout(timeout);
     const res = await new Promise((resolve, reject) => {
       const req = http.request({
@@ -97,14 +99,29 @@ export function createDashboardSocket({
       }, resolve);
       req.on('error', reject);
       req.end(body);
+    }).catch(error => {
+      // A failed connect cannot have delivered a group write to Core.
+      if (error.syscall !== 'connect' || !['ECONNREFUSED', 'ENOENT'].includes(error.code)) throw error;
+      if (!warnedSocketConnection) {
+        warnedSocketConnection = true;
+        warn(`Dashboard socket connection failed (${error.code}); falling back to legacy HTTP`);
+      }
+      return null;
     });
+    if (res === null) return null;
     const chunks = [];
     for await (const chunk of res) chunks.push(chunk);
     const bytes = Buffer.concat(chunks);
-    if (allowPeerFallback && res.statusCode === 403) {
+    if (peerFallbackKind && res.statusCode === 403) {
       let error;
       try { error = JSON.parse(bytes.toString()).error; } catch { /* preserve non-JSON refusals */ }
-      if (error?.code === 'COMPONENT_PEER_MISMATCH') return null;
+      if (error?.code === 'COMPONENT_PEER_MISMATCH') {
+        if (!warnedSocketPeerMismatch) {
+          warnedSocketPeerMismatch = true;
+          warn(`Dashboard socket peer verification failed (COMPONENT_PEER_MISMATCH) for ${peerFallbackKind}; falling back to legacy HTTP`);
+        }
+        return null;
+      }
     }
     return new Response([204, 205, 304].includes(res.statusCode) ? null : bytes, {
       status: res.statusCode, headers: res.headers,
@@ -118,6 +135,10 @@ export function createDashboardSocket({
   let pending;
   async function refresh() {
     const res = await request('GET', '/api/host/grants', undefined, DASHBOARD_FETCH_TIMEOUT_MS);
+    if (res === null) {
+      schedules = groups = false;
+      return;
+    }
     if (res?.status === 404 || (res?.status === 403 && (await res.json()).error?.code === 'API_NOT_REGISTERED')) {
       schedules = groups = false;
       if (!warnedUnsupported) {
@@ -354,8 +375,9 @@ export function createDashboardClient({
     if (groupRequest) await refreshGrants();
     if (useSocket()) {
       if (groupRequest ? dashboardSocket.canLaunchGroups() : !scheduleRequest || dashboardSocket.canReadSchedules()) {
+        const peerFallbackKind = groupRequest ? 'groups' : scheduleRequest ? 'schedules' : undefined;
         const response = await dashboardSocket.request(method, pathname, init.body, fetchTimeoutMs,
-          groupRequest || scheduleRequest);
+          peerFallbackKind);
         if (response) return response;
       }
       if (authQuiet) return null;
