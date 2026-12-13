@@ -149,7 +149,7 @@ test('bad packet, path, or unsupported body fails before uploads or messages', a
     ...['ABC', 'a'.repeat(32)].map(id =>
       [{ ...outboundPacket, attachments: [{ ...file, path: `/zylos/data/.c4-outbound/${id}/wrong.txt` }] }, /staged copy path/]),
     [{ ...outboundPacket, attachments: [{ ...file, path: `${tmpHome}/missing` }] }, /ATTACHMENT_UNREADABLE/],
-    [{ ...outboundPacket, attachments: [{ ...file, path: tmpHome }] }, /ATTACHMENT_UNREADABLE/],
+    [{ ...outboundPacket, attachments: [file, { ...file, path: tmpHome }] }, /ATTACHMENT_UNREADABLE/],
     ...['[STRUCTURED]{"content":"hello","mentions":[]}', '[CARD]{}', '[SKIP]'].map(content =>
       [{ ...outboundPacket, attachments: [file], content }, /without OpenMax message tags/]),
     [{ ...outboundPacket, attachments: [file], content: 'a'.repeat(3001) }, /cannot be split/],
@@ -183,6 +183,7 @@ test('an attachment at 2 GiB exceeds the readFile limit and stops the batch befo
   t.after(() => server.close());
   const file = fixture('file', 'small.txt');
   const oversized = fixture('file', 'oversized.bin');
+  t.after(() => fs.rmSync(oversized.path, { force: true }));
   fs.truncateSync(oversized.path, 2 ** 31);
   const result = await runSend(port, null, null, { ...outboundPacket, attachments: [file, oversized] });
   assert.equal(result.code, 1, result.stdout);
