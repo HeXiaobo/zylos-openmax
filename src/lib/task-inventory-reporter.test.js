@@ -57,6 +57,15 @@ function fakeDashboard(state) {
 
 const listBody = (items, over = {}) => ({ items, nextCursor: null, total: items.length, available: true, tz: 'Asia/Singapore', ...over });
 
+test('only older Core may read scheduler DB after Dashboard failure', async () => {
+  for (const version of ['1.0.5', '1.1.0-beta.1', '1.1.0', '1.2.0']) {
+    const h = collectorWith({ quiet: true }, { coreVersion: () => version });
+    const body = await h.collector.collect();
+    assert.equal(body.sources[0].state, 'failed');
+    assert.equal(h.db.calls, version === '1.0.5' ? 1 : 0);
+  }
+});
+
 function collectorWith(state, over = {}) {
   const dash = fakeDashboard(state);
   const warns = [];
@@ -66,6 +75,7 @@ function collectorWith(state, over = {}) {
   const db = { result: { state: 'failed', error: 'no database in this test' }, calls: 0 };
   const collector = createTaskInventoryCollector({
     dashboardClient: dash.client,
+    coreVersion: () => '1.0.5',
     warn: (m) => warns.push(m),
     now: () => clock.t,
     getDashboardPort: () => 3470,

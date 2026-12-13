@@ -357,6 +357,7 @@ export function createMetricsReporter(activeOrgConfigs, {
   }
 
   return async function reportMetrics() {
+    await dashboard.refreshGrants?.();
     const payload = await currentPayload();
     if (!payload) return;
 

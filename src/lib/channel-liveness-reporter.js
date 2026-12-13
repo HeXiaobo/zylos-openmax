@@ -210,6 +210,7 @@ export function createChannelLivenessReporter(activeOrgConfigs, {
   }
 
   return async function reportChannelLiveness() {
+    await dashboardClient?.refreshGrants?.();
     try {
       // Endpoint-absent backoff: once the endpoint has consistently 404'd we
       // STOP calling it (not just muting our own warn) — the HTTP client logs
