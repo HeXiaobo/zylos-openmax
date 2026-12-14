@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { FAKE_KEY, ROOT, VALID_ENV, baseEnv, tmpHome } from './test-support/helpers.js';
 import { fakeCursor, marketHarness, startFakeMarket } from './test-support/fake/market.js';
 import { AGENT, ORG, U } from './test-support/fake/pull.js';
-import { fakeZylos, writeSlotHooks } from './test-support/fake/zylos.js';
+import { fakeZylos, setFakeCoreVersion } from './test-support/fake/zylos.js';
 import { attachSupervisorIpc, buildTasks, createRuntime, finishPendingSetup, main, passesGuard, revocationEnforcer } from './app.js';
 import { GUARD_FILE } from './guard.js';
 import { EXIT_GUARDED, SETUP_PENDING_FILE } from './config.js';
@@ -452,8 +452,7 @@ test('main finishes the deferred market setup once the guard passes, before taki
 });
 
 test('finishPendingSetup: nothing pending is a no-op; a pending setup runs the real hook code, keeps the file while a step fails and clears it once the setup completes (cws-marketplace #158)', async () => {
-  // A zylos dir with openmax installed but no shard registry yet: the real shard step fails (returns false).
-  const zylosDir = fakeZylos({ registry: false });
+  const zylosDir = fakeZylos({ version: '1.0.5', registry: false });
   const home = path.dirname(zylosDir);
   const dataDir = path.join(zylosDir, 'components', 'openmax', 'market');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -466,10 +465,10 @@ test('finishPendingSetup: nothing pending is a no-op; a pending setup runs the r
   assert.equal(fs.existsSync(path.join(dataDir, SETUP_PENDING_FILE)), true, 'kept for the next start');
   assert.ok(logger.lines.some(([l, m]) => l === 'warn' && /deferred setup not finished \(incomplete\)/.test(m)), JSON.stringify(logger.lines));
   for (const name of ['expert-builder', 'skill-builder']) assert.ok(fs.existsSync(path.join(zylosDir, '.claude', 'skills', name, 'SKILL.md')), name);
-  // Next start, with the registry and the slot hooks in place: the setup completes and the file goes.
-  fs.writeFileSync(path.join(zylosDir, '.claude', 'skills', 'activity-monitor', 'scripts', 'shard-registry.js'), '');
-  writeSlotHooks(zylosDir);
+  // With manifest-capable Core, the next start completes the deferred setup.
+  setFakeCoreVersion(zylosDir, '1.1.0');
   assert.equal(await finishPendingSetup({ dataDir, logger, env }), 'done');
   assert.equal(fs.existsSync(path.join(dataDir, SETUP_PENDING_FILE)), false);
+  assert.equal(fs.existsSync(path.join(zylosDir, '.zylos', 'shards.d')), false);
   assert.ok(logger.lines.some(([l, m]) => l === 'info' && /finishing the market setup deferred/.test(m)));
 });

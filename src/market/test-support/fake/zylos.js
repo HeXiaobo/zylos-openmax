@@ -3,7 +3,12 @@ import path from 'node:path';
 import { ROOT, tmpHome } from '../helpers.js';
 
 export function setFakeCoreVersion(zylosDir, version) {
-  fs.writeFileSync(path.join(zylosDir, 'core', 'package.json'), JSON.stringify({ name: 'zylos', version }));
+  const packageRoot = path.join(zylosDir, 'core');
+  const recordDir = path.join(zylosDir, '.claude', 'skills', 'comm-bridge', '.zylos');
+  fs.mkdirSync(packageRoot, { recursive: true });
+  fs.mkdirSync(recordDir, { recursive: true });
+  fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ name: 'zylos', version }));
+  fs.writeFileSync(path.join(recordDir, 'core-package.json'), JSON.stringify({ v: 1, packageRoot }));
 }
 
 // What the zylos hook sync writes for the four slot shards into the hook file of `runtime`.
@@ -24,12 +29,7 @@ export function fakeZylos({ installed = true, registry = true, hooks = false, ve
   if (registry) fs.writeFileSync(path.join(skills, 'activity-monitor', 'scripts', 'shard-registry.js'), '');
   // The openmax repo root (ROOT is its src/market) stands in for the installed openmax skill.
   if (installed) fs.symlinkSync(path.resolve(ROOT, '..', '..'), path.join(skills, 'openmax'));
-  const packageRoot = path.join(z, 'core');
-  const recordDir = path.join(skills, 'comm-bridge', '.zylos');
-  fs.mkdirSync(packageRoot, { recursive: true });
-  fs.mkdirSync(recordDir, { recursive: true });
   setFakeCoreVersion(z, version);
-  fs.writeFileSync(path.join(recordDir, 'core-package.json'), JSON.stringify({ v: 1, packageRoot }));
   if (hooks) writeSlotHooks(z);
   return z;
 }

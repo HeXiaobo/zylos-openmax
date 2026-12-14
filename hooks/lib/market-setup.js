@@ -40,7 +40,6 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { installShards } from '../../src/market/hooks/lib/shards.js';
-import { MIN_SHARD_CORE_VERSION } from '../../src/market/shards.js';
 import { provisionDashboardKey } from '../../src/market/hooks/lib/dashboard-key.js';
 import { installBuiltinSkills, recordBuiltinSkip, removeBuiltinSkills } from '../../src/market/hooks/lib/builtin-skills.js';
 import { preUninstall } from '../../src/market/hooks/lib/uninstall.js';
@@ -114,7 +113,6 @@ export async function setupMarket({
   error = console.error,
 } = {}) {
   try {
-    log(`${PREFIX} this OpenMax release requires Core ${MIN_SHARD_CORE_VERSION} or later. Upgrade Core before OpenMax.`);
     if (marketMode(zylosDir) === 'off') {
       log(`${PREFIX} market.mode is off; builtin skills, template shards and Dashboard key not set up`);
       builtinSkip({ dataDir, state: 'skipped-module-off', log, error });

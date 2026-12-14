@@ -25,7 +25,7 @@ import { writeConfig } from '../market/config.js';
 import { lockDataDir, lockHolderInfo, LOCK_KIND } from '../market/state.js';
 import { readGuard } from '../market/guard.js';
 import { VALID_ENV, tmpHome, delay, within } from '../market/test-support/helpers.js';
-import { writeSlotHooks } from '../market/test-support/fake/zylos.js';
+import { setFakeCoreVersion } from '../market/test-support/fake/zylos.js';
 
 const SUPERVISOR_URL = pathToFileURL(path.join(import.meta.dirname, 'market-supervisor.js')).href;
 
@@ -184,9 +184,8 @@ test('child SIGKILL: the lock it leaves behind is taken over by the restarted mo
 // cws-marketplace #158: openmax is upgraded while the standalone om-marketplace-client is installed, then the client is
 // removed. The real upgrade hook (hooks/lib/market-setup.js) runs as its own process; the module is the real one under
 // the supervisor. PATH is empty so neither pm2 nor the zylos hook sync can be reached from the sandbox (the pm2 check
-// is skipped). At first the sandbox has no shard registry, so the module's attempt at the deferred setup fails at the
-// shard step and the pending file stays; after the registry and the slot hooks are in place, the next start (a new
-// supervisor, as after `pm2 restart zylos-openmax`) finishes it.
+// is skipped). Without a Core version record, the shard step fails and the pending file stays. After Core 1.1.0 is
+// recorded, the next start finishes setup using the manifest.
 test('standalone client installed at upgrade, then removed: built-in skills land at once, the guard re-check starts the module, a failed deferred setup is kept and the next start finishes it (cws-marketplace #158)', async (t) => {
   const { dataDir, env: base } = sandbox();
   const env = { ...base, PATH: '' };
@@ -221,12 +220,9 @@ test('standalone client installed at upgrade, then removed: built-in skills land
   assert.equal(fs.existsSync(path.join(dataDir, 'setup-pending.json')), true, 'failed deferred setup kept for the next start');
   await within(sup.stop(), 5000, 'sup.stop');
 
-  // The shard registry and openmax under the skills directory, and the slot hooks as after a hook sync.
   const skills = path.join(zylosDir, '.claude', 'skills');
-  fs.mkdirSync(path.join(skills, 'activity-monitor', 'scripts'), { recursive: true });
-  fs.writeFileSync(path.join(skills, 'activity-monitor', 'scripts', 'shard-registry.js'), '');
+  setFakeCoreVersion(zylosDir, '1.1.0');
   fs.symlinkSync(path.join(import.meta.dirname, '..', '..'), path.join(skills, 'openmax'));
-  writeSlotHooks(zylosDir);
   const again = supervisor(env, { guardRecheckMs: 300 });
   t.after(() => again.stop());
   again.start();
@@ -234,6 +230,11 @@ test('standalone client installed at upgrade, then removed: built-in skills land
   await holdsLock(dataDir, pid2, 'the restarted module runs');
   await until(() => !fs.existsSync(path.join(dataDir, 'setup-pending.json')), 10_000, 'deferred setup done at the next start');
   assert.ok(again.lines.some((l) => /finishing the market setup deferred/.test(l)), again.lines.join('\n'));
-  assert.ok(fs.existsSync(path.join(zylosDir, '.zylos', 'shards.d', 'market-template-1.json')), 'shard declarations written');
+  const manifest = fs.readFileSync(path.join(skills, 'openmax', 'SKILL.md'), 'utf8');
+  const shards = manifest.match(/^  session_start_shards:\n((?:    - .*\n)+)/m)?.[1] ?? '';
+  for (const n of [1, 2, 3, 4]) {
+    assert.match(shards, new RegExp(`name: market-template-${n},.*entry: src/market/shards/session-start-${n}\\.js`));
+  }
+  assert.equal(fs.existsSync(path.join(zylosDir, '.zylos', 'shards.d')), false);
   await within(again.stop(), 5000, 'again.stop');
 });
