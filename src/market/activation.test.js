@@ -531,10 +531,21 @@ test('welcome: an Agent idle 30 s with no open turn is asked at once and the mes
   assert.equal(a.isPending(A2), false);
 });
 
+test('welcome: a just hired Agent idle 0 s (a turn just ended, none open, no tool running) is asked at once, without the 30 s wait', async (t) => {
+  const f = await harness(t);
+  const a = f.make();
+  written(f, a);
+  f.status({ idle_seconds: 0 });
+  assert.equal(await a.welcome(A1), f.clock.t + WELCOME_MAX_HOLD_MS);
+  assert.equal(f.controls.length, 1);
+  assert.equal(f.state.read('activation', null).welcome_requests.length, 1);
+});
+
 for (const [name, over, opts] of [
-  ['idle under 30 s', { idle_seconds: 29 }],
   ['busy', { state: 'busy' }],
-  ['an open turn', {}, { turn: () => true }],
+  ['busy, idle 0 s', { state: 'busy', idle_seconds: 0 }],
+  ['a tool running', { active_tools: 1, idle_seconds: 0 }],
+  ['an open turn', { idle_seconds: 0 }, { turn: () => true }],
 ]) {
   test(`welcome: ${name} means no request now; the message is held until the template is in a session`, async (t) => {
     const f = await harness(t, opts);

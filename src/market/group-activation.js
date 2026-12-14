@@ -20,6 +20,10 @@ export const CONFIRM_WAIT_MS = 5 * 60 * 1000;
 // How often a held starter message looks at its group's marker, and how often its group is checked for a restart.
 export const WELCOME_POLL_MS = 2000;
 export const DM_RESTART_CHECK_MS = 5000;
+// The DM group of a held starter message (a just hired Agent) is restarted with no idle time required: it must still be
+// idle with no tool running and nothing blocked or queued (requestBlocker), so no turn is cut into. Other groups keep
+// RESTART_IDLE_MIN_SECONDS.
+export const HIRE_IDLE_SECONDS = 0;
 export const WELCOME_LIST_WAIT_MS = 5000;
 // A partial running-groups list is read again at each tick for this long after the event. A list that could not be read
 // (other than for an unusable Dashboard) is read again at each tick for RETRY_WINDOW_MS after the event started.
@@ -195,7 +199,7 @@ export function createGroupActivation({
   // even if its answer did not say so: its session started after T); restarted once its detail shows it idle
   // (requestBlocker); otherwise kept for the next check. A group waiting for the retry of a restart is not checked
   // before its next try.
-  async function step(ev, id) {
+  async function step(ev, id, minIdle) {
     if (inflight.has(id) || !ev.targets.has(id)) return;
     const tr = ev.tries.get(id);
     if (tr?.nextAt && now() < tr.nextAt) return;
@@ -226,7 +230,7 @@ export function createGroupActivation({
         logger.info(`activation: ${subj} runs another session than the restart sent at ${iso(last.seenAt)} was for; not restarted again`);
         return drop(ev, id, 'renewed');
       }
-      const blocker = requestBlocker(g);
+      const blocker = requestBlocker(g, minIdle === undefined ? undefined : { minIdle });
       if (blocker) {
         ev.outcomes.set(id, `waiting_${blocker}`);
         return undefined;
@@ -263,13 +267,13 @@ export function createGroupActivation({
     }
   }
 
-  // Checks the event's targets (only one when given). Stops at a Dashboard that cannot be used: 'unavailable', the
-  // targets kept for a later check.
-  async function checkTargets(ev, only = null) {
+  // Checks the event's targets (only one when given, with its own minIdle). Stops at a Dashboard that cannot be used:
+  // 'unavailable', the targets kept for a later check.
+  async function checkTargets(ev, only = null, minIdle = undefined) {
     try {
       for (const id of only ? [only] : [...ev.targets.keys()]) {
         try {
-          await step(ev, id);
+          await step(ev, id, minIdle);
         } catch (err) {
           if (credentialUnavailable(err)) {
             degrade(ev, err);
@@ -517,7 +521,8 @@ export function createGroupActivation({
         return null;
       }
       if (confirmedIn(group, ev) || (listed && !(await dmRunning(ev, group)))) return null;
-      const hold = { group, ev, deadline: now() + CONFIRM_WAIT_MS, checkedAt: now(), running: listed ? true : null };
+      // checkedAt in the past: its group is checked at the next holdTick, not DM_RESTART_CHECK_MS later.
+      const hold = { group, ev, deadline: now() + CONFIRM_WAIT_MS, checkedAt: now() - DM_RESTART_CHECK_MS, running: listed ? true : null };
       holds.set(adoptionId, hold);
       logger.info(`activation: starter message of ${tag(ev)} waits until group ${group} has the template`
         + `${listed ? '' : ' (running session groups not listed yet)'}`);
@@ -571,7 +576,7 @@ export function createGroupActivation({
         if (!h.ev.targets.has(h.group) || now() - h.checkedAt < DM_RESTART_CHECK_MS) continue;
         h.checkedAt = now();
         try {
-          await checkTargets(h.ev, h.group);
+          await checkTargets(h.ev, h.group, HIRE_IDLE_SECONDS);
         } catch (err) {
           logger.warn(`activation: DM group ${h.group} check failed (${err.message})`);
         }

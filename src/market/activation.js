@@ -19,6 +19,10 @@ export const ACTIVATION_CHECK_MS = 30 * 1000;
 export const IDLE_MIN_SECONDS = 300;
 // Idle time enough to ask for a session at once when a starter message waits on the write.
 export const QUICK_IDLE_SECONDS = 30;
+// Idle time enough, at the hire itself, to ask for a session at once for the starter message of a just hired Agent: none.
+// The runtime must still be idle with no tool running, healthy, and no OpenMax turn open (idleState), so no turn is cut
+// into; only the wait for 30 s of idle time is skipped.
+export const HIRE_IDLE_SECONDS = 0;
 // An older status file says nothing about the runtime now.
 export const STATUS_MAX_AGE_MS = 60 * 1000;
 export const REQUEST_COOLDOWN_MS = 30 * 60 * 1000;
@@ -726,9 +730,9 @@ export function createActivation({
     },
     // For a starter message of a just written adoption; returns the time the message may wait until, or null to send it
     // as before. The message is held until the record is confirmed (WELCOME_MAX_HOLD_MS at most), so it never comes
-    // before the template is in a session. A request still in flight is joined. Otherwise, when the Agent has been idle
-    // QUICK_IDLE_SECONDS with no open turn, a new session is requested at once on the starter budget, not the automatic
-    // one. When the Agent is busy, the budget does not allow it (WELCOME_REQUEST_INTERVAL_MS since the last one, or
+    // before the template is in a session. A request still in flight is joined. Otherwise, when the Agent is idle with no
+    // tool running and no open turn (HIRE_IDLE_SECONDS: no idle time needed), a new session is requested at once on the
+    // starter budget, not the automatic one. When the Agent is busy, the budget does not allow it (WELCOME_REQUEST_INTERVAL_MS since the last one, or
     // DAILY_WELCOME_REQUESTS reached), or a joined request brings no session within CONFIRM_WAIT_MS, the check asks for
     // the session once the Agent is idle and a rule allows it. When the runtime or turn state cannot be read, or the
     // enqueue was refused, no session could be asked for, so the message is not held.
@@ -747,7 +751,7 @@ export function createActivation({
       refundApiError(p);
       let st = 'joined';
       if (!inFlight(read().pending)) {
-        st = await idleState(QUICK_IDLE_SECONDS);
+        st = await idleState(HIRE_IDLE_SECONDS);
         if (st === 'unknown') return null;
         if (st === 'idle') {
           const r = await request('starter message', 'welcome');
