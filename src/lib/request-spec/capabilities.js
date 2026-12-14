@@ -14,17 +14,28 @@ export const REQUEST_SPEC_VERSION_CAPABILITY = 'request_spec.v1';
 
 /**
  * The plugin signs multipart_form request_spec actions of a connection that
- * requires request signing (direct-exec.js sendSignedMultipart). Optional in a
+ * requires request signing (direct-exec.js sendSignedUpload). Optional in a
  * spec's `requires` (only with encoding multipart_form): a catalog lists it on
  * an upload action of a signing connector so cws-connect hides that action
  * from plugin builds that would refuse it (422 request_signing_unsupported_path).
  */
 export const REQUEST_SIGNING_MULTIPART_CAPABILITY = 'request_signing_multipart';
 
+/**
+ * The plugin signs `media` (raw file bytes as the body) request_spec actions
+ * of a connection that requires request signing (direct-exec.js
+ * sendSignedUpload): /sign gets the URL + Content-Type and NO body, the
+ * assembled bytes are sent unchanged. Optional in a spec's `requires` (only
+ * with encoding media): a catalog lists it on a raw-bytes upload of a signing
+ * connector (e.g. Xero attachments) so cws-connect hides that action from
+ * plugin builds that would refuse it.
+ */
+export const REQUEST_SIGNING_MEDIA_CAPABILITY = 'request_signing_media';
+
 /** Feature capabilities a request_spec may list in `requires`. */
 export const FEATURE_CAPABILITIES = Object.freeze([
   'body_template', 'prefetch', 'file_source', 'file_upload', 'resumable_upload', 'batch',
-  REQUEST_SIGNING_MULTIPART_CAPABILITY,
+  REQUEST_SIGNING_MULTIPART_CAPABILITY, REQUEST_SIGNING_MEDIA_CAPABILITY,
 ]);
 
 /** Everything this plugin build supports (spec marker + features). */

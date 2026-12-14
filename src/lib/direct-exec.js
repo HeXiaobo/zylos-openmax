@@ -1839,10 +1839,10 @@ async function invokeRequestSpec({ orgId, connId, actionDef, params, catalog, an
     // ⑤ URL / query / headers / auth — the unchanged assembly.
     const first = base(actionDef, params);
     const origin = originOfUrl(first.url);
-    // A signed multipart send audits only method + host + path + status
-    // (signAndSend), like every request of a signing connection.
-    const signMultipart = encoding === 'multipart_form' && !!requestSigningOf(getCred());
-    if (!signMultipart) audit(`[conn.direct] → ${first.method} ${actionDef.url_template} (request_spec ${encoding}) origin=${origin} params: ${summarizeParams(params, files)}${Object.keys(files).length ? ` files: ${summarizeFiles(files)}` : ''}`);
+    // A signed upload (multipart_form / media) audits only method + host +
+    // path + status (signAndSend), like every request of a signing connection.
+    const signUpload = SIGNABLE_UPLOAD_ENCODINGS.has(encoding) && !!requestSigningOf(getCred());
+    if (!signUpload) audit(`[conn.direct] → ${first.method} ${actionDef.url_template} (request_spec ${encoding}) origin=${origin} params: ${summarizeParams(params, files)}${Object.keys(files).length ? ` files: ${summarizeFiles(files)}` : ''}`);
 
     const rfcOpts = deps.rfc822Options || {};
     const ctx = { params, prefetch, files, rfc822: (fields) => buildRfc822(fields, rfcOpts) };
@@ -1901,8 +1901,8 @@ async function invokeRequestSpec({ orgId, connId, actionDef, params, catalog, an
       const value = spec.body === undefined ? undefined : evalNode(spec.body);
       encoded = ENCODERS[encoding].encode({ value });
     }
-    if (signMultipart) {
-      return await sendSignedMultipart({
+    if (signUpload) {
+      return await sendSignedUpload({
         orgId, connId, actionDef, params, catalog, hostCtx, getCred, encoded, base, fetchReq, refresh,
       }, deps);
     }
@@ -1917,20 +1917,22 @@ async function invokeRequestSpec({ orgId, connId, actionDef, params, catalog, an
 }
 
 /**
- * multipart_form request_spec on a connection that requires signing. The body
- * is assembled ONCE by the caller (`encoded`: bytes + Content-Type with the
- * fixed boundary); this only (re)signs and sends it:
+ * multipart_form or media (raw file bytes) request_spec on a connection that
+ * requires signing. The body is assembled ONCE by the caller (`encoded`:
+ * bytes + Content-Type — with the fixed boundary for multipart, the file's
+ * type for media); this only (re)signs and sends it:
  *   1. URL / headers assembled WITHOUT auth, Content-Type = encoded.contentType;
- *   2. /sign gets the final URL and that Content-Type with NO body (the
- *      provider's algorithm excludes a multipart body from the signature, and
- *      the server skips its body-size cap for multipart/form-data);
+ *   2. /sign gets the final URL and that Content-Type with NO body (no signer
+ *      covers an upload body: TikTok Shop's algorithm excludes multipart,
+ *      Xero's check only reads the URL; the server skips its body-size cap
+ *      for such a body-less upload);
  *   3. the URL the server returns is sent with the assembled bytes
  *      (signAndSend: origin check, header merge, auth, no redirects).
  * A provider 401 re-acquires once and re-signs — with the SAME bytes, never
  * reassembled. Should the refreshed credential no longer require signing, the
  * retry is the ordinary unsigned send of the same bytes.
  */
-async function sendSignedMultipart({ orgId, connId, actionDef, params, catalog, hostCtx, getCred, encoded, base, fetchReq, refresh }, deps) {
+async function sendSignedUpload({ orgId, connId, actionDef, params, catalog, hostCtx, getCred, encoded, base, fetchReq, refresh }, deps) {
   const { fetchImpl, audit, log, signRequest, now } = deps;
   const sendOnce = async () => {
     const c = getCred();
@@ -2092,23 +2094,26 @@ function refuseQueryAuthWithSigning(c, connId) {
   }
 }
 
+/** request_spec encodings a signing connection can send (sendSignedUpload). */
+const SIGNABLE_UPLOAD_ENCODINGS = new Set(['multipart_form', 'media']);
+
 /**
- * Whether a request_spec can be signed: only a single multipart_form send
- * (no prefetch — its GETs would go out unsigned —, no resumable upload, no
- * batch). Takes the raw catalog value or a parsed spec; anything unparsable
- * is not signable (the spec validation reports it on non-signing
- * connections).
+ * Whether a request_spec can be signed: only a single multipart_form or media
+ * (raw bytes) send (no prefetch — its GETs would go out unsigned —, no
+ * resumable upload, no batch). Takes the raw catalog value or a parsed spec;
+ * anything unparsable is not signable (the spec validation reports it on
+ * non-signing connections).
  */
 function isSignableSpec(rawSpec) {
   let spec;
   try { spec = parseRequestSpec(rawSpec); } catch { return false; }
-  return !!spec && spec.encoding === 'multipart_form'
+  return !!spec && SIGNABLE_UPLOAD_ENCODINGS.has(spec.encoding)
     && spec.prefetch === undefined && spec.upload === undefined && spec.batch === undefined;
 }
 
 /**
- * Request signing covers the plain invokeDirect path and multipart_form
- * request_spec actions (isSignableSpec). `_download` and every other
+ * Request signing covers the plain invokeDirect path and multipart_form /
+ * media request_spec actions (isSignableSpec). `_download` and every other
  * request_spec shape of a connection that requires signing fail closed (422)
  * before anything is sent, instead of going out unsigned.
  */
