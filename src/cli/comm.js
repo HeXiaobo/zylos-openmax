@@ -23,8 +23,8 @@
  *      surface is ready when core adds the endpoint
  */
 
-import { createHash, randomUUID } from 'node:crypto';
-import { endpointOfRecord } from '../lib/session-group.js';
+import { randomUUID } from 'node:crypto';
+import { endpointOfRecord, sessionGroupFromEndpoint } from '../lib/session-group.js';
 import { formatEndpoint } from '../lib/message.js';
 import { getForOrg, postForOrg, patchForOrg, delForOrg, apiPath, reacquireToken } from '../lib/client.js';
 import { withAuthRetry } from '../lib/auth-retry.js';
@@ -598,68 +598,80 @@ const COMMANDS = {
     }
   },
 
-  // POST /api/v1/conversations/{id}/subconversations
-  //   body {context_key, first_message}
-  //   Opens a topic under conversationId and posts the first message into it,
-  //   as this Agent. With rootMessageId the topic hangs on that message
-  //   (message:<id>, a group or a DM); without it the topic has no root
-  //   message (topic:<uuid>), which the platform allows only in a DM between a
-  //   person and an Agent, so a group is refused here before any request.
-  //   The first message's client_msg_id is derived from the conversation and
-  //   the root message, so opening the same message's topic again returns the
-  //   existing topic and the platform replays the stored first message instead
-  //   of posting a second one, whatever text the second call carries. A title
-  //   (comm.set_topic_title's rules) is set only on a topic this call created.
-  //   The server's error code is passed through as `code`.
+  // POST /api/v1/conversations/{id}/subconversations   body {context_key}
+  //   Opens a topic under conversationId, as this Agent, and nothing more: the
+  //   first message is sent like every other message, through c4-send, by the
+  //   thread that owns the topic (on a multi-session Core that is the topic's
+  //   own thread, not the one that opened it). With rootMessageId the topic
+  //   hangs on that message (message:<id>, a group or a DM); without it the
+  //   topic has no root message (topic:<uuid>), which the platform allows only
+  //   in a DM between a person and an Agent, so a group is refused here before
+  //   the create. Opening the same message's topic again returns it with
+  //   created false; a topic without a root message gets a new id every time.
+  //   A title (comm.set_topic_title's rules) is set only while the topic has no
+  //   title yet, so a retry after a lost reply still sets it and a title anyone
+  //   set is never overwritten. The server's error code is passed through as
+  //   `code`.
   'comm.open_topic': async () => {
     const cid = requireUuid(params, 'conversationId');
-    const root = params.rootMessageId == null ? '' : String(params.rootMessageId).trim();
-    if (root && !/^[1-9][0-9]*$/.test(root)) throw new Error('rootMessageId must be a message id (digits)');
+    for (const key of ['text', 'content', 'mentions']) {
+      if (params[key] !== undefined) {
+        throw new Error(`comm.open_topic does not send the first message (got ${key}): `
+          + 'open the topic, then have the topic\'s thread send it with c4-send (see "Opening a topic")');
+      }
+    }
+    const root = params.rootMessageId === undefined || params.rootMessageId === null || params.rootMessageId === ''
+      ? '' : requireMessageId(params, 'rootMessageId');
     const title = params.title == null ? '' : (typeof params.title === 'string' ? params.title.trim() : null);
     if (title === null) throw new Error('title must be a string');
     if ([...title].length > TOPIC_TITLE_MAX) throw new Error(`title is too long (max ${TOPIC_TITLE_MAX} characters)`);
-    const text = typeof params.text === 'string' ? params.text : '';
-    if (!text.trim()) throw new Error('text (the first message) must be a non-empty string');
+    const passCode = (err) => {
+      const code = err.body?.error?.code;
+      if (typeof code === 'string' && code) err.code = code;
+      return err;
+    };
     if (!root) {
-      const conv = await convClient(params).get(apiPath(`/conversations/${cid}`));
+      let conv;
+      try {
+        conv = await convClient(params).get(apiPath(`/conversations/${cid}`));
+      } catch (err) {
+        throw passCode(err);
+      }
       const type = String((conv?.data ?? conv)?.type || '').toUpperCase();
       if (type !== 'DM') {
         throw Object.assign(new Error('a topic without a root message can only be opened in a direct conversation; in a group, pass rootMessageId (post the message first)'), { code: 'root_message_required' });
       }
     }
     const contextKey = root ? `message:${root}` : `topic:${randomUUID()}`;
-    const firstMessage = buildSendBody({ content: text, mentions: params.mentions }, {}, 'comm.open_topic');
-    firstMessage.client_msg_id = `otp_${createHash('sha256').update(`${cid}|${contextKey}`).digest('hex').slice(0, 40)}`;
-    await assertMentionsInText(cid, firstMessage.mentions, mentionVisibleText(firstMessage), 'comm.open_topic', { get, apiPath });
     let res;
     try {
-      res = await convClient(params).post(apiPath(`/conversations/${cid}/subconversations`), {
-        context_key: contextKey,
-        first_message: firstMessage,
-      });
+      res = await convClient(params).post(apiPath(`/conversations/${cid}/subconversations`), { context_key: contextKey });
     } catch (err) {
-      const code = err.body?.error?.code;
-      if (typeof code === 'string' && code) err.code = code;
-      throw err;
+      throw passCode(err);
     }
     rememberConversation(res);
     const out = res?.data ?? res;
     const topic = out?.conversation;
     let titleResult;
-    if (title && out?.created && topic?.id) {
+    if (title && topic?.id && !topic.title_set_by) {
       try {
-        titleResult = await convClient(params).patch(apiPath(`/subconversations/${topic.id}`), { title });
+        await convClient(params).patch(apiPath(`/subconversations/${topic.id}`), { title });
+        titleResult = { set: true };
       } catch (err) {
-        titleResult = { error: err.message, ...(err.body?.error?.code ? { code: err.body.error.code } : {}) };
+        titleResult = { set: false, error: err.message, ...(err.body?.error?.code ? { code: err.body.error.code } : {}) };
       }
     }
     const ep = topic?.id ? endpointOfRecord(topic) : null;
+    const endpoint = ep ? formatEndpoint({ conversationId: topic.id, ...ep }) : null;
+    let sessionGroup = null;
+    try { sessionGroup = endpoint && ep?.endpointType ? `openmax:${sessionGroupFromEndpoint(endpoint)}` : null; } catch { /* no group */ }
     return {
       topic_conversation_id: topic?.id ?? null,
-      // Where to send the next replies with c4-send (the topic's own thread).
-      endpoint: ep ? formatEndpoint({ conversationId: topic.id, ...ep }) : null,
       created: !!out?.created,
-      first_message: out?.first_message ?? null,
+      // The topic's c4-send endpoint and, on a multi-session Core, the thread
+      // that owns it: that thread sends the first message (by internal).
+      endpoint,
+      session_group: process.env.ZYLOS_SESSION_GROUP ? sessionGroup : null,
       ...(titleResult !== undefined ? { title: titleResult } : {}),
     };
   },
@@ -1094,7 +1106,7 @@ Conversations
   comm.create_group         {name, memberIds, description?}          # POST /conversations/groups (name ≤200 characters)
   comm.get_conversation     {conversationId, org?}
   comm.update_group         {conversationId, name?, description?, org?}  # PATCH /conversations/{id} (owner/admin only; name ≤200 characters; description "" clears)
-  comm.open_topic           {conversationId, rootMessageId?, text, mentions?, title?, org?}  # POST /conversations/{id}/subconversations (open a topic and post its first message; re-open replays it)
+  comm.open_topic           {conversationId, rootMessageId?, title?, org?}  # POST /conversations/{id}/subconversations (open a topic only; its thread sends the first message with c4-send)
   comm.set_topic_title      {conversationId, title, org?}            # PATCH /subconversations/{id} (a topic's title; ≤30 characters; server error code passed through as "code")
                             # ids in a request path are checked before any request: conversationId
                             #   and memberId (member_remove) must be UUIDs, messageId a string of digits

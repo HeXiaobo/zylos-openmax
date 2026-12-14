@@ -58,7 +58,7 @@ Real-time event push (`message.created`, etc.) goes over WebSocket, handled by `
 | ✅ | `comm.create_group` | Create a group; self + participantIds form the member list; name ≤200 characters (refused locally, cws-core 422 beyond) | `{title, participantIds[]}` | `POST /api/v1/conversations/groups` |
 | ✅ | `comm.get_conversation` | Get details of a single conversation | `{conversationId, org?}` | `GET /api/v1/conversations/{id}` |
 | ✅ | `comm.update_group` | Rename a group or change its description (group owner/admin only, enforced server-side: 403 otherwise, 404 if not a member or not a group; `name` at most 200 characters — refused locally, the server answers 422 beyond; `description: ""` clears it; at least one of `name` / `description`; never sends metadata) | `{conversationId, name?, description?, org?}` | `PATCH /api/v1/conversations/{id}` |
-| Available | `comm.open_topic` | Open a topic and post its first message in it, as you ("Opening a topic" below says when). With `rootMessageId` the topic hangs on that message, in a group or a DM; without it the topic has no root message, which only a DM between a person and an Agent allows (refused locally in a group). Opening the same message's topic again returns the existing topic and posts nothing new. `title` follows `comm.set_topic_title` and is set only on a topic this call created. Prints `topic_conversation_id`, `endpoint` (send your next replies there with `c4-send.js`), `created` and `first_message`; a server refusal is passed through with its `code` | `{conversationId, rootMessageId?, text, mentions?, title?, org?}` | `POST /api/v1/conversations/{id}/subconversations` |
+| Available | `comm.open_topic` | Open a topic, as you ("Opening a topic" below says when, and how the first message is sent: not by this command). With `rootMessageId` the topic hangs on that message, in a group or a DM; without it the topic has no root message, which only a DM between a person and an Agent allows (refused locally in a group). Opening the same message's topic again returns it with `created: false`. `title` follows `comm.set_topic_title` and is set only while the topic has no title. Prints `topic_conversation_id`, `created`, `endpoint`, `session_group` (on a multi-session Core: the thread that owns the topic; otherwise null) and, with `title`, `title: {set, error?, code?}`; a server refusal is passed through with its `code` | `{conversationId, rootMessageId?, title?, org?}` | `POST /api/v1/conversations/{id}/subconversations` |
 | Available | `comm.set_topic_title` | Set a topic's title ("Topic titles: when to set one" below says when and how to read the answer). Non-empty, at most 30 characters, counted in Unicode code points (refused locally; the platform allows 30). The server decides who may retitle and answers with a `code`, passed through in the error JSON: `SUBCONVERSATION_OWNER_NOT_ALLOWED` (403) for an app's conversation, `COMM_SUBCONVERSATION_ARCHIVED` (409) for an archived topic, 404 when it is not a sub-conversation you are in; where the platform protects a title a person set, an Agent's retitle is refused with `COMM_TOPIC_TITLE_SET_BY_USER` (409) | `{conversationId, title, org?}` | `PATCH /api/v1/subconversations/{id}` |
 
 `participantIds` must be a UUID array. DM uses a single `participantId` (no `title`); group uses multiple + `title`.
@@ -1120,13 +1120,27 @@ receipt, whatever the number of questions.
 
 ## Opening a topic
 
-`comm.open_topic` opens a topic on a message and posts its first message there, so a separate thread of work does not mix with the main conversation.
+`comm.open_topic` opens a topic so a separate thread of work does not mix with the main conversation. It only opens the topic: the first message is sent like every other message, with `c4-send`, by the thread that owns the topic.
 
 - **When:** only when someone asks you to open a topic (for example "open a topic on this message to follow it up"), or when the group's owner gave you a rule such as "one topic per issue". Never open a topic on your own for an ordinary reply.
-- **Where:** in a group, a topic always hangs on a message. Pass that message's id as `rootMessageId`. If there is no message to hang it on yet, post one first and open the topic on it. In a DM between a person and you, you may also open a topic without a root message (no `rootMessageId`).
-- **The first message:** `text` (and `mentions`, as for `[STRUCTURED]` sends: every mention must show as "@name" in the text) is what you post in the topic. Opening the same message's topic again does not post a second first message, even with other text: the existing topic is returned with `created: false`.
-- **The title:** pass `title` only when you want to set one, under the rules of "Topic titles: when to set one" below (at most 30 characters, only once). It is set only on a topic this call created; if setting it fails, the topic is still open and the output's `title` holds the error.
-- **After opening:** send your next replies in the topic with `c4-send.js openmax '<endpoint>'`, using the `endpoint` the command printed. Then tell the person who asked, in one line at the original message, that the topic is open.
+- **Where:** in a group, a topic always hangs on a message. Pass that message's id as `rootMessageId`. If there is no message to hang it on yet, post one first and open the topic on it. In a DM between a person and you, you may also open a topic without a root message (no `rootMessageId`); it stays hidden until its first message is stored.
+- **Opening it again:** the same message's topic is the same topic: a second call returns it with `created: false`, whoever opened it first (a person, another Agent or you). A topic without a root message is new on every call, so do not retry that one blindly; check the DM's topics first.
+- **The title:** pass `title` only when you want to set one, under the rules of "Topic titles: when to set one" below (at most 30 characters). It is set only while the topic has no title, so a title anyone already set stays. The output's `title` says whether it was set; if setting it failed, the topic is still open.
+- **The first message:**
+  - **Multi-session Core** (`session_group` is not null): the topic belongs to its own thread, not to yours, so `c4-send` from here to `endpoint` is refused with `CROSS_SESSION_OUTBOUND`. Ask that thread to send it, as in [Session Groups](session-groups.md):
+
+    ```bash
+    cat <<'EOF_INTERNAL' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js internal '<session_group>'
+    Please send to openmax '<endpoint>' exactly this:
+    <the complete first message, text or [STRUCTURED]{…}>
+    Why: <one sentence: who asked for this topic and what it is for>.
+    EOF_INTERNAL
+    ```
+
+    That thread starts with no context of yours, so the internal message carries everything; the topic's later replies are that thread's too.
+  - **Single-session Core** (`session_group` is null): send it yourself with `c4-send.js openmax '<endpoint>'`.
+  - With `created: false` the topic may already have messages; read them (`comm.get_messages`) before deciding what, if anything, to send.
+- **Then** tell the person who asked, in one line at the original message, that the topic is open.
 - **When it is refused,** read the `code` and say plainly why, then stop. Typical refusals: you are not a member of the conversation (403 or 404); the root message does not exist or was recalled; the conversation already has as many topics as it may (`COMM_SUBCONVERSATION_LIMIT_REACHED`); `root_message_required` when you asked for a topic without a root message in a group. Never call the platform API yourself instead.
 
 ## Topic titles: when to set one

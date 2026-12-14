@@ -9,21 +9,19 @@ import path from 'node:path';
 
 const cliPath = fileURLToPath(new URL('./comm.js', import.meta.url));
 
-// Hermetic: an empty HOME keeps the host's org config and tokens out of the
-// spawned CLI; every request goes to the local stub below.
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'om-open-topic-home-'));
 const PARENT = '019f0000-aaaa-7bbb-8ccc-0000000000a1';
 const TOPIC = '019f0000-aaaa-7bbb-8ccc-0000000000e1';
 
 /**
- * Run `comm.open_topic` calls against one stub. `parentType` is what
- * GET /conversations/{id} answers; `created` is the created flag of each
- * create call in turn; `fail` makes the create call answer with that error.
- * Resolves with the requests the stub saw and each call's exit code and output.
+ * Run `comm.open_topic` against a local stub. `parentType` is what
+ * GET /conversations/{id} answers (or `getFail`, an error); the create call
+ * answers with `created` and `titleSetBy` on the topic, or `fail`.
+ * `env` adds environment variables. Each run gets an empty HOME, so the host's
+ * org config and tokens stay out and the conversation map starts empty.
  */
-async function run(calls, { parentType = 'GROUP', created = [true], fail } = {}) {
+async function run(params, { parentType = 'GROUP', created = true, titleSetBy, fail, getFail, env = {} } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'om-open-topic-home-'));
   const requests = [];
-  let creates = 0;
   const server = createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
@@ -33,18 +31,19 @@ async function run(calls, { parentType = 'GROUP', created = [true], fail } = {})
       let status = 200;
       let body = { data: {}, request_id: 't' };
       if (req.method === 'GET' && req.url === `/api/v1/conversations/${PARENT}`) {
-        body = { data: { id: PARENT, type: parentType } };
+        if (getFail) ({ status, body } = getFail);
+        else body = { data: { id: PARENT, type: parentType } };
       } else if (req.method === 'POST' && req.url === `/api/v1/conversations/${PARENT}/subconversations`) {
         if (fail) {
           ({ status, body } = fail);
         } else {
-          const isNew = created[Math.min(creates, created.length - 1)];
-          creates += 1;
           body = {
             data: {
-              conversation: { id: TOPIC, type: parentType, parent_conversation_id: PARENT, context_owner_kind: 'platform' },
-              created: isNew,
-              first_message: { id: '7001', seq: 1, conversation_id: TOPIC },
+              conversation: {
+                id: TOPIC, type: parentType, parent_conversation_id: PARENT, context_owner_kind: 'platform',
+                ...(titleSetBy ? { title_set_by: titleSetBy } : {}),
+              },
+              created,
             },
           };
         }
@@ -55,93 +54,139 @@ async function run(calls, { parentType = 'GROUP', created = [true], fail } = {})
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  const results = [];
   try {
-    for (const params of calls) {
-      // eslint-disable-next-line no-await-in-loop
-      results.push(await new Promise((resolve) => {
-        execFile(
-          process.execPath,
-          [cliPath, 'comm.open_topic', JSON.stringify(params)],
-          {
-            env: {
-              ...process.env,
-              HOME,
-              COCO_API_URL: `http://127.0.0.1:${port}`,
-              COCO_API_PREFIX: '/api/v1',
-              COCO_AUTH_TOKEN: 'cli-contract-token',
-              COCO_USER_TOKEN: '',
-              COCO_ORG_ID: 'org-test',
-              COCO_RPC_LOG: '0',
-            },
+    const result = await new Promise((resolve) => {
+      execFile(
+        process.execPath,
+        [cliPath, 'comm.open_topic', JSON.stringify(params)],
+        {
+          env: {
+            ...process.env,
+            HOME: home,
+            ZYLOS_SESSION_GROUP: '',
+            COCO_API_URL: `http://127.0.0.1:${port}`,
+            COCO_API_PREFIX: '/api/v1',
+            COCO_AUTH_TOKEN: 'cli-contract-token',
+            COCO_USER_TOKEN: '',
+            COCO_ORG_ID: 'org-test',
+            COCO_RPC_LOG: '0',
+            ...env,
           },
-          (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }),
-        );
-      }));
-    }
+        },
+        (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }),
+      );
+    });
+    return { ...result, requests, home };
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
-  return { results, requests };
 }
 
 const lastJson = (text) => JSON.parse(text.trim().split('\n').pop());
 const creates = (requests) => requests.filter((r) => r.method === 'POST');
+const patches = (requests) => requests.filter((r) => r.method === 'PATCH');
 
-test('opens a topic on a message: one create with message:<id> and the first message, then the title', async () => {
-  const { results, requests } = await run([{ conversationId: PARENT, rootMessageId: '1024', text: '跟进报价', title: '报价跟进' }]);
-  assert.equal(results[0].code, 0, results[0].stderr);
-  const [create] = creates(requests);
-  assert.equal(create.body.context_key, 'message:1024');
-  assert.equal(create.body.first_message.content.body.text, '跟进报价');
-  assert.match(create.body.first_message.client_msg_id, /^otp_[0-9a-f]{40}$/);
-  const patch = requests.find((r) => r.method === 'PATCH');
+test('opens a topic on a message without posting anything, sets the title and names the topic\'s thread', async () => {
+  const r = await run(
+    { conversationId: PARENT, rootMessageId: '1024', title: '报价跟进' },
+    { env: { ZYLOS_SESSION_GROUP: 'openmax:group-x' } },
+  );
+  assert.equal(r.code, 0, r.stderr);
+  const [create] = creates(r.requests);
+  assert.deepEqual(create.body, { context_key: 'message:1024' });
+  const [patch] = patches(r.requests);
   assert.equal(patch.url, `/api/v1/subconversations/${TOPIC}`);
   assert.deepEqual(patch.body, { title: '报价跟进' });
-  const out = JSON.parse(results[0].stdout);
+  const out = JSON.parse(r.stdout);
   assert.equal(out.topic_conversation_id, TOPIC);
-  assert.equal(out.endpoint, `${TOPIC}|type:group-topic|of:${PARENT}`);
   assert.equal(out.created, true);
+  assert.equal(out.endpoint, `${TOPIC}|type:group-topic|of:${PARENT}`);
+  assert.equal(out.session_group, `openmax:group-${PARENT}:topic-${TOPIC}`);
+  assert.deepEqual(out.title, { set: true });
 });
 
-test('opening the same message again, even with other text, carries the same first-message key and sets no title', async () => {
-  const { results, requests } = await run([
-    { conversationId: PARENT, rootMessageId: '1024', text: '跟进报价' },
-    { conversationId: PARENT, rootMessageId: '1024', text: '换一种说法', title: '不会设置' },
-  ], { created: [true, false] });
-  assert.equal(results[1].code, 0, results[1].stderr);
-  const [first, second] = creates(requests);
-  // The platform replays a stored message for a repeated key: no second post.
-  assert.equal(second.body.first_message.client_msg_id, first.body.first_message.client_msg_id);
-  assert.equal(requests.filter((r) => r.method === 'PATCH').length, 0);
-  assert.equal(JSON.parse(results[1].stdout).created, false);
+test('on a single-session Core no thread is named: the endpoint is sent to directly', async () => {
+  const r = await run({ conversationId: PARENT, rootMessageId: '1024' });
+  assert.equal(r.code, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.session_group, null);
+  assert.equal(out.endpoint, `${TOPIC}|type:group-topic|of:${PARENT}`);
 });
 
-test('a topic without a root message is opened only in a DM; in a group it is refused before any create', async () => {
-  const group = await run([{ conversationId: PARENT, text: '新话题' }], { parentType: 'GROUP' });
-  assert.equal(group.results[0].code, 1);
-  assert.equal(lastJson(group.results[0].stderr).code, 'root_message_required');
+test('a first message is never sent by this command: text or mentions are refused before any request', async () => {
+  for (const extra of [{ text: 'hi' }, { content: 'hi' }, { mentions: ['m'] }]) {
+    const r = await run({ conversationId: PARENT, rootMessageId: '1024', ...extra });
+    assert.equal(r.code, 1, JSON.stringify(extra));
+    assert.match(lastJson(r.stderr).error, /does not send the first message/);
+    assert.equal(r.requests.length, 0);
+  }
+});
+
+test('the title is set while the topic has none, also on a retry after a lost reply, and never over an existing one', async () => {
+  const retry = await run({ conversationId: PARENT, rootMessageId: '1024', title: '报价跟进' }, { created: false });
+  assert.equal(retry.code, 0, retry.stderr);
+  assert.equal(JSON.parse(retry.stdout).created, false);
+  assert.equal(patches(retry.requests).length, 1);
+
+  const titled = await run({ conversationId: PARENT, rootMessageId: '1024', title: '报价跟进' }, { created: false, titleSetBy: 'user' });
+  assert.equal(titled.code, 0, titled.stderr);
+  assert.equal(patches(titled.requests).length, 0);
+  assert.equal(JSON.parse(titled.stdout).title, undefined);
+});
+
+test('a topic without a root message: refused in a group before the create, opened in a DM with its own endpoint', async () => {
+  const group = await run({ conversationId: PARENT }, { parentType: 'GROUP' });
+  assert.equal(group.code, 1);
+  assert.equal(lastJson(group.stderr).code, 'root_message_required');
   assert.equal(creates(group.requests).length, 0);
 
-  const dm = await run([{ conversationId: PARENT, text: '新话题' }], { parentType: 'DM' });
-  assert.equal(dm.results[0].code, 0, dm.results[0].stderr);
+  const dm = await run({ conversationId: PARENT }, { parentType: 'DM' });
+  assert.equal(dm.code, 0, dm.stderr);
   assert.match(creates(dm.requests)[0].body.context_key, /^topic:[0-9a-f-]{36}$/);
+  assert.equal(JSON.parse(dm.stdout).endpoint, `${TOPIC}|type:dm-topic|of:${PARENT}`);
+
+  const unread = await run({ conversationId: PARENT }, { getFail: { status: 404, body: { error: { status: 404, detail: 'not found', code: 'COMM_CONVERSATION_NOT_FOUND' } } } });
+  assert.equal(unread.code, 1);
+  assert.equal(lastJson(unread.stderr).code, 'COMM_CONVERSATION_NOT_FOUND');
+  assert.equal(creates(unread.requests).length, 0);
 });
 
-test('a title over 30 characters is refused before any request', async () => {
-  const { results, requests } = await run([{ conversationId: PARENT, rootMessageId: '1024', text: 'x', title: '话'.repeat(31) }]);
-  assert.equal(results[0].code, 1);
-  assert.match(lastJson(results[0].stderr).error, /too long \(max 30/);
-  assert.equal(requests.length, 0);
+test('the title is counted in code points: 30 emoji pass, 31 are refused before any request', async () => {
+  assert.equal((await run({ conversationId: PARENT, rootMessageId: '1024', title: '😀'.repeat(30) })).code, 0);
+  const r = await run({ conversationId: PARENT, rootMessageId: '1024', title: '😀'.repeat(31) });
+  assert.equal(r.code, 1);
+  assert.match(lastJson(r.stderr).error, /too long \(max 30/);
+  assert.equal(r.requests.length, 0);
+});
+
+test('rootMessageId must be a message id; a number that lost digits is refused before any request', async () => {
+  for (const root of ['abc', '1024/../x', -1, 2 ** 53 + 2]) {
+    const r = await run({ conversationId: PARENT, rootMessageId: root });
+    assert.equal(r.code, 1, String(root));
+    assert.match(lastJson(r.stderr).error, /rootMessageId must be a message id/);
+    assert.equal(r.requests.length, 0);
+  }
+  const ok = await run({ conversationId: PARENT, rootMessageId: 1024 });
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(creates(ok.requests)[0].body.context_key, 'message:1024');
+});
+
+test('the opened topic is remembered with its parent, so the first send into it needs no lookup', async () => {
+  const r = await run({ conversationId: PARENT, rootMessageId: '1024' });
+  assert.equal(r.code, 0, r.stderr);
+  const map = JSON.parse(fs.readFileSync(path.join(r.home, 'zylos/components/openmax/runtime/conv-org-map.json'), 'utf8'));
+  const entry = map[TOPIC];
+  assert.ok(entry, JSON.stringify(map));
+  assert.equal(entry.parentId, PARENT);
 });
 
 test('a refusal keeps the HTTP status and passes the server error code through as `code`', async () => {
-  const { results } = await run(
-    [{ conversationId: PARENT, rootMessageId: '1024', text: 'x' }],
+  const r = await run(
+    { conversationId: PARENT, rootMessageId: '1024' },
     { fail: { status: 409, body: { error: { status: 409, title: 'Conflict', detail: 'too many topics', code: 'COMM_SUBCONVERSATION_LIMIT_REACHED' } } } },
   );
-  assert.equal(results[0].code, 1);
-  const out = lastJson(results[0].stderr);
+  assert.equal(r.code, 1);
+  const out = lastJson(r.stderr);
   assert.equal(out.status, 409);
   assert.equal(out.code, 'COMM_SUBCONVERSATION_LIMIT_REACHED');
   assert.equal(out.error, 'too many topics');
