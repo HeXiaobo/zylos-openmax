@@ -160,6 +160,7 @@ const isList = Array.isArray;
 // those made for starter messages, update_requests those made for user-ordered writes, retry_requests automatic ones
 // made while no session followed the last request; each has its own budget and none counts against another.
 // api_error_refunds lists the times a request was given back after a model API problem (DAILY_API_ERROR_REFUNDS).
+// im: the openmax IM (available(), openTurn()); flush(): sends the urgent reconcile queue; control: the control queue;
 // mode(): the zylos session mode (sessionMode); dashboard: the Dashboard client used on zylos-core 1.x
 // (createGroupActivation).
 export function createActivation({
