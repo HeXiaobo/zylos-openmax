@@ -19,6 +19,15 @@ export const MAX_TOMBSTONES = 1000;
 const C15_CODES = new Set(['PACKAGE_MISMATCH', 'PACKAGE_UNSAFE', 'INSTALL_TARGET_CONFLICT', 'CLIENT_INTERNAL']);
 const RETRY_LATER = new Set(['INTENT_OUT_OF_ORDER', 'CLIENT_VERSION_TOO_OLD', 'MEMBER_LEFT_ORG']);
 const LIVE = new Set(['queued', 'running']);
+// After a market that does not know template_restored refused it, it is offered again only this much later.
+export const RESTORED_RETRY_MS = 24 * 60 * 60 * 1000;
+// Adoption record fields. UNMODIFIED: the bundle sha at which the market already knows the files match the installed
+// version (it answered template_restored for that sha, or a write of it landed: the market clears its "locally modified"
+// flag on an applied write). It is dropped as soon as the files are seen to differ, so a later restore is reported
+// again. A record without it (written before it existed, or since modified) gets one template_restored while its files
+// match. REFUSED: when the market last refused template_restored for it.
+const UNMODIFIED = 'unmodified_reported_sha256';
+const REFUSED = 'restored_refused_at';
 
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const internal = (why) => new InstallFailure('CLIENT_INTERNAL', why);
@@ -203,7 +212,10 @@ export function createTemplates({
       return assignSlot(id, rec.inject_sha256, rec.role_sha256, rec.bundle_sha256);
     }
     if (st && (!st.isDirectory() || !['active', 'writing', 'failed'].includes(rec?.state))) throw conflict('target_exists');
-    if (st && rec.state === 'active' && !it.discard_local_changes && !unchanged(rec)) throw conflict('locally_modified');
+    if (st && rec.state === 'active' && !it.discard_local_changes && !unchanged(rec)) {
+      forgetUnmodified(id);
+      throw conflict('locally_modified');
+    }
     const slots = readSlots(dataDir) ?? emptySlots();
     if (!slotOf(slots, id) && !Object.values(slots).includes(null)) throw internal('slots_full');
     const agentId = await orgs.agentId(it.org_id);
@@ -243,7 +255,11 @@ export function createTemplates({
       });
       throw err;
     }
-    putAdoption(id, { state: 'active' });
+    // A landed write leaves the files as the market's version, and the market clears its flag on it.
+    state.update('adoptions', {}, (d) => {
+      d[id] = { ...d[id], state: 'active', [UNMODIFIED]: it.bundle_sha256, updated_at: iso() };
+      delete d[id][REFUSED];
+    });
     assignSlot(id, injectSha, roleSha, it.bundle_sha256);
   }
 
@@ -332,6 +348,26 @@ export function createTemplates({
       return { ...body, status: 'failed', error_code: 'CLIENT_INTERNAL', error_message: 'role_write_failed' };
     }
   }
+
+  // The files of this adoption were seen to differ from the installed version; written only when there is a mark to drop.
+  function forgetUnmodified(id) {
+    const rec = adoptions()[id];
+    if (!rec || (!(UNMODIFIED in rec) && !(REFUSED in rec))) return;
+    state.update('adoptions', {}, (d) => {
+      if (!d[id]) return;
+      delete d[id][UNMODIFIED];
+      delete d[id][REFUSED];
+    });
+  }
+  // Changes the record only while the adoption is active at sha: an answer about a version since replaced is dropped.
+  function atSha(id, sha, fn) {
+    if (!isSha256Hex(sha) || adoptions()[id]?.bundle_sha256 !== sha) return;
+    state.update('adoptions', {}, (d) => {
+      if (d[id]?.state === 'active' && d[id].bundle_sha256 === sha) fn(d[id]);
+    });
+  }
+  const restoredDue = (rec) => isSha256Hex(rec.bundle_sha256) && rec[UNMODIFIED] !== rec.bundle_sha256
+    && !(now() - Date.parse(rec[REFUSED] ?? '') < RESTORED_RETRY_MS);
 
   async function send(requestId) {
     const r = state.read('template_reports', {})[requestId];
@@ -462,8 +498,21 @@ export function createTemplates({
     // Quarantines every active adoption whose manifest or bundle is in the revoked set; idempotent.
     sweepRevoked,
 
+    // What the market answered to a reconcile item of this module: 'recorded', 'skipped', or 'refused' (a 400 naming
+    // it). template_restored answered either way is settled: the market records it for an adoption it never flagged
+    // (nothing to clear) and skips it when it no longer fits (another sha, adoption gone), and resending changes neither.
+    noteReport(item, outcome) {
+      if (item?.kind !== 'template_restored') return;
+      if (outcome === 'recorded' || outcome === 'skipped') {
+        atSha(item.adoption_id, item.rendered_sha256, (rec) => { rec[UNMODIFIED] = item.rendered_sha256; delete rec[REFUSED]; });
+      } else if (outcome === 'refused') {
+        atSha(item.adoption_id, item.rendered_sha256, (rec) => { rec[REFUSED] = iso(); });
+      }
+    },
+
     // Frees slots held by adoptions that are no longer active and returns the C-10 items for active adoptions whose
-    // content or slot is gone or was changed locally.
+    // content or slot is gone or was changed locally, and template_restored for injected ones whose files match the
+    // installed version while the market has not yet been told so at that version.
     reconcile() {
       epochResolved();
       if (declarationsReady(zylosDir)) hooksReady();
@@ -484,6 +533,9 @@ export function createTemplates({
         } else if (!unchanged(rec)) {
           // Same basis as C-15: the bundle the content was rendered from.
           items.push({ kind: 'template_locally_modified', adoption_id: id, ...(isSha256Hex(rec.bundle_sha256) ? { rendered_sha256: rec.bundle_sha256 } : {}) });
+          forgetUnmodified(id);
+        } else if (restoredDue(rec)) {
+          items.push({ kind: 'template_restored', adoption_id: id, rendered_sha256: rec.bundle_sha256 });
         }
       }
       return items;

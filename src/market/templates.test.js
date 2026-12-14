@@ -706,3 +706,32 @@ test('a C-04 refusal with CLIENT_VERSION_TOO_OLD defers the template intent with
   assert.deepEqual(live(), []);
   assert.deepEqual(f.sent(), []);
 });
+
+test('an upgrade refused for local changes is followed by template_restored once the files are back', async (t) => {
+  const f = await harness(t);
+  await f.templates.runNext();
+  const file = path.join(f.dir, 'sop/triage.md');
+  const original = fs.readFileSync(file);
+  fs.appendFileSync(file, 'edited\n');
+  const upgrade = templateBundle({ inject: '# Demo v2\n' });
+  f.state.update('intents', null, (d) => { d.queue.push({ ...intent({ id: U(15), seq: 2, bundle_sha256: upgrade.sha }), status: 'queued' }); });
+  assert.equal(await f.templates.runNext(), 'failed');
+  assert.equal(f.sent()[1].error_message, 'locally_modified');
+  // Restored before any reconcile run saw the change: the refused write alone must make the restore reportable.
+  fs.writeFileSync(file, original);
+  assert.deepEqual(f.templates.reconcile(), [{ kind: 'template_restored', adoption_id: ADOPTION, rendered_sha256: f.bundle.sha }]);
+});
+
+test('a rewrite that discards local changes counts as reported: no template_restored follows', async (t) => {
+  const f = await harness(t, { c15: [applied, applied, applied] });
+  await f.templates.runNext();
+  fs.appendFileSync(path.join(f.dir, 'sop/triage.md'), 'edited\n');
+  f.state.update('intents', null, (d) => { d.queue.push({ ...intent({ id: U(15), seq: 2, bundle_sha256: f.bundle.sha }), status: 'queued' }); });
+  assert.equal(await f.templates.runNext(), 'failed');
+  f.state.update('intents', null, (d) => {
+    d.queue.push({ ...intent({ id: U(16), seq: 3, bundle_sha256: f.bundle.sha, discard_local_changes: true }), status: 'queued' });
+  });
+  f.serveAgain();
+  assert.equal(await f.templates.runNext(), 'succeeded');
+  assert.deepEqual(f.templates.reconcile(), []);
+});
