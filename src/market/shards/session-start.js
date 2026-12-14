@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { defaultDataDir } from '../config.js';
-import { emitSlot, SHELL_MARKET_DIR } from '../shard-emitter.js';
+import { displayDataDir, emitSlot } from '../shard-emitter.js';
 
 export function sessionStart(slot, { dataDir = defaultDataDir() } = {}) {
   let text = '';
@@ -10,8 +10,7 @@ export function sessionStart(slot, { dataDir = defaultDataDir() } = {}) {
         && typeof packet.context.session_group === 'string' && packet.context.session_group.length > 0) {
       // The receiving session runs outside the component's mount namespace.
       // Core exposes the sandbox mount, so leave the host shell to expand the instance root.
-      const displayDataDir = process.env.ZYLOS_DIR === '/zylos' ? SHELL_MARKET_DIR : dataDir;
-      text = emitSlot(slot, { dataDir, displayDataDir, payload: packet.context, manifest: true });
+      text = emitSlot(slot, { dataDir, displayDataDir: displayDataDir(dataDir), payload: packet.context, manifest: true });
     }
   } catch { /* Unusable input produces an empty shard. */ }
   process.stdout.write(JSON.stringify({ version: 1, text }));

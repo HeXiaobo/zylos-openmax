@@ -13,7 +13,11 @@ const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 // Written by the client at the start of every template section; never taken from the template.
 export const PRIORITY_LINE = 'Priority: organization rules > this template > your own habits. When they conflict, follow the higher one.';
-export const SHELL_MARKET_DIR = '${ZYLOS_DIR:-$HOME/zylos}/components/openmax/market';
+const SHELL_MARKET_DIR = '${ZYLOS_DIR:-$HOME/zylos}/components/openmax/market';
+
+export function displayDataDir(dataDir, env = process.env) {
+  return env.ZYLOS_DIR === '/zylos' ? SHELL_MARKET_DIR : dataDir;
+}
 
 // The file-list line the server renders for customizations.json; the only line a split never cuts. Matching the whole
 // line (not the label alone) keeps author text from claiming the guard and making a template impossible to place.

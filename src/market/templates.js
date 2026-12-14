@@ -12,7 +12,7 @@ import { discard, fsyncDir, leftInTrash } from './trash.js';
 import { INJECT, ROLE, inspectBundle } from './pkg/bundle.js';
 import { PackageError } from './pkg/zip.js';
 import { SLOT_COUNT, declarationsReady, emptySlots, readSlots, roleLines, writeSlots } from './shards.js';
-import { composeParts, slotParts } from './shard-emitter.js';
+import { composeParts, displayDataDir, slotParts } from './shard-emitter.js';
 import { sessionMode } from './zylos-mode.js';
 
 export const MAX_TOMBSTONES = 1000;
@@ -213,10 +213,12 @@ export function createTemplates({
     });
     const bundle = inspectBundle(bytes);
     // Every part the emitter will print (priority and path lines included) must fit a shard, or nothing would be printed.
-    const parts = composeParts(dir(id), (bundle.role ? roleLines(bundle.role) : '') + bundle.inject);
+    const displayDir = displayDataDir(dataDir);
+    const parts = composeParts(path.join(displayDir, 'templates', id), (bundle.role ? roleLines(bundle.role) : '') + bundle.inject);
     if (parts === null) throw new PackageError('inject_too_large', 'template section does not fit the shard budget');
     // The parts of the other mapped adoptions and this one share the SLOT_COUNT shards.
-    const taken = Object.values(slots).filter((s) => s && s.adoption_id !== id).reduce((k, s) => k + (slotParts(dataDir, s)?.length ?? 0), 0);
+    const taken = Object.values(slots).filter((s) => s && s.adoption_id !== id)
+      .reduce((k, s) => k + (slotParts(dataDir, s, displayDir)?.length ?? 0), 0);
     if (taken + parts.length > SLOT_COUNT) throw internal('slots_full');
     const revoked = revokedSet(state);
     const manifestSha = bundle.index.manifest_sha256;

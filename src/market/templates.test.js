@@ -140,6 +140,40 @@ test('a split template that would not fit next to another mapped adoption is slo
   assert.ok(emitSlot(3, { dataDir: g.dataDir }).endsWith('a'.repeat(8000)));
 });
 
+test('sandbox adoption counts both new and mapped templates using the displayed path', async (t) => {
+  const previous = process.env.ZYLOS_DIR;
+  process.env.ZYLOS_DIR = '/zylos';
+  t.after(() => {
+    if (previous === undefined) delete process.env.ZYLOS_DIR;
+    else process.env.ZYLOS_DIR = previous;
+  });
+  const other = U(20);
+  for (const [candidateSize, mappedSize, expected] of [
+    [8300, 24000, 'failed'],
+    [24000, 8300, 'failed'],
+    [8000, 24000, 'succeeded'],
+  ]) {
+    const f = await harness(t, {
+      bundle: templateBundle({ inject: 'a'.repeat(candidateSize) }),
+      setup(d) {
+        const dir = path.join(d, 'templates', other);
+        const text = 'b'.repeat(mappedSize);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'inject.md'), text);
+        writeSlots(d, { 1: { adoption_id: other, inject_sha256: crypto.createHash('sha256').update(text).digest('hex') } });
+      },
+    });
+    assert.equal(await f.templates.runNext(), expected, `candidate ${candidateSize}, mapped ${mappedSize}`);
+    if (expected === 'failed') {
+      assert.equal(f.sent()[0].error_message, 'slots_full');
+      assert.equal(readSlots(f.dataDir)['2'], null);
+      assert.equal(fs.existsSync(f.dir), false);
+    } else {
+      assert.equal(readSlots(f.dataDir)['2'].adoption_id, ADOPTION);
+    }
+  }
+});
+
 test('no free slot, a revoked manifest or a local write failure is CLIENT_INTERNAL', async (t) => {
   const other = { adoption_id: U(20), inject_sha256: MANIFEST_SHA };
   const full = await harness(t, { setup: (d) => writeSlots(d, { 1: other, 2: other, 3: other, 4: other }) });
