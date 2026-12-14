@@ -190,6 +190,8 @@ test('comm-bridge: a drop\'s refusal is the decision\'s notice, posted in the co
   assert.match(BRIDGE, /rejectNoticeText\(orgConfig, msg, decision\)\s*\.then\(text => sendRejectNotice\(orgConfig, msg, text\)\)/);
   assert.match(BRIDGE, /if \(decision\.noticeKind !== NOTICE_KIND_GROUP_NOT_ENABLED\) return decision\.userNotice;/);
   assert.match(BRIDGE, /resolveGroupNotEnabledNotice\(\{\s*askerId: msg\.sender_id,\s*owner: orgConfig\.owner,/);
+  // A hung member read must not hold the refusal: every read has a deadline.
+  assert.match(BRIDGE, /getMember: \(id\) => getForOrg\(orgConfig\.org_id, apiPath\(`\/members\/\$\{id\}`\), undefined, \{ timeoutMs: 3000 \}\)/);
   assert.match(BRIDGE, /apiPath\(`\/conversations\/\$\{msg\.conversation_id\}\/messages`\)/);
 });
 

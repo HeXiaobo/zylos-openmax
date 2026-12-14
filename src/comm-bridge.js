@@ -432,7 +432,8 @@ async function rejectNoticeText(orgConfig, msg, decision) {
   return resolveGroupNotEnabledNotice({
     askerId: msg.sender_id,
     owner: orgConfig.owner,
-    getMember: (id) => getForOrg(orgConfig.org_id, apiPath(`/members/${id}`)),
+    // Bounded: a hung member read must not hold the refusal (falls back to en).
+    getMember: (id) => getForOrg(orgConfig.org_id, apiPath(`/members/${id}`), undefined, { timeoutMs: 3000 }),
   });
 }
 
