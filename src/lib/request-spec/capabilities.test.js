@@ -85,7 +85,7 @@ test('request_signing_media: optional in requires, accepted only on a plain medi
     (e) => e.status === 422 && /unused: \[request_signing_media\]/.test(e.message));
 });
 
-test('request_signing_media: an older plugin build (without it) refuses the action locally with 426', () => {
+test('request_signing_media: the capability check names a missing request_signing_media (426) — the second guard behind the 422 an older build raises first', () => {
   const older = SUPPORTED_CAPABILITIES.filter((c) => c !== 'request_signing_media');
   assert.throws(() => assertCapabilities(['body_template', 'file_source', 'file_upload', 'request_signing_media'], older),
     (e) => e.status === 426 && /request_signing_media/.test(e.message) && /upgrade the openmax plugin/.test(e.message));

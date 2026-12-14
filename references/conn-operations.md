@@ -863,10 +863,13 @@ uploads, batches, or an upload action with a prefetch step) is still refused
 with `request_signing_unsupported_path`. Upload actions of a signing connector
 list `request_signing_multipart` (multipart) or `request_signing_media` (raw
 bytes) in their `request_spec.requires`, so plugin builds without this support
-never see them.
+never see them. If an older build still runs one from a stale catalog, it
+refuses it first with 422 `request_signing_unsupported_path` and sends nothing.
 
 Signed URLs, signatures and request bodies never appear in the logs (only
-method, host, path and the provider's status code).
+method, host, path and the provider's status code). For a signed upload the
+path is the action's `url_template` path with its `{placeholders}`, not the
+real one, so document ids and file names stay out of the audit.
 
 ## Capability Cache & Call Chain (runtime/connect/)
 

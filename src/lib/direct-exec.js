@@ -1548,7 +1548,7 @@ export async function invokeDirect(
 
   // request_spec actions: validate the spec (422) and the plugin capabilities
   // (426) before anything else — no network call happens for a refused spec.
-  // Request signing covers the plain path below and multipart_form
+  // Request signing covers the plain path below and multipart_form / media
   // request_spec actions (isSignableSpec); any other request_spec action of a
   // connection that must sign fails closed here, before any prefetch, file
   // read or send.
@@ -1947,7 +1947,7 @@ async function sendSignedUpload({ orgId, connId, actionDef, params, catalog, hos
     setContentType(assembled.headers, encoded.contentType);
     return signAndSend({
       c, signing, assembled, body: encoded.body, signedBody: undefined, contentType: encoded.contentType,
-      actionDef, catalog, slug: hostCtx(c).slug, orgId, connId,
+      actionDef, catalog, slug: hostCtx(c).slug, orgId, connId, auditTemplate: true,
     }, { signRequest, fetchImpl, now, audit });
   };
   let result = await sendOnce();
@@ -2019,16 +2019,20 @@ function refuseExchangeMarker(def, where) {
 
 /**
  * Sign one assembled request through cws-core /sign and send it. Shared by
- * the plain path (sendSigned) and multipart_form request_spec actions.
+ * the plain path (sendSigned) and multipart_form / media request_spec
+ * actions (sendSignedUpload).
  *
  *   - `assembled` = { method, url, headers } built WITHOUT auth;
  *   - `body`       = the exact bytes sent to the provider (never rebuilt here,
  *                    so a re-sign reuses them as-is);
  *   - `signedBody` = the bytes handed to /sign — the same bytes on the plain
- *                    path; undefined (no `body` field) for multipart_form,
- *                    whose body is not part of the provider signature;
+ *                    path; undefined (no `body` field) for multipart_form and
+ *                    media uploads, whose body no signer covers;
  *   - `contentType` = sent as content_type (for multipart it carries the
- *                    already-fixed boundary).
+ *                    already-fixed boundary; for media the file's type);
+ *   - `auditTemplate` = when true the audit shows the action's url_template
+ *                    path (placeholders, no values) instead of the real path:
+ *                    an upload path carries document ids and the file name.
  *
  * Steps: sign (one retry on a transient failure; any failure → error, never
  * an unsigned request); re-sign once if the signature already expired; the
@@ -2038,7 +2042,7 @@ function refuseExchangeMarker(def, where) {
  * redirects NOT followed (a 3xx is an error).
  */
 async function signAndSend(
-  { c, signing, assembled, body, signedBody, contentType, actionDef, catalog, slug, orgId, connId },
+  { c, signing, assembled, body, signedBody, contentType, actionDef, catalog, slug, orgId, connId, auditTemplate = false },
   { signRequest, fetchImpl, now = Date.now, audit },
 ) {
   const signReq = {
@@ -2064,7 +2068,8 @@ async function signAndSend(
   }
   checkRequestOrigin(signed.url, { actionDef, catalog, urlPlaceholders: (c && c.url_placeholders) || {}, slug });
   const target = new URL(signed.url);
-  audit(`[conn.direct] signed (${signing.scheme}) → ${assembled.method} ${target.origin}${target.pathname}`);
+  const shown = auditTemplate ? templatePathForAudit(actionDef.url_template) : `${target.origin}${target.pathname}`;
+  audit(`[conn.direct] signed (${signing.scheme}) → ${assembled.method} ${shown}`);
   const headers = { ...assembled.headers };
   for (const [hk, hv] of Object.entries(signed.headers)) {
     for (const k of Object.keys(headers)) if (k.toLowerCase() === hk.toLowerCase()) delete headers[k];
@@ -2072,7 +2077,7 @@ async function signAndSend(
   }
   const url = applyAuthToRequest(signed.url, headers, c && c.access_token, c && c.token_type, c && c.auth_injection);
   const res = await fetchImpl(url, { method: assembled.method, headers, body, redirect: 'manual' });
-  audit(`[conn.direct] signed (${signing.scheme}) ← ${res.status} ${assembled.method} ${target.origin}${target.pathname}`);
+  audit(`[conn.direct] signed (${signing.scheme}) ← ${res.status} ${assembled.method} ${shown}`);
   if (REDIRECT_STATUSES.has(res.status)) {
     await discardBody(res);
     throw Object.assign(
@@ -2081,6 +2086,11 @@ async function signAndSend(
     );
   }
   return normalizeResponse(res);
+}
+
+/** The url_template without its query: origin + path with {placeholders}. */
+function templatePathForAudit(template) {
+  return String(template || '').split('?')[0];
 }
 
 /** A query-placed token would change the signed URL after signing (422). */

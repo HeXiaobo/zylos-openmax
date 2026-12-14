@@ -340,7 +340,7 @@ test('signing: provider 401 → re-acquire once and the retry is signed again', 
   assert.equal(calls[1].opts.headers['x-tts-access-token'], 'TOKEN_SECRET_2');
 });
 
-test('signing: non-multipart_form request_spec actions and _download fail closed (422) on a signing connection — nothing sent', async () => {
+test('signing: request_spec actions other than a single multipart_form / media upload, and _download, fail closed (422) on a signing connection — nothing sent', async () => {
   const { impl, calls } = fakeFetch();
   const signer = fakeSigner();
   await assert.rejects(() => invoke({ actionSlug: 'shop_order/spec_action', params: { a: 1 } }, { fetchImpl: impl, signRequest: signer.fn }),
@@ -597,13 +597,45 @@ test('signing media: a refused tenant (CONNECT_SHOP_NOT_AUTHORIZED) and a media 
   assert.equal(calls.length, 0);
 });
 
-test('signing media: the audit carries no params, file names, tenant or token', async () => {
+test('signing media: the audit shows the url_template path — no document ids, file names, tenant or token', async () => {
   const { impl } = fakeFetch();
   const lines = [];
   await invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params: mediaParams() }, { fetchImpl: impl, signRequest: fakeSigner().fn, audit: (l) => lines.push(l) });
   const all = lines.join('\n');
-  assert.ok(!/SIGNATURE_HEX|sign=|TOKEN_SECRET|xero_tenant_id|T-1/.test(all), all);
-  assert.ok(lines.some((l) => l.includes('signed (tiktok_shop_v2) ← 200 PUT')), all);
+  assert.ok(!/SIGNATURE_HEX|sign=|TOKEN_SECRET|xero_tenant_id|T-1|INV-1|receipt\.pdf/.test(all), all);
+  const tpl = `${HOST}/Invoices/{invoice_id}/Attachments/{file_name}`;
+  assert.ok(lines.some((l) => l.includes('signed (tiktok_shop_v2) → PUT') && l.endsWith(tpl)), all);
+  assert.ok(lines.some((l) => l.includes('signed (tiktok_shop_v2) ← 200 PUT') && l.endsWith(tpl)), all);
+});
+
+for (const status of [403, 500]) {
+  test(`signing media: provider ${status} is returned as-is — no re-acquire, no retry`, async () => {
+    const { impl, calls } = fakeFetch([{ status, body: {} }, { status: 200, body: {} }]);
+    const signer = fakeSigner();
+    let acquired = 0;
+    const res = await invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params: mediaParams() }, {
+      fetchImpl: impl, signRequest: signer.fn,
+      acquire: async () => { acquired++; return signedCred({ access_token: 'TOKEN_SECRET_2' }); },
+    });
+    assert.equal(res.status_code, status);
+    assert.equal(acquired, 0);
+    assert.equal(signer.calls.length, 1);
+    assert.equal(calls.length, 1);
+  });
+}
+
+test('signing media: provider 401 → 401 returns the second 401 — exactly one retry, no third attempt', async () => {
+  const { impl, calls } = fakeFetch([{ status: 401, body: {} }, { status: 401, body: {} }, { status: 200, body: {} }]);
+  const signer = fakeSigner();
+  let acquired = 0;
+  const res = await invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params: mediaParams() }, {
+    fetchImpl: impl, signRequest: signer.fn,
+    acquire: async () => { acquired++; return signedCred({ access_token: `TOKEN_SECRET_${acquired + 1}` }); },
+  });
+  assert.equal(res.status_code, 401);
+  assert.equal(acquired, 1);
+  assert.equal(signer.calls.length, 2);
+  assert.equal(calls.length, 2);
 });
 
 test('signing media: a connection without request_signing sends the media action exactly as before — no /sign', async () => {
