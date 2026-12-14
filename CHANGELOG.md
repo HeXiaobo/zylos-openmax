@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- When the Core owner-notice script reaches OpenMax's 30-second timeout, OpenMax logs a `status=unknown` warning and skips the retry to avoid duplicate delivery. If the timeout happened before delivery, the notice may be missed (#423).
+- OpenMax gives the Core owner-notice script 90 seconds and skips retries when its deadline expires or when Core 1.1.0 or later reports unconfirmed delivery. OpenMax logs `status=unknown` in both cases, and a notice that timed out before delivery may be missed (#423, #432).
 - Sandbox owner notices are trimmed before sending, so the host relay and the direct sender get the same text. A whitespace-only notice is never sent (#414).
 - On older Core releases, sandboxed OpenMax can request access to all public domains so its legacy version check can reach GitHub or the mirror configured by `ZYLOS_UPSTREAM_CONFIG` (#421). Core must include `b526e74d` and the owner must approve the wildcard. The manifest also declares `openmax.com` for separate approval.
 - `CONNECT_SHOP_NOT_AUTHORIZED` (request signing): the error now passes through the server's detail instead of replacing it with a fixed "the user must re-authorize the connection" line. An active connection cannot be re-authorized; cws-connect 627da981 (!310) tells the merchant to create a new connection with the same seller account, grant it to the Agent and disconnect the old one. Without a server detail (the body has none) the fallback says the same. Found in TikTok Shop cross-border INT acceptance.
