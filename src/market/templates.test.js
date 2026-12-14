@@ -676,12 +676,12 @@ test('an upgrade refused for local changes is followed by template_restored once
   f.state.update('intents', null, (d) => { d.queue.push({ ...intent({ id: U(15), seq: 2, bundle_sha256: upgrade.sha }), status: 'queued' }); });
   assert.equal(await f.templates.runNext(), 'failed');
   assert.equal(f.sent()[1].error_message, 'locally_modified');
-  assert.deepEqual(f.templates.reconcile().map((i) => i.kind), ['template_locally_modified']);
+  // Restored before any reconcile run saw the change: the refused write alone must make the restore reportable.
   fs.writeFileSync(file, original);
   assert.deepEqual(f.templates.reconcile(), [{ kind: 'template_restored', adoption_id: ADOPTION, rendered_sha256: f.bundle.sha }]);
 });
 
-test('a rewrite that discards local changes clears the mark: no template_restored follows', async (t) => {
+test('a rewrite that discards local changes counts as reported: no template_restored follows', async (t) => {
   const f = await harness(t, { c15: [applied, applied, applied] });
   await f.templates.runNext();
   fs.appendFileSync(path.join(f.dir, 'sop/triage.md'), 'edited\n');
