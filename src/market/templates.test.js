@@ -108,6 +108,13 @@ test('a sha mismatch or an over-budget inject segment writes nothing', async (t)
 // The emitter adds the priority and path lines; a section that would then not fit prints nothing, so it is refused at
 // install. Mutation check: dropping the composeSection precheck in writeBundle makes this fail.
 test('a template whose whole section does not fit the shard budget writes nothing', async (t) => {
+  // Use the host display path so the long fixture directory contributes to the shard budget.
+  const previous = process.env.ZYLOS_DIR;
+  delete process.env.ZYLOS_DIR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ZYLOS_DIR;
+    else process.env.ZYLOS_DIR = previous;
+  });
   const bundle = templateBundle({ inject: 'a'.repeat(32000) });
   const ok = await harness(t, { bundle });
   assert.equal(await ok.templates.runNext(), 'succeeded');
