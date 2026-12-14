@@ -7,6 +7,8 @@ import { HOST_SKILL, MODULE_REL } from './config.js';
 import { isCanonicalUuid, isSha256Hex } from './ids.js';
 import { readJson, writeJsonAtomic } from './state.js';
 import { sessionMode, usesSessionGroups } from './zylos-mode.js';
+import { compareCoreVersions, readCoreVersion } from '../lib/core-version.js';
+import { isSandboxed } from '../lib/sandbox.js';
 
 export const SLOT_COUNT = 4;
 export const SLOTS_FILE = 'slots.json';
@@ -152,9 +154,28 @@ export function declarationsInPlace(zylosDir) {
   });
 }
 
-// True when every declaration is in place and its hook exists.
-export function declarationsReady(zylosDir) {
-  return hooksPresent(zylosDir) && declarationsInPlace(zylosDir);
+export const MIN_SHARD_CORE_VERSION = '1.1.0';
+
+export function manifestCoreVersion(zylosDir, env = process.env) {
+  return readCoreVersion({ env: { ...env, ZYLOS_DIR: zylosDir } });
+}
+
+// The manifest makes template writes possible. Session markers still confirm activation.
+export function declarationsReady(zylosDir, { env = process.env, sandboxed = isSandboxed(),
+  version = manifestCoreVersion(zylosDir, env) } = {}) {
+  const comparison = compareCoreVersions(version, MIN_SHARD_CORE_VERSION);
+  // Core's package metadata may be outside the component mount namespace.
+  return comparison === null ? sandboxed : comparison >= 0;
+}
+
+export function* ownedDeclarations(zylosDir) {
+  for (const n of SLOTS) {
+    const file = path.join(shardsDir(zylosDir), `${shardName(n)}.json`);
+    try {
+      if (!fs.lstatSync(file).isFile()) continue;
+      if (JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8'))) === JSON.stringify(declaration(n))) yield file;
+    } catch { /* An unreadable declaration cannot be identified as ours. */ }
+  }
 }
 
 // Writes the four static declarations; returns the names written. Existing identical files are left alone and no

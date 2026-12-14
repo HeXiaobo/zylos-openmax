@@ -6,7 +6,7 @@ import path from 'node:path';
 import { AGENT, ORG, ORG2, U, pullHarness } from './test-support/fake/pull.js';
 import { startFakeStorage } from './test-support/fake/storage.js';
 import { MANIFEST_SHA, templateBundle } from './test-support/fake/bundle.js';
-import { fakeZylos } from './test-support/fake/zylos.js';
+import { fakeZylos, setFakeCoreVersion } from './test-support/fake/zylos.js';
 import { createIntentPuller } from './intents.js';
 import { EMPTY_REVOKED, createRevocationPuller } from './revocations.js';
 import { createTemplates } from './templates.js';
@@ -14,7 +14,6 @@ import { DAILY_HOOKS_REQUESTS, HOOKS_SESSION_TEXT, HOOKS_SETTLE_MS, QUICK_IDLE_S
 import { tmpHome } from './test-support/helpers.js';
 import { ensureDeclarations, readSlots, shardsDir, writeSlots } from './shards.js';
 import { HOOKS_MAX_DEFERRAL_MS, HOOKS_REPORT_MARGIN_MS } from './templates.js';
-import { writeSlotHooks } from './test-support/fake/zylos.js';
 import { emitSlot } from './shard-emitter.js';
 import { POLICY_SHA256 } from './policy/pin.js';
 import { C02, SKILL, VID, skillHarness } from './test-support/fake/skills.js';
@@ -41,7 +40,7 @@ async function harness(t, {
   if (dataDir) h.dataDir = dataDir(h.dataDir);
   const storage = await startFakeStorage();
   t.after(storage.close);
-  const zylosDir = fakeZylos({ hooks: true });
+  const zylosDir = fakeZylos({ version: '1.1.0' });
   ensureDeclarations(zylosDir);
   const act = activation ? activationFor(h, zylosDir) : null;
   h.fake.script('POST', C01, page(items ?? [intent({ bundle_sha256: bundle.sha })]));
@@ -286,7 +285,7 @@ test('a new epoch clears the slot map and quarantines adoption dirs only when sl
 
 test('skill and template intents of one org run in seq order across both runners', async (t) => {
   const h = await skillHarness(t);
-  const zylosDir = fakeZylos({ hooks: true });
+  const zylosDir = fakeZylos({ version: '1.1.0' });
   ensureDeclarations(zylosDir);
   const bundle = templateBundle();
   h.fake.script('GET', C04, { status: 200, json: {
@@ -353,9 +352,9 @@ test('a template uninstall also removes the copies of that adoption a crash left
   assert.deepEqual(fs.readdirSync(root), [`${U(30)}.new-cccccccccccc`]);
 });
 
-test('without the slot hooks, or with a revoked bundle sha, nothing is written', async (t) => {
+test('with an unsupported Core or a revoked bundle sha, nothing is written', async (t) => {
   const f = await harness(t, { setup: () => {} });
-  fs.rmSync(path.join(f.zylosDir, '.claude', 'settings.json'));
+  setFakeCoreVersion(f.zylosDir, '1.0.5');
   assert.equal(await f.templates.runNext(), 'failed');
   assert.deepEqual([f.sent()[0].error_code, f.sent()[0].error_message], ['CLIENT_INTERNAL', 'inject_unavailable']);
   assert.equal(f.fake.requests.filter((r) => r.path === C04).length, 0);
@@ -550,13 +549,14 @@ test('a template uninstall moves the content out whole even when it cannot be de
 });
 
 const codex = (f) => {
+  setFakeCoreVersion(f.zylosDir, '1.0.5');
   fs.mkdirSync(path.join(f.zylosDir, '.zylos'), { recursive: true });
   fs.writeFileSync(path.join(f.zylosDir, '.zylos', 'config.json'), '{"runtime":"codex"}');
 };
 
 const MIN = 60 * 1000;
 
-test('on Codex a write waits for the slot hooks with an alert at once; it lands once they appear', async (t) => {
+test('on Codex an existing held write and alert clear when Core supports manifest shards', async (t) => {
   const bundle = templateBundle();
   const f = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-20T00:00:00Z' })] });
   codex(f);
@@ -569,7 +569,7 @@ test('on Codex a write waits for the slot hooks with an alert at once; it lands 
   assert.deepEqual(f.state.read('intents', null).queue.map((q) => q.status), ['running']);
   assert.equal(f.lines.filter((l) => /waits for the slot hooks/.test(l)).length, 1);
 
-  writeSlotHooks(f.zylosDir, { runtime: 'codex' });
+  setFakeCoreVersion(f.zylosDir, '1.1.0');
   f.serveAgain(bundle, '2026-10-18T00:00:00Z');
   assert.equal(await f.templates.runNext(), 'succeeded');
   assert.equal(f.sent()[0].status, 'succeeded');
@@ -626,7 +626,7 @@ test('on Codex a write with no known expiry waits one round, and an expired one 
   assert.match(alertsOf(g).template_hooks_pending.message, /restart the Codex session/);
   assert.ok(g.lines.some((l) => /expired before it was run; dropped/.test(l)));
   assert.deepEqual(g.state.read('intents', null).queue, []);
-  writeSlotHooks(g.zylosDir, { runtime: 'codex' });
+  setFakeCoreVersion(g.zylosDir, '1.1.0');
   g.templates.reconcile();
   assert.equal(alertsOf(g).template_hooks_pending, undefined);
 });
@@ -728,29 +728,29 @@ test('on Codex a write with rounds 5 to 6 min apart is reported within HOOKS_MAX
   assert.equal(f.sent()[0].error_message, 'inject_unavailable');
 });
 
-test('reconcile clears the hooks alert once the Codex slot hooks are present', async (t) => {
+test('reconcile clears the hooks alert once Core supports manifest shards', async (t) => {
   const bundle = templateBundle();
   const f = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-17T00:00:00Z' })] });
   codex(f);
   assert.equal(await f.templates.runNext(), 'deferred');
   f.templates.reconcile();
   assert.ok(alertsOf(f).template_hooks_pending);
-  writeSlotHooks(f.zylosDir, { runtime: 'codex' });
+  setFakeCoreVersion(f.zylosDir, '1.1.0');
   f.templates.reconcile();
   assert.equal(alertsOf(f).template_hooks_pending, undefined);
   assert.equal(f.state.read('template_hooks', null), null);
 });
 
-test('on Claude missing slot hooks still fail the write at once', async (t) => {
+test('on Claude unsupported Core fails the write at once', async (t) => {
   const f = await harness(t);
-  fs.rmSync(path.join(f.zylosDir, '.claude', 'settings.json'));
+  setFakeCoreVersion(f.zylosDir, '1.0.5');
   assert.equal(await f.templates.runNext(), 'failed');
   assert.deepEqual([f.sent()[0].error_code, f.sent()[0].error_message], ['CLIENT_INTERNAL', 'inject_unavailable']);
   assert.equal(f.state.read('template_hooks', null), null);
   assert.equal(alertsOf(f).template_hooks_pending, undefined);
 });
 
-test('on Codex a held write asks for one new session; it runs once the hooks appear', async (t) => {
+test('on Codex a held write resumes when Core supports manifest shards', async (t) => {
   const bundle = templateBundle();
   const f = await harness(t, { bundle, activation: true, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-20T00:00:00Z' })] });
   codex(f);
@@ -763,7 +763,7 @@ test('on Codex a held write asks for one new session; it runs once the hooks app
   await f.act.activation.tick();
   assert.equal(f.act.controls.length, 1);
 
-  writeSlotHooks(f.zylosDir, { runtime: 'codex' });
+  setFakeCoreVersion(f.zylosDir, '1.1.0');
   let ready = 0;
   await f.act.activation.tick({ onHooksReady: () => { ready += 1; } });
   assert.equal(ready, 1);
@@ -834,10 +834,10 @@ test('on Codex with the new-session budget used up a held write is reported as b
   assert.equal(f.act.controls.length, 0);
 });
 
-test('on Claude no new session is asked for the slot hooks, missing or present', async (t) => {
+test('on Claude manifest readiness does not request a session for slot hooks', async (t) => {
   const f = await harness(t, { activation: true });
   f.act.status();
-  fs.rmSync(path.join(f.zylosDir, '.claude', 'settings.json'));
+  setFakeCoreVersion(f.zylosDir, '1.0.5');
   assert.equal(await f.templates.runNext(), 'failed');
   assert.equal(f.sent()[0].error_message, 'inject_unavailable');
   assert.equal(f.state.read('activation', null)?.hooks ?? null, null);

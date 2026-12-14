@@ -16,7 +16,7 @@ import { CREDENTIAL_ALERT, DashboardError } from './dashboard.js';
 import { createStarter } from './starter.js';
 import { MARKER_FILE, readMarker } from './shard-emitter.js';
 import { ensureDeclarations, shardsDir } from './shards.js';
-import { fakeZylos, writeSlotHooks } from './test-support/fake/zylos.js';
+import { fakeZylos, setFakeCoreVersion } from './test-support/fake/zylos.js';
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const A1 = U(41);
@@ -2172,12 +2172,12 @@ test('hooks: no request past DAILY_HOOKS_REQUESTS or when the enqueue is refused
   assert.ok(g.lines.filter((l) => /new session not requested/.test(l)).length === 1);
 });
 
-test('hooks: once they appear the record ends, the request is withdrawn and onHooksReady is called once', async (t) => {
+test('hooks: manifest readiness ends the record and withdraws the previous request', async (t) => {
   const f = await harness(t, { deliver: false });
   const { a, zylosDir } = hooksActivation(f);
   f.status({ idle_seconds: QUICK_IDLE_SECONDS });
   assert.equal(await a.hooksSession({ until: until(f) }), 'requested');
-  writeSlotHooks(zylosDir, { runtime: 'codex' });
+  setFakeCoreVersion(zylosDir, '1.1.0');
   let ready = 0;
   await a.tick({ onHooksReady: () => { ready += 1; } });
   await a.tick({ onHooksReady: () => { ready += 1; } });

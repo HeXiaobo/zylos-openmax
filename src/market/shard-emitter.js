@@ -132,7 +132,7 @@ function readVerified(dir, name, sha) {
 
 // The parts of the adoption recorded in slot, only when its inject.md (and role.json, when the slot records one) still
 // match the recorded sha256 and fit the budget; null otherwise. Never throws.
-export function slotParts(dataDir, slot) {
+export function slotParts(dataDir, slot, displayDataDir = dataDir) {
   try {
     const dir = path.join(dataDir, 'templates', slot.adoption_id);
     if (!fs.lstatSync(dir).isDirectory()) return null;
@@ -145,7 +145,7 @@ export function slotParts(dataDir, slot) {
       if (!role) return null;
       lines = roleLines(role);
     }
-    return composeParts(dir, lines + utf8.decode(raw));
+    return composeParts(path.join(displayDataDir, 'templates', slot.adoption_id), lines + utf8.decode(raw));
   } catch {
     return null;
   }
@@ -153,14 +153,14 @@ export function slotParts(dataDir, slot) {
 
 // What the SLOT_COUNT shards print: the parts of each mapped adoption in slot order, a template only as a whole
 // (one that no longer fits after the earlier ones is left out); items names the adoptions printed.
-export function shardLayout(dataDir) {
+export function shardLayout(dataDir, displayDataDir = dataDir) {
   const parts = [];
   const items = [];
   const slots = readSlots(dataDir);
   if (!slots) return { parts, items };
   for (let n = 1; n <= SLOT_COUNT; n++) {
     const slot = slots[String(n)];
-    const p = slot && slotParts(dataDir, slot);
+    const p = slot && slotParts(dataDir, slot, displayDataDir);
     if (p && parts.length + p.length <= SLOT_COUNT) {
       parts.push(...p);
       items.push({ adoption_id: slot.adoption_id, ...(slot.bundle_sha256 ? { rendered_sha256: slot.bundle_sha256 } : {}) });
@@ -229,12 +229,12 @@ export function readGroupMarkers(dataDir) {
 
 const idOrNull = (v) => (typeof v === 'string' && v && v.length <= 200 ? v : null);
 
-function writeGroupMarker(dataDir, { env, payload, at, items }) {
+function writeGroupMarker(dataDir, { env, payload, manifest, at, items }) {
   const group = payload?.session_group ?? env.ZYLOS_SESSION_GROUP;
   if (!validGroup(group)) return;
   fs.mkdirSync(path.join(dataDir, GROUP_MARKER_DIR), { recursive: true, mode: 0o700 });
   writeJsonAtomic(groupMarkerFile(dataDir, group), {
-    group, run_id: idOrNull(env.ZYLOS_RUN_ID), session_id: idOrNull(payload?.session_id), at, items,
+    group, run_id: manifest ? null : idOrNull(env.ZYLOS_RUN_ID), session_id: idOrNull(payload?.session_id), at, items,
   });
 }
 
@@ -242,17 +242,20 @@ function writeGroupMarker(dataDir, { env, payload, at, items }) {
 // read. payload is the SessionStart hook input. Never throws; anything unexpected prints nothing.
 export function emitSlot(n, {
   dataDir = resolveDataDir(process.env), now = Date.now, payload = null, env = process.env, zylosDir = defaultZylosDir(env),
+  manifest = false, displayDataDir = dataDir,
 } = {}) {
   let at = null;
   let layout = { parts: [], items: [] };
   try {
     if (n === 1) at = new Date(now()).toISOString();
-    layout = shardLayout(dataDir);
+    layout = shardLayout(dataDir, displayDataDir);
   } catch { /* nothing printed */ }
   if (at) {
     try { writeJsonAtomic(path.join(dataDir, MARKER_FILE), { at, items: layout.items }); } catch { /* the session still starts */ }
     try {
-      if (usesSessionGroups(sessionMode(zylosDir))) writeGroupMarker(dataDir, { env, payload, at, items: layout.items });
+      if (manifest || usesSessionGroups(sessionMode(zylosDir))) {
+        writeGroupMarker(dataDir, { env, payload, manifest, at, items: layout.items });
+      }
     } catch { /* the session still starts */ }
   }
   return layout.parts[n - 1] ?? '';

@@ -13,6 +13,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Requires Core 1.1.0 or later (#433).** Upgrade Core before upgrading OpenMax. Core loads the four Marketplace template shards from OpenMax's `SKILL.md` and configures the runtime hooks. If the standalone `om-marketplace-client` is installed, uninstall it before upgrading OpenMax. Both clients use the same shard names.
+- With sandboxing enabled, each OpenMax upgrade containing script hooks requires owner approval. Inspect each shard and approve its reported digest from the instance owner's shell. The `all` scope covers every session group. The default `own_channel` covers OpenMax groups. Core can renew approvals on upgrade for unchanged declarations.
+
+  ```sh
+  for n in 1 2 3 4; do
+    zylos sandbox hooks inspect openmax "session_start:market-template-$n"
+  done
+  zylos sandbox hooks approve openmax session_start:market-template-1 'digest-from-inspect-1' all
+  zylos sandbox hooks approve openmax session_start:market-template-2 'digest-from-inspect-2' all
+  zylos sandbox hooks approve openmax session_start:market-template-3 'digest-from-inspect-3' all
+  zylos sandbox hooks approve openmax session_start:market-template-4 'digest-from-inspect-4' all
+  ```
+
+- Manifest hooks read `components/openmax/market` under the instance root. Instances using `OM_MARKETPLACE_CLIENT_HOME` must move their Marketplace state to the default data directory before switching to manifest hooks. A host install or upgrade on supported Core removes matching legacy OpenMax shard files. If OpenMax was upgraded first, the old files can produce shadowing warnings after the Core upgrade until OpenMax's host setup runs again.
+
 - On Core versions with the owner notice script, platform owner notices on the host and in the sandbox go to `alert_target`. With the default or unset target, look in the pinned Dashboard Origin conversation instead of your most recent IM private chat.
 - On Core 1.1.0 and later, Core's daily check handles OpenMax automatic upgrades. OpenMax ignores `autoUpgrade.enabled` and `autoUpgrade.intervalHours` in its own `config.json`. For both host and sandboxed installs, run `zylos sandbox auto-upgrade openmax on` on the host to enable Core's component setting. Use `off` to disable automatic upgrades and keep Core's update reminders. In the Dashboard, find the same setting under **Components & skills → OpenMax → Sandbox profile → Upgrade automatically** and click **Save**. The host install stays on the host if Core creates a profile for it (#423).
 - On Core versions older than 1.1.0 that provide the upgrade request script, enable both the OpenMax schedule and Core automatic upgrades. In the OpenMax `config.json`, set `autoUpgrade.enabled` to `true` (the default is `false`), then restart OpenMax to load the schedule. Enable Core automatic upgrades using the same command or Dashboard setting. Core acknowledges the request when it starts or queues the upgrade. Core handles installation and attempts to notify the owner if the upgrade fails. On host installs, Core provides the failure notice (#420).

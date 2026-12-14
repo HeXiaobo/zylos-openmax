@@ -68,6 +68,11 @@ dependencies:
   - comm-bridge
 c4:
   delivery: stdin
+  session_start_shards:
+    - { name: market-template-1, order: 61, entry: src/market/shards/session-start-1.js, budget: { maxChars: 10000, maxTokens: 2200 } }
+    - { name: market-template-2, order: 62, entry: src/market/shards/session-start-2.js, budget: { maxChars: 10000, maxTokens: 2200 } }
+    - { name: market-template-3, order: 63, entry: src/market/shards/session-start-3.js, budget: { maxChars: 10000, maxTokens: 2200 } }
+    - { name: market-template-4, order: 64, entry: src/market/shards/session-start-4.js, budget: { maxChars: 10000, maxTokens: 2200 } }
 c4_capabilities:
   attachments: true
 sandbox:

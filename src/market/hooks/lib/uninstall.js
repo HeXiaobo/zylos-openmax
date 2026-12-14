@@ -9,7 +9,7 @@ import { isCanonicalUuid } from '../../ids.js';
 import { SKILL_DIR_PREFIX } from '../../land.js';
 import { readMarker } from '../../skills.js';
 import { quarantine as quarantineTemplate } from '../../templates.js';
-import { SLOT_COUNT, declaration, defaultZylosDir, emptySlots, shardName, shardsDir, syncHooks, writeSlots } from '../../shards.js';
+import { defaultZylosDir, emptySlots, ownedDeclarations, syncHooks, writeSlots } from '../../shards.js';
 import { revokeDashboardKey, runCommand } from './dashboard-key.js';
 
 export const SERVICE = 'zylos-om-marketplace-client';
@@ -132,11 +132,7 @@ export function dropUninstalledRecords(state, { skillsDir, dataDir, now = Date.n
 function removeDeclarations(zylosDir, dataDir, { env, sync, log }) {
   const pending = path.join(dataDir, SYNC_PENDING);
   let removed = 0;
-  for (let n = 1; n <= SLOT_COUNT; n++) {
-    const file = path.join(shardsDir(zylosDir), `${shardName(n)}.json`);
-    let cur = null;
-    try { cur = readJson(file, null); } catch { /* not ours */ }
-    if (JSON.stringify(cur) !== JSON.stringify(declaration(n))) continue;
+  for (const file of ownedDeclarations(zylosDir)) {
     if (!removed) {
       fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(pending, '');
