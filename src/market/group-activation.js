@@ -4,7 +4,6 @@ import { isCanonicalUuid, isSha256Hex } from './ids.js';
 import { enqueueUrgent } from './reconcile.js';
 import { credentialUnavailable, requestBlocker } from './dashboard.js';
 import { readGroupMarker, readGroupMarkers } from './shard-emitter.js';
-import { agyNoted, noteRuntimes } from './shards.js';
 import { StateError } from './state.js';
 
 // Template activation on zylos-core 1.x. Every session start loads the current templates, so writing the template is
@@ -330,7 +329,6 @@ export function createGroupActivation({
       return credentialUnavailable(err) ? 'unavailable' : null;
     }
     ev.degraded = false;
-    noteRuntimes(zylosDir, groups.map((g) => g.runtime).filter(Boolean), { complete: listKnown !== false });
     for (const g of groups) if (g.id) consider(ev, g.id);
     ev.listedAll = listKnown !== false;
     if (!ev.listedAll && now() - ev.startedAt >= RELIST_MS) {
@@ -362,18 +360,6 @@ export function createGroupActivation({
   function confirmedIn(group, ev) {
     const m = readGroupMarker(dataDir, group);
     return Boolean(m && m.at > ev.at && m.items.some((i) => i.adoption_id === ev.adoptionId && i.rendered_sha256 === ev.sha));
-  }
-
-  // While a session group was last seen running agy, the running groups are listed at each tick so its hook file stops
-  // being required once no agy group runs.
-  async function refreshRuntimes(listing) {
-    if (!dashboard || !agyNoted(zylosDir)) return;
-    try {
-      const { groups, listKnown } = await runningGroups(listing);
-      noteRuntimes(zylosDir, groups.map((g) => g.runtime).filter(Boolean), { complete: listKnown !== false });
-    } catch (err) {
-      logger.debug(`activation: session group runtimes not read (${err.message})`);
-    }
   }
 
   const queue = (entries) => {
@@ -597,7 +583,6 @@ export function createGroupActivation({
     // and the markers reported.
     async tick() {
       const listing = { p: null };
-      await refreshRuntimes(listing);
       for (const ev of [...events]) {
         try {
           await ev.listed;

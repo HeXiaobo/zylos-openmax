@@ -3,17 +3,14 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AGENT, ORG, ORG2, U, pullHarness } from './test-support/fake/pull.js';
+import { AGENT, ORG, U, pullHarness } from './test-support/fake/pull.js';
 import { startFakeStorage } from './test-support/fake/storage.js';
 import { MANIFEST_SHA, templateBundle } from './test-support/fake/bundle.js';
 import { fakeZylos, setFakeCoreVersion } from './test-support/fake/zylos.js';
 import { createIntentPuller } from './intents.js';
 import { EMPTY_REVOKED, createRevocationPuller } from './revocations.js';
 import { createTemplates } from './templates.js';
-import { DAILY_HOOKS_REQUESTS, HOOKS_SESSION_TEXT, HOOKS_SETTLE_MS, QUICK_IDLE_SECONDS, createActivation } from './activation.js';
-import { tmpHome } from './test-support/helpers.js';
-import { ensureDeclarations, readSlots, shardsDir, writeSlots } from './shards.js';
-import { HOOKS_MAX_DEFERRAL_MS, HOOKS_REPORT_MARGIN_MS } from './templates.js';
+import { readSlots, writeSlots } from './shards.js';
 import { emitSlot } from './shard-emitter.js';
 import { POLICY_SHA256 } from './policy/pin.js';
 import { C02, SKILL, VID, skillHarness } from './test-support/fake/skills.js';
@@ -32,17 +29,15 @@ const intent = (over = {}) => ({
 });
 const page = (items) => ({ status: 200, json: { items, has_more: false, next_after_seq: items.at(-1).seq, policy_sha256: POLICY_SHA256 } });
 
-// Fake market and storage serving one template bundle through C-01, C-04 and C-15, and a zylos dir with declarations.
+// Fake market and storage serving one template bundle through C-01, C-04 and C-15.
 async function harness(t, {
-  bundle = templateBundle(), served, c04, c15 = [applied, applied], items, setup, orgs = {}, dataDir, revocations: puller, starter = null, activation = null,
+  bundle = templateBundle(), served, c04, c15 = [applied, applied], items, setup, orgs = {}, dataDir, revocations: puller, starter = null,
 } = {}) {
   const h = await pullHarness(t, { orgs });
   if (dataDir) h.dataDir = dataDir(h.dataDir);
   const storage = await startFakeStorage();
   t.after(storage.close);
   const zylosDir = fakeZylos({ version: '1.1.0' });
-  ensureDeclarations(zylosDir);
-  const act = activation ? activationFor(h, zylosDir) : null;
   h.fake.script('POST', C01, page(items ?? [intent({ bundle_sha256: bundle.sha })]));
   h.fake.script('GET', C04, ...(c04 ?? [{ status: 200, json: {
     download_url: storage.serve('/t', { status: 200, body: served ?? bundle.zip }), expires_at: '2026-10-16T00:05:00Z', sha256: bundle.sha, size: bundle.size,
@@ -52,7 +47,7 @@ async function harness(t, {
   const revocations = puller ?? createRevocationPuller({ api: h.api, state: h.state, orgs: h.orgs, logger: h.logger, now: h.now });
   const make = () => createTemplates({
     api: h.api, state: h.state, orgs: h.orgs, logger: h.logger, dataDir: h.dataDir, zylosDir, revocations, emulatorOrigin: storage.origin,
-    now: h.now, sleep: async () => {}, starter, activation: act?.activation ?? null,
+    now: h.now, sleep: async () => {}, starter,
   });
   const templates = make();
   setup?.(h.dataDir, h.state);
@@ -61,26 +56,7 @@ async function harness(t, {
   const serveAgain = (b = bundle, expiresAt = '2026-10-16T00:05:00Z') => h.fake.script('GET', C04, { status: 200, json: {
     download_url: storage.serve(`/t${h.fake.requests.length}`, { status: 200, body: b.zip }), expires_at: expiresAt, sha256: b.sha, size: b.size,
   } });
-  return { ...h, bundle, zylosDir, make, templates, sent, serveAgain, act, dir: path.join(h.dataDir, 'templates', ADOPTION) };
-}
-
-// A real activation with a fake runtime status file and control queue; controls lists the content of each request.
-function activationFor(h, zylosDir) {
-  const statusFile = path.join(tmpHome(), 'agent-status.json');
-  const controls = [];
-  const control = {
-    async enqueue(content) { controls.push(content); return { id: controls.length }; },
-    async get() { return 'done'; },
-    async ack() {},
-  };
-  const activation = createActivation({ state: h.state, dataDir: h.dataDir, zylosDir, logger: h.logger, now: h.now, statusFile, control });
-  // A fresh status file of an idle, healthy Agent.
-  const status = (over = {}) => {
-    fs.writeFileSync(statusFile, JSON.stringify({ state: 'idle', active_tools: 0, idle_seconds: QUICK_IDLE_SECONDS, ...over }));
-    const at = (h.clock.t - 1000) / 1000;
-    fs.utimesSync(statusFile, at, at);
-  };
-  return { activation, controls, status };
+  return { ...h, bundle, zylosDir, make, templates, sent, serveAgain, dir: path.join(h.dataDir, 'templates', ADOPTION) };
 }
 
 test('a render version 2 bundle records role.json in the slot and is emitted with its duty and boundary', async (t) => {
@@ -260,7 +236,6 @@ test('a new epoch clears the slot map and quarantines adoption dirs only when sl
   const templates = path.join(f.dataDir, 'templates');
   fs.mkdirSync(path.join(templates, 'keep-me'));
   fs.mkdirSync(path.join(templates, ADOPTION.toUpperCase()));
-  const decls = fs.readdirSync(shardsDir(f.zylosDir)).sort();
   const restart = () => { f.state.write('epoch', null); f.make(); };
 
   fs.writeFileSync(path.join(f.dataDir, 'slots.json'), 'not json');
@@ -280,13 +255,11 @@ test('a new epoch clears the slot map and quarantines adoption dirs only when sl
   assert.deepEqual(Object.values(readSlots(f.dataDir)), [null, null, null, null]);
   assert.deepEqual(fs.readdirSync(templates).sort(), [ADOPTION.toUpperCase(), 'keep-me'].sort());
   assert.ok(fs.existsSync(path.join(f.dataDir, 'quarantine', ADOPTION, 'inject.md')));
-  assert.deepEqual(fs.readdirSync(shardsDir(f.zylosDir)).sort(), decls);
 });
 
 test('skill and template intents of one org run in seq order across both runners', async (t) => {
   const h = await skillHarness(t);
   const zylosDir = fakeZylos({ version: '1.1.0' });
-  ensureDeclarations(zylosDir);
   const bundle = templateBundle();
   h.fake.script('GET', C04, { status: 200, json: {
     download_url: h.storage.serve('/t', { status: 200, body: bundle.zip }), expires_at: '2026-10-16T00:05:00Z', sha256: bundle.sha, size: bundle.size,
@@ -548,199 +521,6 @@ test('a template uninstall moves the content out whole even when it cannot be de
   assert.deepEqual(f.templates.reconcile(), []);
 });
 
-const codex = (f) => {
-  setFakeCoreVersion(f.zylosDir, '1.0.5');
-  fs.mkdirSync(path.join(f.zylosDir, '.zylos'), { recursive: true });
-  fs.writeFileSync(path.join(f.zylosDir, '.zylos', 'config.json'), '{"runtime":"codex"}');
-};
-
-const MIN = 60 * 1000;
-
-test('on Codex an existing held write and alert clear when Core supports manifest shards', async (t) => {
-  const bundle = templateBundle();
-  const f = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-20T00:00:00Z' })] });
-  codex(f);
-  assert.equal(await f.templates.runNext(), 'deferred');
-  assert.match(alertsOf(f).template_hooks_pending.message, /restart the Codex session, then adopt the template again/);
-  assert.equal(await f.templates.runNext(), 'deferred');
-  assert.deepEqual(f.sent(), []);
-  assert.equal(f.fake.requests.filter((r) => r.path === C04).length, 0);
-  assert.equal(fs.existsSync(f.dir), false);
-  assert.deepEqual(f.state.read('intents', null).queue.map((q) => q.status), ['running']);
-  assert.equal(f.lines.filter((l) => /waits for the slot hooks/.test(l)).length, 1);
-
-  setFakeCoreVersion(f.zylosDir, '1.1.0');
-  f.serveAgain(bundle, '2026-10-18T00:00:00Z');
-  assert.equal(await f.templates.runNext(), 'succeeded');
-  assert.equal(f.sent()[0].status, 'succeeded');
-  assert.equal(alertsOf(f).template_hooks_pending, undefined);
-  assert.equal(f.state.read('template_hooks', null), null);
-});
-
-test('on Codex a write with the market\'s 10 min expiry is reported as inject_unavailable at least 2 min before it expires', async (t) => {
-  const bundle = templateBundle();
-  const pending = (f) => assert.match(alertsOf(f).template_hooks_pending.message, /restart the Codex session/);
-  const unavailable = (f) => assert.deepEqual(
-    f.sent().map((b) => [b.status, b.error_code, b.error_message, b.rendered_sha256]), [['failed', 'CLIENT_INTERNAL', 'inject_unavailable', bundle.sha]],
-  );
-  const early = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-16T00:10:00Z' })] });
-  codex(early);
-  assert.equal(await early.templates.runNext(), 'deferred');
-  pending(early);
-  let left = Date.parse('2026-10-16T00:10:00Z') - early.clock.t;
-  while ((await early.templates.runNext()) === 'deferred') {
-    early.clock.t += MIN;
-    left -= MIN;
-  }
-  assert.ok(left >= HOOKS_REPORT_MARGIN_MS - MIN && left > 2 * MIN, `reported with ${left} ms left`);
-  unavailable(early);
-  pending(early);
-  assert.deepEqual(early.state.read('intents', null).queue, []);
-  assert.equal(early.fake.requests.filter((r) => r.path === C04).length, 0);
-
-  // Pulled with less than the margin left: reported in its first round.
-  const late = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-16T00:07:00Z' })] });
-  codex(late);
-  assert.equal(await late.templates.runNext(), 'failed');
-  unavailable(late);
-  pending(late);
-  late.clock.t += 25 * 60 * MIN;
-  assert.equal(await late.templates.runNext(), null);
-  pending(late);
-});
-
-test('on Codex a write with no known expiry waits one round, and an expired one is never dropped without an alert', async (t) => {
-  const bundle = templateBundle();
-  const f = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha })] });
-  f.state.update('intents', null, (d) => { delete d.queue[0].expires_at; });
-  codex(f);
-  assert.equal(await f.templates.runNext(), 'deferred');
-  assert.equal(await f.templates.runNext(), 'failed');
-  assert.equal(f.sent()[0].error_message, 'inject_unavailable');
-  assert.deepEqual(f.state.read('template_hooks', null).deferred, {});
-
-  const g = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-16T00:10:00Z' })] });
-  codex(g);
-  g.clock.t += 11 * MIN;
-  assert.equal(await g.templates.runNext(), null);
-  assert.match(alertsOf(g).template_hooks_pending.message, /restart the Codex session/);
-  assert.ok(g.lines.some((l) => /expired before it was run; dropped/.test(l)));
-  assert.deepEqual(g.state.read('intents', null).queue, []);
-  setFakeCoreVersion(g.zylosDir, '1.1.0');
-  g.templates.reconcile();
-  assert.equal(alertsOf(g).template_hooks_pending, undefined);
-});
-
-test('on Codex a write with 6 min between rounds is reported with more than 2 min left', async (t) => {
-  const bundle = templateBundle();
-  const f = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-16T00:13:30Z' })] });
-  codex(f);
-  let rounds = 0;
-  while ((await f.templates.runNext()) === 'deferred') {
-    f.clock.t += 6 * MIN;
-    rounds += 1;
-  }
-  const left = Date.parse('2026-10-16T00:13:30Z') - f.clock.t;
-  assert.equal(rounds, 1);
-  assert.ok(left > 2 * MIN, `reported with ${left} ms left`);
-  assert.equal(f.sent()[0].error_message, 'inject_unavailable');
-});
-
-test('on Codex a write is not deferred while a later template intent is queued', async (t) => {
-  const bundle = templateBundle();
-  const exp = '2026-10-16T00:10:00Z';
-  const f = await harness(t, { bundle, items: [
-    intent({ bundle_sha256: bundle.sha, expires_at: exp }),
-    intent({ id: U(14), bundle_sha256: bundle.sha, expires_at: exp, seq: 2 }),
-  ] });
-  codex(f);
-  assert.equal(await f.templates.runNext(), 'failed');
-  assert.deepEqual(f.sent().map((b) => [b.intent_id, b.error_message]), [[INTENT, 'inject_unavailable']]);
-  assert.match(alertsOf(f).template_hooks_pending.message, /restart the Codex session/);
-  assert.equal(await f.templates.runNext(), 'deferred');
-  assert.deepEqual(Object.keys(f.state.read('template_hooks', null).deferred), [U(14)]);
-
-  // Queued behind it: a template uninstall or one of another org counts; one not runnable or a skill intent does not.
-  const behind = async (over, want) => {
-    const g = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: exp })] });
-    codex(g);
-    g.state.update('intents', null, (d) => { d.queue.push({ ...d.queue[0], id: U(14), seq: 2, ...over }); });
-    assert.equal(await g.templates.runNext(), want, JSON.stringify(over));
-  };
-  await behind({ op: 'uninstall', adoption_id: U(15) }, 'failed');
-  await behind({ org_id: ORG2 }, 'failed');
-  await behind({ org_id: ORG2, op: 'uninstall', adoption_id: U(15) }, 'failed');
-  await behind({ status: 'org_not_configured' }, 'deferred');
-  await behind({ op: 'install', skill_id: SKILL, skill_version_id: VID(1), template_id: null, adoption_id: null }, 'deferred');
-});
-
-test('on Codex a write is not deferred while a template intent of another org is queued behind it', async (t) => {
-  const bundle = templateBundle();
-  const removal = U(15);
-  const c15 = `/api/v1/orgs/${ORG2}/agents/${AGENT}/adoptions/${removal}/write-results`;
-  const f = await harness(t, { bundle, orgs: { [ORG2]: { member_id: AGENT } }, items: [
-    intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-17T00:00:00Z' }),
-    intent({ id: U(14), org_id: ORG2, op: 'uninstall', adoption_id: removal, expires_at: '2026-10-16T00:10:00Z', seq: 2 }),
-  ] });
-  f.fake.script('POST', c15, { status: 200, json: { adoption_id: removal, status: 'removed', outcome: 'applied' } });
-  codex(f);
-  for (let m = 0; m <= 20 && f.state.read('intents', null).queue.length > 0; m += 1) {
-    await f.templates.runNext();
-    f.clock.t += MIN;
-  }
-  assert.ok(!f.lines.some((l) => /expired before it was run; dropped/.test(l)));
-  assert.deepEqual(f.sent().map((b) => [b.intent_id, b.error_message]), [[INTENT, 'inject_unavailable']]);
-  assert.deepEqual(f.fake.requests.filter((r) => r.path === c15).map((r) => [r.json.intent_id, r.json.status]), [[U(14), 'succeeded']]);
-  assert.deepEqual(f.state.read('intents', null).queue, []);
-});
-
-test('on Codex a write with a long expiry waits at most HOOKS_MAX_DEFERRAL_MS in total, across restarts', async (t) => {
-  const bundle = templateBundle();
-  const f = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-17T00:00:00Z' })] });
-  codex(f);
-  const start = f.clock.t;
-  let templates = f.templates;
-  while ((await templates.runNext()) === 'deferred') {
-    f.clock.t += MIN;
-    templates = f.make();
-  }
-  const waited = f.clock.t - start;
-  assert.ok(waited <= HOOKS_MAX_DEFERRAL_MS && waited > HOOKS_MAX_DEFERRAL_MS - 7 * MIN, `reported after ${waited} ms`);
-  assert.deepEqual(f.sent().map((b) => [b.status, b.error_message]), [['failed', 'inject_unavailable']]);
-  assert.match(alertsOf(f).template_hooks_pending.message, /restart the Codex session/);
-
-  // A record from before per-intent times counts from pending_since.
-  const g = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-17T00:00:00Z' })] });
-  codex(g);
-  g.state.write('template_hooks', { pending_since: new Date(g.clock.t - 20 * MIN).toISOString(), deferred: [INTENT] });
-  assert.equal(await g.templates.runNext(), 'failed');
-});
-
-test('on Codex a write with rounds 5 to 6 min apart is reported within HOOKS_MAX_DEFERRAL_MS', async (t) => {
-  const bundle = templateBundle();
-  const f = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-17T00:00:00Z' })] });
-  codex(f);
-  const start = f.clock.t;
-  const gaps = [5, 5, 6];
-  let i = 0;
-  while ((await f.templates.runNext()) === 'deferred') f.clock.t += gaps[i++] * MIN;
-  assert.ok(f.clock.t - start <= HOOKS_MAX_DEFERRAL_MS, `reported after ${(f.clock.t - start) / MIN} min`);
-  assert.equal(f.sent()[0].error_message, 'inject_unavailable');
-});
-
-test('reconcile clears the hooks alert once Core supports manifest shards', async (t) => {
-  const bundle = templateBundle();
-  const f = await harness(t, { bundle, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-17T00:00:00Z' })] });
-  codex(f);
-  assert.equal(await f.templates.runNext(), 'deferred');
-  f.templates.reconcile();
-  assert.ok(alertsOf(f).template_hooks_pending);
-  setFakeCoreVersion(f.zylosDir, '1.1.0');
-  f.templates.reconcile();
-  assert.equal(alertsOf(f).template_hooks_pending, undefined);
-  assert.equal(f.state.read('template_hooks', null), null);
-});
-
 test('on Claude unsupported Core fails the write at once', async (t) => {
   const f = await harness(t);
   setFakeCoreVersion(f.zylosDir, '1.0.5');
@@ -748,107 +528,6 @@ test('on Claude unsupported Core fails the write at once', async (t) => {
   assert.deepEqual([f.sent()[0].error_code, f.sent()[0].error_message], ['CLIENT_INTERNAL', 'inject_unavailable']);
   assert.equal(f.state.read('template_hooks', null), null);
   assert.equal(alertsOf(f).template_hooks_pending, undefined);
-});
-
-test('on Codex a held write resumes when Core supports manifest shards', async (t) => {
-  const bundle = templateBundle();
-  const f = await harness(t, { bundle, activation: true, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-20T00:00:00Z' })] });
-  codex(f);
-  f.act.status();
-  assert.equal(await f.templates.runNext(), 'deferred');
-  assert.deepEqual(f.act.controls, [HOOKS_SESSION_TEXT]);
-  f.clock.t += 5 * MIN;
-  f.act.status();
-  assert.equal(await f.templates.runNext(), 'deferred');
-  await f.act.activation.tick();
-  assert.equal(f.act.controls.length, 1);
-
-  setFakeCoreVersion(f.zylosDir, '1.1.0');
-  let ready = 0;
-  await f.act.activation.tick({ onHooksReady: () => { ready += 1; } });
-  assert.equal(ready, 1);
-  f.serveAgain(bundle, '2026-10-18T00:00:00Z');
-  assert.equal(await f.templates.runNext(), 'succeeded');
-  assert.equal(f.sent()[0].status, 'succeeded');
-  assert.equal(alertsOf(f).template_hooks_pending, undefined);
-  assert.equal(f.state.read('activation', null).hooks, null);
-  assert.equal(f.act.controls.length, 1);
-});
-
-test('on Codex writes held together share one new-session request', async (t) => {
-  const bundle = templateBundle();
-  const f = await harness(t, { bundle, activation: true, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-20T00:00:00Z' })] });
-  codex(f);
-  f.act.status();
-  assert.equal(await f.templates.runNext(), 'deferred');
-  f.state.update('intents', null, (d) => { d.queue.push({ ...d.queue[0], id: U(14), seq: 2, status: 'queued', request_id: undefined }); });
-  f.clock.t += MIN;
-  f.act.status();
-  assert.equal(await f.templates.runNext(), 'failed');
-  assert.equal(await f.templates.runNext(), 'deferred');
-  assert.deepEqual(Object.keys(f.state.read('template_hooks', null).deferred), [U(14)]);
-  assert.equal(f.act.controls.length, 1);
-});
-
-test('on Codex hooks still missing after a session that followed the request give one failure report and no loop', async (t) => {
-  const bundle = templateBundle();
-  const f = await harness(t, { bundle, activation: true, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-20T00:00:00Z' })] });
-  codex(f);
-  f.act.status();
-  assert.equal(await f.templates.runNext(), 'deferred');
-  const launched = f.clock.t + MIN;
-  f.clock.t += MIN + HOOKS_SETTLE_MS;
-  f.act.status({ runtime_launch_at: launched });
-  assert.equal(await f.templates.runNext(), 'failed');
-  assert.deepEqual(f.sent().map((b) => [b.status, b.error_code, b.error_message]), [['failed', 'CLIENT_INTERNAL', 'inject_unavailable']]);
-  assert.match(alertsOf(f).template_hooks_pending.message, /restart the Codex session/);
-  for (let i = 0; i < 5; i++) {
-    f.clock.t += MIN;
-    f.act.status({ runtime_launch_at: launched });
-    assert.equal(await f.templates.runNext(), null);
-    await f.act.activation.tick();
-  }
-  assert.equal(f.sent().length, 1);
-  assert.equal(f.act.controls.length, 1);
-  assert.match(alertsOf(f).template_hooks_pending.message, /restart the Codex session/);
-});
-
-test('on Codex with the new-session budget used up a held write is reported as before', async (t) => {
-  const bundle = templateBundle();
-  const f = await harness(t, { bundle, activation: true, items: [intent({ bundle_sha256: bundle.sha, expires_at: '2026-10-17T00:00:00Z' })] });
-  codex(f);
-  f.clock.t += 60 * MIN;
-  f.state.update('activation', {}, (d) => {
-    d.hooks_requests = Array.from({ length: DAILY_HOOKS_REQUESTS }, (_, i) => new Date(f.clock.t - (i + 3) * MIN).toISOString());
-  });
-  const start = f.clock.t;
-  let r;
-  while ((r = await f.templates.runNext()) === 'deferred') {
-    f.clock.t += MIN;
-    f.act.status();
-    await f.act.activation.tick();
-  }
-  assert.equal(r, 'failed');
-  assert.ok(f.clock.t - start <= HOOKS_MAX_DEFERRAL_MS);
-  assert.deepEqual(f.sent().map((b) => [b.status, b.error_message]), [['failed', 'inject_unavailable']]);
-  assert.equal(f.act.controls.length, 0);
-});
-
-test('on Claude manifest readiness does not request a session for slot hooks', async (t) => {
-  const f = await harness(t, { activation: true });
-  f.act.status();
-  setFakeCoreVersion(f.zylosDir, '1.0.5');
-  assert.equal(await f.templates.runNext(), 'failed');
-  assert.equal(f.sent()[0].error_message, 'inject_unavailable');
-  assert.equal(f.state.read('activation', null)?.hooks ?? null, null);
-
-  const g = await harness(t, { activation: true });
-  g.act.status();
-  assert.equal(await g.templates.runNext(), 'succeeded');
-  await g.act.activation.tick();
-  assert.equal(g.state.read('activation', null).hooks, null);
-  assert.deepEqual(f.act.controls, []);
-  assert.ok(!g.act.controls.includes(HOOKS_SESSION_TEXT));
 });
 
 const stale = (status) => ({ status: 200, json: { adoption_id: ADOPTION, status, outcome: 'stale' } });

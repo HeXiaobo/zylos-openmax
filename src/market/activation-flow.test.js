@@ -14,7 +14,7 @@ import { createReconciler } from './reconcile.js';
 import {
   ACTIVATION_CHECK_MS, DAILY_WELCOME_REQUESTS, NEW_SESSION_TEXT, WELCOME_MAX_HOLD_MS, WELCOME_REQUEST_INTERVAL_MS, createActivation,
 } from './activation.js';
-import { ensureDeclarations, readSlots } from './shards.js';
+import { readSlots } from './shards.js';
 import { MARKER_FILE, emitSlot } from './shard-emitter.js';
 import { POLICY_SHA256 } from './policy/pin.js';
 
@@ -37,7 +37,6 @@ async function flow(t, { starterMessage = false, sessionMode = null, dashboard =
   const storage = await startFakeStorage();
   t.after(storage.close);
   const zylosDir = fakeZylos({ hooks: true, version: '1.1.0' });
-  ensureDeclarations(zylosDir);
   if (sessionMode) {
     fs.mkdirSync(path.join(zylosDir, '.zylos'), { recursive: true });
     fs.writeFileSync(path.join(zylosDir, '.zylos', 'config.json'), JSON.stringify({ runtime: 'claude', session_mode: sessionMode }));

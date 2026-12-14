@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { FAKE_KEY, VALID_ENV, baseEnv, tmpHome } from './test-support/helpers.js';
 import { startFakeMarket } from './test-support/fake/market.js';
-import { fakeZylos } from './test-support/fake/zylos.js';
+import { fakeZylos, seedLegacyDeclarations, writeSlotHooks } from './test-support/fake/zylos.js';
 import { AGENT, ORG, U } from './test-support/fake/pull.js';
 import { loadConfig, writeConfig } from './config.js';
 import { StateLockedError, openState, processStartId, setLockHooks, writeJsonAtomic } from './state.js';
-import { declaration, ensureDeclarations, readSlots, shardName, shardsDir, writeSlots } from './shards.js';
+import { declaration, readSlots, shardName, shardsDir, writeSlots } from './shards.js';
 import { dropUninstalledRecords, preUninstall, whenUnlocked } from './hooks/lib/uninstall.js';
 import { apiKeyScript } from './hooks/lib/dashboard-key.js';
 import { keyFile, writeKey } from './dashboard.js';
@@ -32,7 +32,7 @@ async function setup(t, c10) {
   const dataDir = path.join(tmpHome(), 'd');
   writeConfig({ ...VALID_ENV, COCO_BFF_URL: fake.url }, dataDir);
   const zylosDir = fakeZylos();
-  ensureDeclarations(zylosDir);
+  seedLegacyDeclarations(zylosDir);
   fs.writeFileSync(path.join(shardsDir(zylosDir), 'other.json'), '{}');
   const skillsDir = path.join(zylosDir, '.claude', 'skills');
   markedSkill(path.join(skillsDir, 'market--demo'));
@@ -57,17 +57,15 @@ test('pre-uninstall waits for the stopped service, quarantines market content, d
   const ok = await preUninstall({
     env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: (l) => lines.push(l),
     stop: () => { calls.push('stop'); setTimeout(() => s.state.close(), 300); },
-    sync: (dir) => calls.push(['sync', dir]),
   });
   assert.equal(ok, true);
-  assert.deepEqual(calls, ['stop', ['sync', s.zylosDir]]);
+  assert.deepEqual(calls, ['stop']);
   assert.ok(!fs.existsSync(path.join(s.skillsDir, 'market--demo')));
   assert.ok(fs.existsSync(path.join(s.skillsDir, 'market--manual')), 'unmarked directory left alone');
   assert.ok(fs.existsSync(path.join(s.skillsDir, 'market--foreign')), 'a marker of a skill not in the inventory is left alone');
   assert.ok(fs.lstatSync(path.join(s.skillsDir, 'market--link')).isSymbolicLink(), 'a link is left alone');
   assert.equal(fs.readFileSync(path.join(QDIR(s.dataDir), 'earlier'), 'utf8'), 'kept', 'an earlier quarantined copy is not replaced');
   assert.ok(fs.existsSync(path.join(QDIR(s.dataDir, `1-${VID}.2`), '.market-managed')));
-  assert.ok(!fs.existsSync(path.join(s.dataDir, 'hook-sync-pending')));
   assert.ok(fs.existsSync(path.join(s.dataDir, 'quarantine', ADOPTION, 'inject.md')));
   assert.ok(Object.values(readSlots(s.dataDir)).every((v) => v === null));
   assert.deepEqual(fs.readdirSync(shardsDir(s.zylosDir)), ['other.json']);
@@ -82,7 +80,7 @@ test('pre-uninstall bounds the report and leaves content in place while the lock
   const s = await setup(t, { status: 200, delayMs: 5000, json: { results: [] } });
   s.state.close();
   const started = Date.now();
-  const opts = { env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: () => {}, stop: () => {}, sync: () => {}, reportTimeoutMs: 300 };
+  const opts = { env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: () => {}, stop: () => {}, reportTimeoutMs: 300 };
   assert.equal(await preUninstall(opts), true);
   assert.ok(Date.now() - started < 3000, 'report abandoned after its timeout');
 
@@ -98,7 +96,7 @@ test('a failed client_uninstalled report does not block the uninstall', async (t
   const s = await setup(t, { status: 500, json: { error: 'boom' } });
   s.state.close();
   const lines = [];
-  const ok = await preUninstall({ env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: (l) => lines.push(l), stop: () => {}, sync: () => {} });
+  const ok = await preUninstall({ env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: (l) => lines.push(l), stop: () => {} });
   assert.equal(ok, true);
   assert.ok(!fs.existsSync(path.join(s.skillsDir, 'market--demo')));
   assert.ok(fs.existsSync(path.join(QDIR(s.dataDir), '.market-managed')), 'the skill is still quarantined');
@@ -115,7 +113,7 @@ test('pre-uninstall revokes the Dashboard API key after stopping the service and
   const calls = [];
   const run = (file, args) => { calls.push(args.slice(1)); return { status: 0, stdout: '', stderr: '' }; };
   const ok = await preUninstall({
-    env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: () => {}, stop: () => calls.push('stop'), sync: () => {}, run,
+    env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: () => {}, stop: () => calls.push('stop'), run,
   });
   assert.equal(ok, true);
   assert.deepEqual(calls, ['stop', ['revoke', 'openmax-market']]);
@@ -133,7 +131,7 @@ test('pre-uninstall works without a usable config: skills are quarantined by mar
   const logs = [];
   const run = () => ({ status: 0, stdout: '', stderr: '' });
   const call = () => preUninstall({
-    env: baseEnv(dataDir), dataDir, zylosDir, log: (l) => logs.push(l), stop: () => logs.push('stop'), sync: () => {}, run,
+    env: baseEnv(dataDir), dataDir, zylosDir, log: (l) => logs.push(l), stop: () => logs.push('stop'), run,
   });
   assert.equal(await call(), true);
   assert.equal(logs[0], 'stop');
@@ -145,34 +143,17 @@ test('pre-uninstall works without a usable config: skills are quarantined by mar
 });
 
 const opts = (s, extra = {}) => ({
-  env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: () => {}, stop: () => {}, sync: () => {}, reportTimeoutMs: 300, ...extra,
+  env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: () => {}, stop: () => {}, reportTimeoutMs: 300, ...extra,
 });
 const recordAll = (req) => ({ status: 200, json: { results: req.json.items.map((_, index) => ({ index, outcome: 'recorded' })) } });
 
-test('a corrupt adoptions file still removes the declarations, syncs hooks and quarantines skills', async (t) => {
+test('a corrupt adoptions file still removes the declarations and quarantines skills', async (t) => {
   const s = await setup(t, recordAll);
   fs.writeFileSync(path.join(s.state.dir, 'adoptions.json'), '{broken');
   s.state.close();
-  const syncs = [];
-  assert.equal(await preUninstall(opts(s, { sync: (d) => syncs.push(d) })), true);
+  assert.equal(await preUninstall(opts(s)), true);
   assert.deepEqual(declarations(s.zylosDir), []);
-  assert.deepEqual(syncs, [s.zylosDir]);
   assert.ok(fs.existsSync(path.join(QDIR(s.dataDir), '.market-managed')));
-});
-
-test('a hook sync that did not finish is redone on the next run; nothing to sync is not synced', async (t) => {
-  const s = await setup(t, recordAll);
-  s.state.close();
-  let syncs = 0;
-  const failing = () => { syncs += 1; throw new Error('boom'); };
-  await preUninstall(opts(s, { sync: failing }));
-  assert.equal(syncs, 1);
-  assert.deepEqual(declarations(s.zylosDir), []);
-  assert.ok(fs.existsSync(path.join(s.dataDir, 'hook-sync-pending')));
-  await preUninstall(opts(s, { sync: () => { syncs += 1; } }));
-  assert.equal(syncs, 2, 'redone although no declaration was left');
-  await preUninstall(opts(s, { sync: () => { syncs += 1; } }));
-  assert.equal(syncs, 2);
 });
 
 test('an edited declaration is not removed', async (t) => {
@@ -182,6 +163,28 @@ test('an edited declaration is not removed', async (t) => {
   fs.writeFileSync(file, JSON.stringify({ ...declaration(2), order: 1 }));
   await preUninstall(opts(s));
   assert.deepEqual(declarations(s.zylosDir), [`${shardName(2)}.json`]);
+});
+
+test('Core refresh after OpenMax removal drops its session-start hooks', async () => {
+  const zylosDir = fakeZylos({ version: '1.1.0' });
+  const dataDir = path.join(zylosDir, 'components', 'openmax', 'market');
+  const manifest = path.join(zylosDir, '.claude', 'skills', 'openmax', 'SKILL.md');
+  const hookFile = path.join(zylosDir, '.codex', 'hooks.json');
+  seedLegacyDeclarations(zylosDir);
+  // Model Core's hook sync from the installed manifest and legacy registry.
+  const refresh = () => {
+    const slots = [1, 2, 3, 4].filter((n) => fs.existsSync(manifest)
+      || fs.existsSync(path.join(shardsDir(zylosDir), `${shardName(n)}.json`)));
+    writeSlotHooks(zylosDir, { runtime: 'codex', slots });
+    return JSON.parse(fs.readFileSync(hookFile, 'utf8')).hooks.SessionStart[0].hooks.map((h) => h.command.split(' --shard ').at(-1));
+  };
+  assert.deepEqual(refresh(), ['identity', ...[1, 2, 3, 4].map(shardName)]);
+
+  assert.equal(await preUninstall({ env: { PATH: '' }, zylosDir, dataDir, stop: () => {}, log: () => {}, keepContent: true }), true);
+  assert.deepEqual(declarations(zylosDir), []);
+  assert.deepEqual(refresh(), ['identity', ...[1, 2, 3, 4].map(shardName)]);
+  fs.unlinkSync(path.dirname(manifest));
+  assert.deepEqual(refresh(), ['identity']);
 });
 
 test('without a config the data dir lock is still required', async (t) => {
@@ -293,10 +296,10 @@ test('pre-uninstall with keepContent stops, revokes and drops only the declarati
   const calls = [];
   const ok = await preUninstall({
     env: baseEnv(s.dataDir), dataDir: s.dataDir, zylosDir: s.zylosDir, log: () => {}, keepContent: true,
-    stop: () => calls.push('stop'), sync: () => calls.push('sync'),
+    stop: () => calls.push('stop'),
   });
   assert.equal(ok, true);
-  assert.deepEqual(calls, ['stop', 'sync']);
+  assert.deepEqual(calls, ['stop']);
   assert.deepEqual(declarations(s.zylosDir), []);
   assert.ok(fs.existsSync(path.join(s.skillsDir, 'market--demo')), 'skills stay with the standalone client');
   assert.ok(fs.existsSync(path.join(s.dataDir, 'templates', ADOPTION, 'inject.md')), 'templates stay');

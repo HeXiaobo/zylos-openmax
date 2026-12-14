@@ -1,6 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, tmpHome } from '../helpers.js';
+import { declaration, shardsDir, SLOT_COUNT, shardName } from '../../shards.js';
+
+export function seedLegacyDeclarations(zylosDir) {
+  const dir = shardsDir(zylosDir);
+  fs.mkdirSync(dir, { recursive: true });
+  for (let n = 1; n <= SLOT_COUNT; n++) {
+    fs.writeFileSync(path.join(dir, `${shardName(n)}.json`), JSON.stringify(declaration(n)));
+  }
+}
 
 export function setFakeCoreVersion(zylosDir, version) {
   const packageRoot = path.join(zylosDir, 'core');

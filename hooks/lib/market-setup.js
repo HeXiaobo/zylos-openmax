@@ -19,9 +19,8 @@
  *   otherwise → copy the built-in creation skills (expert-builder,
  *       skill-builder) into the skills directory, keeping user-modified files
  *       and skipping a skill the marketplace installed (see
- *       src/market/hooks/lib/builtin-skills.js), declare the four template
- *       shards (hook sync when the session-start hooks are missing) and, on
- *       zylos-core 1.x, issue the module's Dashboard API key.
+ *       src/market/hooks/lib/builtin-skills.js), migrate legacy template shard
+ *       declarations and issue the module's Dashboard API key.
  *
  * teardownMarket() runs from pre-uninstall: stops zylos-openmax (the module
  * holds its state lock inside it), revokes the key, removes the shard
@@ -43,7 +42,7 @@ import { installShards } from '../../src/market/hooks/lib/shards.js';
 import { provisionDashboardKey } from '../../src/market/hooks/lib/dashboard-key.js';
 import { installBuiltinSkills, recordBuiltinSkip, removeBuiltinSkills } from '../../src/market/hooks/lib/builtin-skills.js';
 import { preUninstall } from '../../src/market/hooks/lib/uninstall.js';
-import { SETUP_PENDING_FILE, resolveDataDir, zylosDirOf } from '../../src/market/config.js';
+import { SETUP_PENDING_FILE, defaultDataDir, resolveDataDir, zylosDirOf } from '../../src/market/config.js';
 import { checkStandaloneGuard, describeGuard } from '../../src/market/guard.js';
 import { writeJsonAtomic } from '../../src/market/state.js';
 import { SERVICE_NAME as STANDALONE_SERVICE } from '../../src/market/service.js';
@@ -103,6 +102,7 @@ export async function setupMarket({
   env = process.env,
   zylosDir = zylosDirOf(env),
   dataDir = resolveDataDir(env),
+  upgrade = false,
   skillsDir = path.join(zylosDir, '.claude', 'skills'),
   guard = checkStandaloneGuard,
   builtins = installBuiltinSkills,
@@ -113,6 +113,9 @@ export async function setupMarket({
   error = console.error,
 } = {}) {
   try {
+    if (upgrade && env.OM_MARKETPLACE_CLIENT_HOME) {
+      error(`${PREFIX} OM_MARKETPLACE_CLIENT_HOME is set. Marketplace session-start hooks read only the default data directory (${defaultDataDir(env)}). Move Marketplace state there and unset the override.`);
+    }
     if (marketMode(zylosDir) === 'off') {
       log(`${PREFIX} market.mode is off; builtin skills, template shards and Dashboard key not set up`);
       builtinSkip({ dataDir, state: 'skipped-module-off', log, error });
