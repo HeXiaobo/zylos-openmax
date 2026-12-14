@@ -18,7 +18,7 @@ export const fakeCursor = (seq, epoch = REVOCATION_EPOCH) => `${epoch}:${seq}`;
 // Fake BFF on 127.0.0.1. Token endpoints mint fake JWTs by default; script(method, path, ...responses) queues
 // responses ({status, json, problem, headers, delayMs, raw}) or functions of the recorded request, consumed in order.
 // apiKey may be a list of accepted keys. Unscripted revocations:query answers an empty page with a real-shaped cursor.
-export async function startFakeMarket({ apiKey, memberId, ttlSec = 3600 } = {}) {
+export async function startFakeMarket({ apiKey, memberId, ttlSec = 3600, keepAlive = true } = {}) {
   const keys = [].concat(apiKey ?? []);
   const requests = [];
   const scripts = new Map();
@@ -64,6 +64,7 @@ export async function startFakeMarket({ apiKey, memberId, ttlSec = 3600 } = {}) 
       if (typeof step === 'function') step = step(rec);
       if (step.delayMs) await new Promise((r) => setTimeout(r, step.delayMs));
       const headers = { ...step.headers };
+      if (!keepAlive) headers.connection = 'close';
       let out = step.raw ?? '';
       if (step.problem) {
         headers['content-type'] ??= 'application/problem+json';
@@ -107,8 +108,8 @@ export function assertMarketHeaders(rec, { apiKey }) {
 }
 
 // Fake market plus auth and http wired with a capturing debug logger.
-export async function marketHarness(t, { timeoutMs } = {}) {
-  const fake = await startFakeMarket({ apiKey: FAKE_KEY, memberId: VALID_ENV.COCO_MEMBER_ID });
+export async function marketHarness(t, { timeoutMs, keepAlive } = {}) {
+  const fake = await startFakeMarket({ apiKey: FAKE_KEY, memberId: VALID_ENV.COCO_MEMBER_ID, keepAlive });
   t.after(fake.close);
   const lines = [];
   const logger = createLogger('debug', { log: (l) => lines.push(l), error: (l) => lines.push(l) });
