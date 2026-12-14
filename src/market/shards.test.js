@@ -6,14 +6,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, tmpHome } from './test-support/helpers.js';
 import {
-  INJECT_MAX_TOKENS, SHARD_BUDGET, SHARD_HEADER_RESERVE, declaration, declarationsReady, ensureDeclarations, estimateTokens, findHookSyncScript, hooksPresent,
-  agyHookFile, agyNoted, noteRuntimes, parseRole, readSlots, roleLines, shardName, shardsDir, syncHooks, writeSlots,
+  INJECT_MAX_TOKENS, SHARD_BUDGET, SHARD_HEADER_RESERVE, declaration, declarationsReady, estimateTokens,
+  parseRole, readSlots, roleLines, shardName, shardsDir, writeSlots,
 } from './shards.js';
 import {
   DATA_LABEL, DATA_LINE, GROUP_MARKER_DIR, MARKER_FILE, PRIORITY_LINE, composeParts, emitSlot, groupMarkerFile, readGroupMarker, readGroupMarkers,
 } from './shard-emitter.js';
 import { installShards } from './hooks/lib/shards.js';
-import { fakeZylos, writeSlotHooks } from './test-support/fake/zylos.js';
+import { fakeZylos, seedLegacyDeclarations } from './test-support/fake/zylos.js';
 
 const ID = '0190f000-0000-7000-8000-000000000001';
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -33,44 +33,6 @@ test('token estimate follows zylos: ceil(ascii/4 + other/1.3) over code points',
   assert.equal(estimateTokens('a'.repeat(32001)), 8001);
   assert.equal(estimateTokens('中'.repeat(10400)), 8000);
   assert.equal(estimateTokens('中'.repeat(10401)), 8001);
-});
-
-test('the slot hooks are looked for in the hook file of the active runtime', () => {
-  const z = zylos();
-  ensureDeclarations(z);
-  writeSlotHooks(z, { runtime: 'codex' });
-  assert.equal(hooksPresent(z), false);
-  fs.mkdirSync(path.join(z, '.zylos'), { recursive: true });
-  fs.writeFileSync(path.join(z, '.zylos', 'config.json'), '{"runtime":"codex"}');
-  assert.equal(hooksPresent(z), true);
-  fs.writeFileSync(path.join(z, '.codex', 'hooks.json'), JSON.stringify({ hooks: { SessionStart: [{ hooks: [
-    ...[1, 2, 3].map((n) => ({ command: `node /x/session-start-orchestrator.js --shard market-template-${n}` })),
-    { command: 'node /x/session-start-orchestrator.js --shard market-template-40' },
-    { command: 'node /x/other.js --shard market-template-4' },
-  ] }] } }));
-  assert.equal(hooksPresent(z), false);
-  for (const bad of ['not json', '{}', '{"hooks":{"SessionStart":{}}}', '{"hooks":{"SessionStart":[null,{"hooks":[null]}]}}']) {
-    fs.writeFileSync(path.join(z, '.codex', 'hooks.json'), bad);
-    assert.equal(hooksPresent(z), false, bad);
-  }
-});
-
-test('hook sync runs the installed zylos sync-settings-hooks.js with ZYLOS_DIR', () => {
-  const pkg = path.join(tmpHome(), 'zylos-pkg');
-  fs.mkdirSync(path.join(pkg, 'cli', 'lib'), { recursive: true });
-  fs.writeFileSync(path.join(pkg, 'cli', 'zylos.js'), '');
-  fs.writeFileSync(path.join(pkg, 'cli', 'lib', 'sync-settings-hooks.js'), '');
-  const bin = path.join(tmpHome(), 'bin');
-  fs.mkdirSync(bin);
-  fs.symlinkSync(path.join(pkg, 'cli', 'zylos.js'), path.join(bin, 'zylos'));
-  const env = { PATH: `/nonexistent${path.delimiter}${bin}` };
-  const script = fs.realpathSync(path.join(pkg, 'cli', 'lib', 'sync-settings-hooks.js'));
-  assert.equal(findHookSyncScript(env), script);
-  assert.equal(findHookSyncScript({ PATH: '/nonexistent' }), null);
-  let seen;
-  syncHooks('/z', { env, spawn: (cmd, args, opts) => { seen = { cmd, args, dir: opts.env.ZYLOS_DIR }; return { status: 0 }; } });
-  assert.deepEqual(seen, { cmd: process.execPath, args: [script], dir: '/z' });
-  assert.throws(() => syncHooks('/z', { env, spawn: () => ({ status: 1 }) }), /hook sync failed/);
 });
 
 // A data dir with slot 1 mapped to a template whose inject.md is `text`.
@@ -112,22 +74,6 @@ test('the emitter prints nothing on a sha mismatch, links, a malformed map or an
 
   assert.notEqual(emitSlot(1, { dataDir: slotted('a'.repeat(32000)) }), '');
   assert.equal(emitSlot(1, { dataDir: slotted('a'.repeat(32001)) }), '');
-});
-
-test('each shard entry file emits its own part of the plan through the data dir of the environment', async (t) => {
-  const d = slotted('slot three\n');
-  writeSlots(d, { 1: null, 3: readSlots(d)['1'] });
-  const prev = process.env.OM_MARKETPLACE_CLIENT_HOME;
-  process.env.OM_MARKETPLACE_CLIENT_HOME = d;
-  t.after(() => { if (prev === undefined) delete process.env.OM_MARKETPLACE_CLIENT_HOME; else process.env.OM_MARKETPLACE_CLIENT_HOME = prev; });
-  const emitAll = () => Promise.all([1, 2, 3, 4].map(async (n) => (await import(`./shards/market-template-${n}.js`)).emit()));
-  assert.deepEqual((await emitAll()).map((o) => o.endsWith('slot three\n')), [true, false, false, false]);
-  const big = `${'x'.repeat(6000)}\n\n${'y'.repeat(6000)}\n`;
-  fs.writeFileSync(path.join(d, 'templates', ID, 'inject.md'), big);
-  writeSlots(d, { 3: { adoption_id: ID, inject_sha256: sha(Buffer.from(big)) } });
-  const out = await emitAll();
-  assert.deepEqual(out.map((o) => o.includes(' (part ')), [true, true, false, false]);
-  assert.ok(out[0].endsWith(`\n\n${'x'.repeat(6000)}\n\n`) && out[1].endsWith(`\n\n${'y'.repeat(6000)}\n`));
 });
 
 test('role lines match the server rendering; the boundary line is left out when empty', () => {
@@ -308,31 +254,6 @@ const configure = (z, cfg) => {
   fs.writeFileSync(path.join(z, '.zylos', 'config.json'), JSON.stringify(cfg));
 };
 
-test('on zylos-core 1.x the slot hooks must be in both the Claude and the Codex hook file, and in the agy one once agy runs', () => {
-  const z = zylos();
-  const home = tmpHome();
-  ensureDeclarations(z);
-  configure(z, { runtime: 'claude', session_mode: 'multi' });
-  writeSlotHooks(z);
-  assert.equal(hooksPresent(z, { home }), false, 'the Codex file is missing');
-  writeSlotHooks(z, { runtime: 'codex' });
-  assert.equal(hooksPresent(z, { home }), true);
-  configure(z, { runtime: 'codex', session_mode: 'single' });
-  writeSlotHooks(z, { slots: [1, 2, 3] });
-  assert.equal(hooksPresent(z, { home }), false, 'not decided by the default runtime');
-  writeSlotHooks(z);
-  configure(z, { runtime: 'agy', session_mode: 'multi' });
-  assert.equal(hooksPresent(z, { home }), false, 'the agy file is missing');
-  const agy = agyHookFile(home);
-  fs.mkdirSync(path.dirname(agy), { recursive: true });
-  const orchestrator = 'node /x/.claude/skills/activity-monitor/scripts/session-start-orchestrator.js';
-  fs.writeFileSync(agy, JSON.stringify({ hooks: { SessionStart: [1, 2, 3, 4].map((n) => ({ command: `${orchestrator} --shard market-template-${n}` })) } }));
-  assert.equal(hooksPresent(z, { home }), true);
-  configure(z, { runtime: 'claude', session_mode: 'multi' });
-  fs.rmSync(agy);
-  assert.equal(hooksPresent(z, { home }), true, 'no group runs agy');
-});
-
 test('on zylos-core 1.x shard 1 writes the marker of its session group; on the legacy path only injected.json', () => {
   const d = slotted('# Role\n');
   const legacy = zylos();
@@ -365,28 +286,6 @@ test('on zylos-core 1.x shard 1 writes the marker of its session group; on the l
   fs.writeFileSync(path.join(e, 'blocker'), '');
   fs.renameSync(path.join(e, 'blocker'), path.join(e, GROUP_MARKER_DIR));
   assert.notEqual(emitSlot(1, { dataDir: e, env, zylosDir: multi }), '', 'a marker that cannot be written does not stop the session');
-});
-
-test('shard 1 writes the group marker from the Core 1.1.0 hook context without session env', async (t) => {
-  const d = slotted('x\n');
-  const z = zylos();
-  configure(z, { session_mode: 'single' });
-  const saved = { ...process.env };
-  Object.assign(process.env, { OM_MARKETPLACE_CLIENT_HOME: d, ZYLOS_DIR: z });
-  delete process.env.ZYLOS_SESSION_GROUP;
-  delete process.env.ZYLOS_RUN_ID;
-  t.after(() => { for (const k of ['OM_MARKETPLACE_CLIENT_HOME', 'ZYLOS_DIR', 'ZYLOS_SESSION_GROUP', 'ZYLOS_RUN_ID']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
-  const { emit } = await import('./shards/market-template-1.js');
-  const payload = { session_group: 'openmax:dm-1', session_id: 'sess-1', source: 'startup' };
-  assert.notEqual(emit(payload), '');
-  const marker = JSON.parse(fs.readFileSync(groupMarkerFile(d, payload.session_group), 'utf8'));
-  assert.equal(marker.group, payload.session_group);
-  assert.equal(marker.session_id, payload.session_id);
-  assert.equal(marker.run_id, null);
-
-  process.env.ZYLOS_SESSION_GROUP = 'origin';
-  assert.notEqual(emit(payload), '');
-  assert.equal(readGroupMarker(d, 'origin'), null, 'the hook group takes precedence');
 });
 
 test('manifest scripts read the packet and use the default data directory for an Origin session', () => {
@@ -439,16 +338,22 @@ test('manifest shard renders the host-facing template path in the sandbox', () =
     encoding: 'utf8',
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), {
-    version: 1,
-    text: `${PRIORITY_LINE}\nTemplate files are under ~/zylos/components/openmax/market/templates/${ID}/\n\nsandbox template\n`,
-  });
+  const { version, text } = JSON.parse(result.stdout);
+  assert.equal(version, 1);
+  const hint = text.split('\n')[1];
+  const templatePath = '${ZYLOS_DIR:-$HOME/zylos}/components/openmax/market/templates/' + ID + '/';
+  assert.equal(hint, `Template files are under ${templatePath}`);
+  for (const env of [{ HOME: '/home/operator' }, { HOME: '/home/operator', ZYLOS_DIR: '/srv/custom instance' }]) {
+    const host = spawnSync('/bin/sh', ['-c', `printf '%s' "${templatePath}"`], { env, encoding: 'utf8' });
+    assert.equal(host.status, 0, host.stderr);
+    assert.equal(host.stdout, `${env.ZYLOS_DIR ?? '/home/operator/zylos'}/components/openmax/market/templates/${ID}/`);
+  }
   assert.ok(readGroupMarker(dataDir, 'origin'));
 });
 
 test('Core 1.1.0 host cleanup preserves other declarations and skips hook sync', () => {
   const z = zylos({ version: '1.1.0' });
-  ensureDeclarations(z);
+  seedLegacyDeclarations(z);
   const foreign = path.join(shardsDir(z), 'market-template-2.json');
   fs.writeFileSync(foreign, JSON.stringify({ ...declaration(2), emitter: 'skills/om-marketplace-client/entry.js' }));
   const errors = [];
@@ -472,9 +377,10 @@ test('unsupported and unreadable host Core do not register shards', () => {
 
 test('sandbox setup works without host files and reports all four approvals', () => {
   const z = path.join(tmpHome(), 'missing-host');
+  const env = { PATH: tmpHome() };
   const messages = [];
-  assert.equal(declarationsReady(z, { sandboxed: true }), true);
-  assert.equal(installShards({ zylosDir: z, sandboxed: true, log: (msg) => messages.push(msg) }), true);
+  assert.equal(declarationsReady(z, { env, sandboxed: true }), true);
+  assert.equal(installShards({ zylosDir: z, env, sandboxed: true, log: (msg) => messages.push(msg) }), true);
   assert.equal(fs.existsSync(z), false);
   for (const n of [1, 2, 3, 4]) {
     const hook = `session_start:${shardName(n)}`;
@@ -498,26 +404,4 @@ test('shard 1 with the largest template and its markers stays far inside the 5.5
     runs.push(Number(process.hrtime.bigint() - t0) / 1e6);
   }
   assert.ok(Math.min(...runs) < 1000, `emitSlot(1) took ${runs.map((x) => x.toFixed(1)).join(', ')} ms`);
-});
-
-test('the agy hook file is needed only while the latest list shows a group running agy, per zylos instance', () => {
-  const z = zylos();
-  const other = zylos();
-  const home = tmpHome();
-  for (const dir of [z, other]) {
-    configure(dir, { runtime: 'claude', session_mode: 'multi' });
-    writeSlotHooks(dir);
-    writeSlotHooks(dir, { runtime: 'codex' });
-  }
-  noteRuntimes(z, ['claude', 'codex']);
-  assert.equal(hooksPresent(z, { home }), true);
-  noteRuntimes(z, ['claude', 'agy']);
-  assert.equal(agyNoted(z), true);
-  assert.equal(hooksPresent(z, { home }), false);
-  assert.equal(hooksPresent(other, { home }), true, 'another instance is not affected');
-  noteRuntimes(z, ['claude'], { complete: false });
-  assert.equal(hooksPresent(z, { home }), false, 'a partial list does not clear it');
-  noteRuntimes(z, ['claude']);
-  assert.equal(agyNoted(z), false);
-  assert.equal(hooksPresent(z, { home }), true, 'no agy group runs any more');
 });

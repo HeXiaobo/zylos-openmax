@@ -328,4 +328,4 @@ if (legacyKeysSeen.length > 0) {
 ensureOpenmaxKb();
 
 // Agent Market module: template shards + Dashboard API key (idempotent, never fails the hook).
-await setupMarket();
+await setupMarket({ upgrade: true });
