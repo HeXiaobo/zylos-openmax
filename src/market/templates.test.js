@@ -108,6 +108,13 @@ test('a sha mismatch or an over-budget inject segment writes nothing', async (t)
 // The emitter adds the priority and path lines; a section that would then not fit prints nothing, so it is refused at
 // install. Mutation check: dropping the composeSection precheck in writeBundle makes this fail.
 test('a template whose whole section does not fit the shard budget writes nothing', async (t) => {
+  // Use the host display path so the long fixture directory contributes to the shard budget.
+  const previous = process.env.ZYLOS_DIR;
+  delete process.env.ZYLOS_DIR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ZYLOS_DIR;
+    else process.env.ZYLOS_DIR = previous;
+  });
   const bundle = templateBundle({ inject: 'a'.repeat(32000) });
   const ok = await harness(t, { bundle });
   assert.equal(await ok.templates.runNext(), 'succeeded');
@@ -138,6 +145,40 @@ test('a split template that would not fit next to another mapped adoption is slo
   assert.equal(await g.templates.runNext(), 'succeeded');
   assert.deepEqual([1, 2, 3, 4].map((n) => emitSlot(n, { dataDir: g.dataDir }).includes('(part ')), [true, true, false, false]);
   assert.ok(emitSlot(3, { dataDir: g.dataDir }).endsWith('a'.repeat(8000)));
+});
+
+test('sandbox adoption counts both new and mapped templates using the displayed path', async (t) => {
+  const previous = process.env.ZYLOS_DIR;
+  process.env.ZYLOS_DIR = '/zylos';
+  t.after(() => {
+    if (previous === undefined) delete process.env.ZYLOS_DIR;
+    else process.env.ZYLOS_DIR = previous;
+  });
+  const other = U(20);
+  for (const [candidateSize, mappedSize, expected] of [
+    [8300, 24000, 'failed'],
+    [24000, 8300, 'failed'],
+    [8000, 24000, 'succeeded'],
+  ]) {
+    const f = await harness(t, {
+      bundle: templateBundle({ inject: 'a'.repeat(candidateSize) }),
+      setup(d) {
+        const dir = path.join(d, 'templates', other);
+        const text = 'b'.repeat(mappedSize);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'inject.md'), text);
+        writeSlots(d, { 1: { adoption_id: other, inject_sha256: crypto.createHash('sha256').update(text).digest('hex') } });
+      },
+    });
+    assert.equal(await f.templates.runNext(), expected, `candidate ${candidateSize}, mapped ${mappedSize}`);
+    if (expected === 'failed') {
+      assert.equal(f.sent()[0].error_message, 'slots_full');
+      assert.equal(readSlots(f.dataDir)['2'], null);
+      assert.equal(fs.existsSync(f.dir), false);
+    } else {
+      assert.equal(readSlots(f.dataDir)['2'].adoption_id, ADOPTION);
+    }
+  }
 });
 
 test('no free slot, a revoked manifest or a local write failure is CLIENT_INTERNAL', async (t) => {
