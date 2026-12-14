@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { isSandboxed } from '../../../lib/sandbox.js';
 import { loadRuntimeConfig } from '../../config.js';
 import { createRuntime } from '../../app.js';
 import { createLogger } from '../../logger.js';
@@ -169,11 +170,12 @@ async function reportUninstalled(rt, abort, log, timeoutMs) {
 export async function preUninstall({
   env = process.env, dataDir, zylosDir = defaultZylosDir(env), skillsDir = path.join(zylosDir, '.claude', 'skills'),
   stop = stopService, lockWaitMs = LOCK_WAIT_MS, termGraceMs = TERM_GRACE_MS, reportTimeoutMs = REPORT_TIMEOUT_MS,
-  run = runCommand, log = (l) => console.log(`[openmax market] ${l}`), keepContent = false,
+  run = runCommand, log = (l) => console.log(`[openmax market] ${l}`), keepContent = false, sandboxed = isSandboxed(),
 }) {
   stop();
   revokeDashboardKey({ env, zylosDir, dataDir, run, log });
-  step(log, 'removing the template shard declarations', () => removeDeclarations(zylosDir, log));
+  // Core's host uninstall calls removeLegacyComponentShards before refreshing SessionStart hooks.
+  if (!sandboxed) step(log, 'removing the template shard declarations', () => removeDeclarations(zylosDir, log));
   if (keepContent) {
     log('the standalone om-marketplace-client is installed; market skills and templates are left to it');
     return true;

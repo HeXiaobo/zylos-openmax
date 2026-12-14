@@ -389,6 +389,44 @@ test('sandbox setup works without host files and reports all four approvals', ()
   }
 });
 
+for (const explicitRoot of [true, false]) {
+  test(`printed host cleanup removes only owned legacy declarations with ZYLOS_DIR ${explicitRoot ? 'set' : 'unset'}`, () => {
+    const home = tmpHome();
+    const root = path.join(home, explicitRoot ? 'custom host instance' : 'zylos');
+    const dir = shardsDir(root);
+    seedLegacyDeclarations(root);
+    const file = (n) => path.join(dir, `${shardName(n)}.json`);
+    const modified = JSON.stringify({ ...declaration(2), order: 1 });
+    fs.writeFileSync(file(2), modified);
+    fs.writeFileSync(file(3), '{ invalid JSON');
+    const foreign = path.join(dir, 'foreign.json');
+    fs.renameSync(file(4), foreign);
+    fs.symlinkSync(foreign, file(4));
+
+    const messages = [];
+    const env = { PATH: tmpHome(), HOME: tmpHome(), ZYLOS_DIR: '/zylos' };
+    assert.equal(installShards({ env, sandboxed: true, log: (msg) => messages.push(msg) }), true);
+    const commandIndex = messages.findIndex((msg) => msg.startsWith('node - <<'));
+    const approvalIndex = messages.findIndex((msg) => msg.includes('zylos sandbox hooks approve'));
+    assert.ok(commandIndex >= 0 && approvalIndex > commandIndex, 'print host cleanup before approvals');
+    assert.equal(fs.existsSync(file(1)), true);
+
+    const hostEnv = { HOME: home, PATH: path.dirname(process.execPath), ...(explicitRoot ? { ZYLOS_DIR: root } : {}) };
+    const run = () => {
+      const result = spawnSync('/bin/sh', ['-c', messages[commandIndex]], { env: hostEnv, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    assert.equal(run(), `Removed ${file(1)}\n`);
+    assert.equal(run(), '');
+    assert.equal(fs.existsSync(file(1)), false);
+    assert.equal(fs.readFileSync(file(2), 'utf8'), modified);
+    assert.equal(fs.readFileSync(file(3), 'utf8'), '{ invalid JSON');
+    assert.equal(fs.readlinkSync(file(4)), foreign);
+    assert.deepEqual(JSON.parse(fs.readFileSync(foreign, 'utf8')), declaration(4));
+  });
+}
+
 test('shard 1 with the largest template and its markers stays far inside the 5.5 s emitter limit', () => {
   let text = '';
   for (let i = 0; estimateTokens(text) < INJECT_MAX_TOKENS - 20; i++) text += `Paragraph ${i}: ${'word '.repeat(30)}\n\n`;
