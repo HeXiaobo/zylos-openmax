@@ -59,7 +59,7 @@ import { quoteExcerptOf, quotedMessageText } from './lib/quote-excerpt.js';
 import { chatHistoryOf, isChatHistory, FORWARDED_CONVERSATION } from './lib/forwarded.js';
 import { formatStructuredForModel } from './lib/structured-body.js';
 import { isSiblingAgentSender } from './lib/dm-access.js';
-import { decideGroupAccess } from './lib/group-access.js';
+import { decideGroupAccess, NOTICE_KIND_GROUP_NOT_ENABLED, resolveGroupNotEnabledNotice } from './lib/group-access.js';
 import { subConversationOf, fetchesConversationContext } from './lib/subconversation.js';
 import { downloadInboundAttachment, collectInboundMedia } from './lib/inbound-media.js';
 import { getForOrg, postForOrg, putForOrg, delForOrg, apiPath, getForOrgWithHeaders } from './lib/client.js';
@@ -418,6 +418,22 @@ async function sendRejectNotice(orgConfig, msg, text) {
   } catch (e) {
     warn(`[${orgConfig.slug}] reject notice for msg=${msg.id} failed: ${e.message}`);
   }
+}
+
+/**
+ * The refusal text for a dropped message. The group not-enabled refusal is
+ * localized to the asker's UI language (then the owner's, then English) and
+ * names the owner (OPENM-869); member reads are uncached so a changed
+ * language applies to the next @, and any read failure falls back to English /
+ * neutral wording. Every other notice is the decision's fixed text.
+ */
+async function rejectNoticeText(orgConfig, msg, decision) {
+  if (decision.noticeKind !== NOTICE_KIND_GROUP_NOT_ENABLED) return decision.userNotice;
+  return resolveGroupNotEnabledNotice({
+    askerId: msg.sender_id,
+    owner: orgConfig.owner,
+    getMember: (id) => getForOrg(orgConfig.org_id, apiPath(`/members/${id}`)),
+  });
 }
 
 // OPENM-936 IM-owner notice plumbing (dedup set; no report-back to core).
@@ -1168,7 +1184,9 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       const isSyncReplay = notification._via === 'sync';
       const isAgentSender = senderType === 'AGENT';
       if (decision.userNotice && !isSyncReplay && !isAgentSender) {
-        sendRejectNotice(orgConfig, msg, decision.userNotice).catch(() => {});
+        rejectNoticeText(orgConfig, msg, decision)
+          .then(text => sendRejectNotice(orgConfig, msg, text))
+          .catch(() => {});
       }
       return;
     }
