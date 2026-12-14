@@ -53,6 +53,7 @@ import {
   createSkillUsageReporter, isSkillUsageTurn, forwardDropsSkillTurn, skillTurnSessionGroup, SKILL_USAGE_TICK_MS,
 } from './lib/skill-usage-reporter.js';
 import { workflowRefOf } from './lib/wf-context.js';
+import { genericAgentContextItems } from './lib/message-context.js';
 import { answerDepthOf } from './lib/answer-depth.js';
 import { quoteExcerptOf, quotedMessageText } from './lib/quote-excerpt.js';
 import { chatHistoryOf, isChatHistory, FORWARDED_CONVERSATION } from './lib/forwarded.js';
@@ -1470,6 +1471,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
         preferredConnectors: connectorPreferenceOf(msg),
         preferredSkills,
         wfRef: workflowRefOf(msg),
+        agentContext: genericAgentContextItems(msg),
         answerDepth: answerDepthOf(msg),
         systemSender: isSystemSender(msg)
           ? { memberId: msg.sender_id || msg.message?.sender_id }
