@@ -193,8 +193,50 @@ test('host-guard: the slug falls back to the credential provider when the index 
   assert.equal(calls.length, 0);
 });
 
-test('host-guard: static rules exist for shopify-oauth, shopify and amazon_spapi only', () => {
-  assert.deepEqual(Object.keys(STATIC_HOST_RULES).sort(), ['amazon_spapi', 'shopify', 'shopify-oauth']);
+test('host-guard: static rules exist for shopify-oauth, shopify, amazon_spapi and lazada only', () => {
+  assert.deepEqual(Object.keys(STATIC_HOST_RULES).sort(), ['amazon_spapi', 'lazada', 'shopify', 'shopify-oauth']);
+});
+
+// cws-connect lazada seeds: https://{lazada_host}/rest/... A cross-border
+// connection delivers no lazada_host, so the caller picks the venue host.
+const LAZADA_PRODUCTS = def('lazada_product/get_products', 'GET', 'https://{lazada_host}/rest/products/get?filter={filter}');
+const LAZADA_CATALOG = [LAZADA_PRODUCTS];
+const lazadaCred = (uph) => ({
+  credential_mode: 'direct', token_type: 'bearer', access_token: 'LZD_SECRET',
+  ...(uph ? { url_placeholders: uph } : {}),
+});
+
+test('host-guard Lazada cross-border (no lazada_host from the connection): a caller venue host is allowed (any case)', async () => {
+  for (const [lazada_host, host] of [['api.lazada.sg', 'api.lazada.sg'], ['API.Lazada.co.th', 'api.lazada.co.th'], ['api.lazada.com.my', 'api.lazada.com.my']]) {
+    const { impl, calls } = fakeFetch();
+    await invoke({ slug: 'lazada', actionSlug: 'lazada_product/get_products', params: { lazada_host, filter: 'all' }, catalog: LAZADA_CATALOG, credential: lazadaCred() }, impl);
+    assert.equal(calls.length, 1);
+    assert.equal(new URL(calls[0].url).host, host);
+  }
+});
+
+test('host-guard Lazada cross-border: a non-venue caller host is refused 403, zero requests', async () => {
+  const { impl, calls } = fakeFetch();
+  for (const lazada_host of ['attacker.example', 'api.lazada.cn', 'api.lazada.sg:8443', 'api.lazada.sg.attacker.example']) {
+    await assert.rejects(
+      () => invoke({ slug: 'lazada', actionSlug: 'lazada_product/get_products', params: { lazada_host, filter: 'all' }, catalog: LAZADA_CATALOG, credential: lazadaCred() }, impl),
+      (e) => (e.status === 403 || e.status === 400) && assertNoSecret(e),
+      `lazada_host ${lazada_host} must be refused`,
+    );
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('host-guard Lazada local: the connection lazada_host wins; a differing caller value is refused', async () => {
+  const cred = lazadaCred({ lazada_host: 'api.lazada.com.my' });
+  const { impl, calls } = fakeFetch();
+  await invoke({ slug: 'lazada', actionSlug: 'lazada_product/get_products', params: { filter: 'all' }, catalog: LAZADA_CATALOG, credential: cred }, impl);
+  assert.equal(new URL(calls[0].url).host, 'api.lazada.com.my');
+  await assert.rejects(
+    () => invoke({ slug: 'lazada', actionSlug: 'lazada_product/get_products', params: { lazada_host: 'api.lazada.sg', filter: 'all' }, catalog: LAZADA_CATALOG, credential: cred }, impl),
+    (e) => e.status === 400 && /lazada_host/.test(e.message) && assertNoSecret(e),
+  );
+  assert.equal(calls.length, 1);
 });
 
 test('host-guard: a caller cannot supply base_url when the connection lacks it (no absolute URL → 400, zero requests)', async () => {
