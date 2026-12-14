@@ -166,16 +166,19 @@ test('bias to transient: last attempt throws (after an empty) → error, not ski
 });
 
 // ---------------------------------------------------------------------------
-// HTTP status classification (coco-workspace/cws-zylos-runtime#182): a 403 is
-// not retried and returns 'unreadable'; 404 keeps retrying and carries
-// httpStatus; 5xx / 429 / network / timeout are unchanged.
+// HTTP status classification (coco-workspace/cws-zylos-runtime#182): a
+// cws-comm 403 (D8 envelope, code COMM_ERROR) is not retried and returns
+// 'unreadable'; any other 403 is an ordinary error; 404 keeps retrying and
+// carries httpStatus (+ unreadableReason when it is a comm 404); 5xx / 429 /
+// network / timeout are unchanged.
 // ---------------------------------------------------------------------------
 
-const httpErr = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
+const httpErr = (status, body = null) => Object.assign(new Error(`HTTP ${status}`), { status, body });
+const commErr = (status) => httpErr(status, { error: { status, title: 'x', detail: 'x', code: 'COMM_ERROR' } });
 
-test('getDetail throws 403 → unreadable after ONE attempt, no reconnect', async () => {
+test('getDetail throws a COMM_ERROR 403 → unreadable after ONE attempt, no reconnect', async () => {
   let calls = 0;
-  const getDetail = async () => { calls += 1; throw httpErr(403); };
+  const getDetail = async () => { calls += 1; throw commErr(403); };
   const r = await resolveInboundContent({ getDetail, notification: syncFrame, sleep: noSleep });
   assert.equal(calls, 1, 'a 403 is not re-fetched');
   assert.equal(r.status, 'unreadable');
@@ -186,18 +189,18 @@ test('getDetail throws 403 → unreadable after ONE attempt, no reconnect', asyn
   assert.equal(r.forceReconnect, false);
 });
 
-test('getDetail throws 403 on a REALTIME frame → unreadable, still no reconnect', async () => {
-  const r = await resolveInboundContent({ getDetail: async () => { throw httpErr(403); }, notification: realtimeFrame, sleep: noSleep });
+test('getDetail throws a COMM_ERROR 403 on a REALTIME frame → unreadable, still no reconnect', async () => {
+  const r = await resolveInboundContent({ getDetail: async () => { throw commErr(403); }, notification: realtimeFrame, sleep: noSleep });
   assert.equal(r.status, 'unreadable');
   assert.equal(r.via, 'realtime');
   assert.equal(r.forceReconnect, false);
 });
 
-test('403 is not retried even when a second GET would succeed', async () => {
+test('a COMM_ERROR 403 is not retried even when a second GET would succeed', async () => {
   let calls = 0;
   const getDetail = async () => {
     calls += 1;
-    if (calls === 1) throw httpErr(403);
+    if (calls === 1) throw commErr(403);
     return { content: { body: { text: 'never fetched' } } };
   };
   const r = await resolveInboundContent({ getDetail, notification: syncFrame, sleep: noSleep });
@@ -205,13 +208,41 @@ test('403 is not retried even when a second GET would succeed', async () => {
   assert.equal(r.status, 'unreadable');
 });
 
-test('getDetail throws 404 → still retried, status error with httpStatus 404', async () => {
-  let calls = 0;
-  const getDetail = async () => { calls += 1; throw httpErr(404); };
-  const r = await resolveInboundContent({ getDetail, notification: syncFrame, sleep: noSleep });
-  assert.equal(calls, 2, 'retry count unchanged');
+test('a non-comm 403 (gateway HTML, cws-core code) → ordinary error, retried, no unreadableReason', async () => {
+  const cases = [
+    httpErr(403, '<html>Forbidden</html>'),
+    httpErr(403, { error: { status: 403, code: 'AUTH_FORBIDDEN' } }),
+    httpErr(403, { error: { status: 403, code: 'SYS_FORBIDDEN' } }),
+    httpErr(403),
+  ];
+  for (const e of cases) {
+    let calls = 0;
+    const getDetail = async () => { calls += 1; throw e; };
+    const r = await resolveInboundContent({ getDetail, notification: syncFrame, sleep: noSleep });
+    assert.equal(calls, 2, 'retried like any error');
+    assert.equal(r.status, 'error');
+    assert.equal(r.httpStatus, 403);
+    assert.equal(r.unreadableReason, undefined);
+  }
+});
+
+test('getDetail throws a COMM_ERROR 404/410 → still retried, error with httpStatus + unreadableReason', async () => {
+  for (const status of [404, 410]) {
+    let calls = 0;
+    const getDetail = async () => { calls += 1; throw commErr(status); };
+    const r = await resolveInboundContent({ getDetail, notification: syncFrame, sleep: noSleep });
+    assert.equal(calls, 2, 'retry count unchanged');
+    assert.equal(r.status, 'error');
+    assert.equal(r.httpStatus, status);
+    assert.equal(r.unreadableReason, 'not-found');
+  }
+});
+
+test('a non-comm 404 → error without unreadableReason', async () => {
+  const r = await resolveInboundContent({ getDetail: async () => { throw httpErr(404, 'not found'); }, notification: syncFrame, sleep: noSleep });
   assert.equal(r.status, 'error');
   assert.equal(r.httpStatus, 404);
+  assert.equal(r.unreadableReason, undefined);
 });
 
 test('5xx / 429 / network / REQUEST_TIMEOUT → status error, retry count unchanged', async () => {
@@ -230,6 +261,7 @@ test('5xx / 429 / network / REQUEST_TIMEOUT → status error, retry count unchan
     assert.equal(calls, 2, `${label}: first attempt + one retry`);
     assert.equal(r.status, 'error', label);
     assert.equal(r.httpStatus, e.status, `${label}: httpStatus only when the error had one`);
+    assert.equal(r.unreadableReason, undefined, label);
   }
 });
 

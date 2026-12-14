@@ -28,12 +28,14 @@
  *     skips the empty forward, and still leaves the cursor un-advanced — the
  *     existing exponential reconnect backoff + un-advanced cursor is the safety
  *     net there. So `forceReconnect` is true ONLY for the realtime path.
- *  4. A 403 on the GET is not retried: it means the agent may no longer read
- *     the message (e.g. it was removed from the conversation), and a second
- *     GET would only repeat it. It returns `unreadable` so the caller can
- *     re-check the conversation and decide (unreadable-message.js;
- *     coco-workspace/cws-zylos-runtime#182). A 404 still retries and ends as
- *     `error`, with `httpStatus` attached so the caller can re-check too.
+ *  4. A cws-comm 403 on the GET (the D8 envelope with code COMM_ERROR) is not
+ *     retried: it means the agent may no longer read the message (e.g. it was
+ *     removed from the conversation), and a second GET would only repeat it.
+ *     It returns `unreadable` so the caller can re-check the conversation and
+ *     decide (unreadable-message.js; coco-workspace/cws-zylos-runtime#182). Any
+ *     other 403 (gateway HTML, a cws-core code) is an ordinary error. A 404
+ *     still retries and ends as `error`, with `httpStatus` attached, plus
+ *     `unreadableReason: 'not-found'` when it was a COMM_ERROR 404/410.
  */
 
 import { formatReceiptForModel } from './interaction-receipt.js';
@@ -104,12 +106,13 @@ const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * @returns {Promise<object>} one of:
  *   { status: 'ok', detail, attempts }
  *   { status: 'skip-empty', detail, attempts, via, forceReconnect }  // POISON: GET ok, body empty
- *   { status: 'error', attempts, via, forceReconnect, error, httpStatus? } // TRANSIENT: GET threw
+ *   { status: 'error', attempts, via, forceReconnect, error, httpStatus?, unreadableReason? } // TRANSIENT: GET threw
  *   { status: 'unreadable', reason: 'forbidden', httpStatus: 403, attempts, via,
- *     forceReconnect: false, error }                                  // GET 403: caller re-checks the conversation
+ *     forceReconnect: false, error }                                  // GET COMM_ERROR 403: caller re-checks the conversation
  *
  * `httpStatus` on 'error' is the HTTP status of the last thrown error when it
  * had one (e.g. 404, 500); it is absent for network errors and timeouts.
+ * `unreadableReason` is 'not-found' when that error was a COMM_ERROR 404/410.
  *
  * IMPORTANT: `getDetail` MUST THROW on a fetch/HTTP error (so a transient
  * failure is classified 'error', halted, and re-pulled in order) and return the
@@ -132,7 +135,8 @@ export async function resolveInboundContent({
   // oppositely (see the status doc above):
   //   • the fetch THREW (HTTP/network error, 5xx/429/404-replication-lag) —
   //     TRANSIENT. `getDetail` must throw for this; do NOT skip such a message.
-  //     Exception: a 403 returns 'unreadable' at once (see the file header).
+  //     Exception: a COMM_ERROR 403 returns 'unreadable' at once (see the
+  //     file header).
   //   • the fetch SUCCEEDED but the body is empty/unusable — POISON (e.g. a
   //     message persisted with an empty body). Only this is skip-eligible.
   // We classify on the TERMINAL attempt and bias toward "transient" (halt +
@@ -152,7 +156,7 @@ export async function resolveInboundContent({
       lastAttemptThrew = true;
       lastError = err;
       if (isUnreadableFetchError(err) === 'forbidden') {
-        // Re-GETting a 403 only repeats it. The caller re-checks the
+        // Re-GETting a comm 403 only repeats it. The caller re-checks the
         // conversation and decides whether to skip, count or halt.
         const isSyncFrame = notification?._via === 'sync';
         return {
@@ -186,8 +190,10 @@ export async function resolveInboundContent({
       via: isSync ? 'sync' : 'realtime',
       forceReconnect: !isSync,
       error: lastError?.message,
-      // Lets the caller re-check the conversation on a 404 (unreadable-message.js).
       ...(typeof lastError?.status === 'number' ? { httpStatus: lastError.status } : {}),
+      // Lets the caller re-check the conversation on a COMM_ERROR 404/410
+      // (unreadable-message.js).
+      ...(isUnreadableFetchError(lastError) === 'not-found' ? { unreadableReason: 'not-found' } : {}),
     };
   }
 
