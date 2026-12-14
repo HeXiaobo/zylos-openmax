@@ -40,7 +40,8 @@ function files(root) {
 }
 
 async function harness(t, { orgs = { [ORG2]: {} } } = {}) {
-  const h = await pullHarness(t, { orgs });
+  // Synchronous intent writes between batches can outlast the fake server's idle sockets.
+  const h = await pullHarness(t, { orgs, keepAlive: false });
   const skillsDir = path.join(path.dirname(h.dataDir), 'skills');
   fs.mkdirSync(skillsDir);
   h.state.write('epoch', { epoch: U(9), created_at: '2026-10-16T00:00:00Z', tombstones: [] });

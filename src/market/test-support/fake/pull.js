@@ -12,8 +12,8 @@ export const ORG2 = '0b6f4f3e-1111-4c2a-9d1e-dddddddddddd';
 export const U = (n) => `0190f000-0000-7000-8000-${String(n).padStart(12, '0')}`;
 
 // Fake market, a temp state store and the org registry; `clock.t` drives now().
-export async function pullHarness(t, { orgs = { [ORG2]: {} } } = {}) {
-  const h = await marketHarness(t);
+export async function pullHarness(t, { orgs = { [ORG2]: {} }, keepAlive } = {}) {
+  const h = await marketHarness(t, { keepAlive });
   const dataDir = path.join(tmpHome(), 'd');
   const clock = { t: Date.parse('2026-10-16T00:00:00Z') };
   const now = () => clock.t;
