@@ -632,15 +632,16 @@ async function sendSandboxNotice(text, postHost) {
 /**
  * Handle one im_owner_notice systemEvent. Never throws.
  * Returns the outcome of the first attempt: 'sent' | 'no_address' | 'failed' |
- * 'duplicate' | 'in_flight' | 'invalid' | 'unsupported' | 'forbidden' | 'gave_up'.
+ * 'unknown' | 'duplicate' | 'in_flight' | 'invalid' | 'unsupported' | 'forbidden' | 'gave_up'.
  *
  * The upstream push is fire-and-forget (no redelivery on a local failure), so
  * a 'failed' / 'no_address' attempt is retried locally with in-process timers
  * (RETRY_DELAYS_MS: 30s, then 2min) up to maxAttempts in total, then given up
  * with a log. Attempts are persisted, so a redelivery after a restart
  * continues the count; a restart drops pending retry timers (accepted — the
- * persisted done set is checked before every attempt, so nothing is sent
- * twice). The event stays owned by the retry (in-flight) until final
+ * persisted done set is checked before every attempt). A Core script timeout
+ * is terminal because the script may have delivered the notice already.
+ * The event stays owned by the retry (in-flight) until final
  * success / give-up. The comm-bridge is a single process, so an in-memory
  * in-flight set prevents concurrent duplicate deliveries from sending twice.
  */
@@ -680,7 +681,7 @@ export async function handleImOwnerNotice(se, {
 
   const run = async () => {
     try {
-      if (dedup?.has(eventId)) { // sent meanwhile (checked before every attempt)
+      if (dedup?.has(eventId)) { // finalized meanwhile (checked before every attempt)
         inFlight.delete(eventId);
         return 'duplicate';
       }
@@ -709,7 +710,7 @@ export async function handleImOwnerNotice(se, {
       }
       log(`[im-owner-notice] event_id=${eventId} kind=${se.kind || '?'} status=${status} attempt=${attempt}/${maxAttempts}` +
         (target ? ` channel=${target.channel}` : ''));
-      if (status === 'sent' || status === 'unsupported' || status === 'forbidden' || status === 'invalid') {
+      if (status === 'sent' || status === 'unknown' || status === 'unsupported' || status === 'forbidden' || status === 'invalid') {
         dedup?.add(eventId);
         inFlight.delete(eventId);
         if (status !== 'sent') {

@@ -8,6 +8,8 @@ import { checkStandaloneGuard } from '../../src/market/guard.js';
 import { SETUP_PENDING_FILE } from '../../src/market/config.js';
 import { installShards } from '../../src/market/hooks/lib/shards.js';
 import { provisionDashboardKey } from '../../src/market/hooks/lib/dashboard-key.js';
+import { setFakeCoreVersion, seedLegacyDeclarations } from '../../src/market/test-support/fake/zylos.js';
+import { shardsDir } from '../../src/market/shards.js';
 
 function zylosHome(market) {
   const zylosDir = fs.mkdtempSync(path.join(os.tmpdir(), 'market-setup-'));
@@ -107,6 +109,45 @@ test('a setup that completes clears setup-pending.json', async () => {
   assert.equal(readSetupPending(h.dataDir), null);
 });
 
+test('upgrade removes legacy shard declarations and completes deferred Marketplace setup', async () => {
+  const h = zylosHome(null);
+  setFakeCoreVersion(h.zylosDir, '1.1.0');
+  seedLegacyDeclarations(h.zylosDir);
+  const dir = shardsDir(h.zylosDir);
+  fs.writeFileSync(path.join(dir, 'foreign.json'), '{}');
+  const before = fs.readdirSync(dir).sort();
+  const { deps } = fakes();
+  const upgrade = { ...h, ...deps, upgrade: true, shards: installShards };
+
+  assert.equal(await setupMarket({ ...upgrade, guard: fakes({ blocked: true }).deps.guard }), 'guarded');
+  const pending = readSetupPending(h.dataDir);
+  assert.equal(pending?.reason, 'standalone-client');
+  assert.deepEqual(fs.readdirSync(dir).sort(), before);
+
+  assert.equal(await setupMarket({ ...upgrade, dashboardKey: async () => 'failed' }), 'incomplete');
+  assert.deepEqual(fs.readdirSync(dir), ['foreign.json']);
+  assert.deepEqual(readSetupPending(h.dataDir), pending);
+
+  assert.equal(await setupMarket(upgrade), 'done');
+  assert.deepEqual(fs.readdirSync(dir), ['foreign.json']);
+  assert.equal(readSetupPending(h.dataDir), null);
+});
+
+test('upgrade reports the Marketplace data override once when present', async () => {
+  const h = zylosHome(null);
+  const env = { ...h.env, OM_MARKETPLACE_CLIENT_HOME: path.join(h.zylosDir, 'custom') };
+  const { deps, errors } = fakes();
+
+  assert.equal(await setupMarket({ ...h, ...deps, upgrade: true }), 'done');
+  assert.equal(await setupMarket({ ...h, ...deps, env }), 'done');
+  assert.deepEqual(errors, []);
+
+  assert.equal(await setupMarket({ ...h, ...deps, env, upgrade: true }), 'done');
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /OM_MARKETPLACE_CLIENT_HOME is set/);
+  assert.ok(errors[0].includes(h.dataDir));
+});
+
 test('runPendingSetup: nothing pending does nothing', async () => {
   const h = zylosHome(null);
   let called = 0;
@@ -132,10 +173,9 @@ test('runPendingSetup: the real shard step failing (returns false, does not thro
   await setupMarket({ ...h, ...fakes({ blocked: true }).deps });
   const f = fakes();
   const { shards: _s, ...deps } = f.deps;
-  // The real installShards: no zylos registry and a hook sync that adds nothing, so it reports failure by returning
-  // false.
+  // The real installShards reports an unreadable host Core version by returning false.
   const r = await runPendingSetup({ env: h.env, dataDir: h.dataDir, log: f.deps.log, error: f.deps.error,
-    setup: (o) => setupMarket({ ...h, ...deps, shards: (so) => installShards({ ...so, sync: () => {} }), ...o }) });
+    setup: (o) => setupMarket({ ...h, ...deps, shards: installShards, ...o }) });
   assert.notEqual(r, 'done');
   assert.ok(readSetupPending(h.dataDir), 'setup-pending.json kept for the next start');
   assert.match(f.errors.join('\n'), /template shards not set up/);

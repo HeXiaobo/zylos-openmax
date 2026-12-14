@@ -35,6 +35,9 @@ import {
 import { createSelfNameHydrator } from './lib/self-name-hydration.js';
 import { WsClient, createDeduper } from './lib/ws.js';
 import { resolveInboundContent } from './lib/inbound-content.js';
+import {
+  unreadableReasonOf, routeContentFetchFailure, MAX_UNREADABLE_SKIP_CONVERSATIONS_PER_SWEEP,
+} from './lib/unreadable-message.js';
 import { formatInboundForC4, formatEndpoint, newClientMsgId } from './lib/message.js';
 import { isSystemSender, senderMemberFrom, inboundPriority } from './lib/system-message.js';
 import { deliverySessionOf } from './lib/delivery-session.js';
@@ -42,7 +45,7 @@ import {
   handleImOwnerNotice, createDedup, refreshOwnerEndpoint, IM_OWNER_NOTICE_TYPE,
 } from './lib/im-owner-notice.js';
 import { classifySystemEvent, isSenderlessUpdate, routeImOwnerNotice } from './lib/system-event-routing.js';
-import { formatReceiptForModel, receiptFacts, resolveReplyTarget } from './lib/interaction-receipt.js';
+import { formatReceiptForModel, isReceiptRedirect, receiptFacts, resolveReplyTarget } from './lib/interaction-receipt.js';
 import { connectorPreferenceOf } from './lib/connector-preference.js';
 import { skillPreferenceOf, skillPreferenceApplies } from './lib/skill-preference.js';
 import { registerSkillTurn, dropSkillTurn, noteSkillTurnSessionGroup } from './lib/activity/skills-used.js';
@@ -50,12 +53,13 @@ import {
   createSkillUsageReporter, isSkillUsageTurn, forwardDropsSkillTurn, skillTurnSessionGroup, SKILL_USAGE_TICK_MS,
 } from './lib/skill-usage-reporter.js';
 import { workflowRefOf } from './lib/wf-context.js';
+import { genericAgentContextItems } from './lib/message-context.js';
 import { answerDepthOf } from './lib/answer-depth.js';
 import { quoteExcerptOf, quotedMessageText } from './lib/quote-excerpt.js';
 import { chatHistoryOf, isChatHistory, FORWARDED_CONVERSATION } from './lib/forwarded.js';
 import { formatStructuredForModel } from './lib/structured-body.js';
 import { isSiblingAgentSender } from './lib/dm-access.js';
-import { decideGroupAccess } from './lib/group-access.js';
+import { decideGroupAccess, NOTICE_KIND_GROUP_NOT_ENABLED, resolveGroupNotEnabledNotice } from './lib/group-access.js';
 import { subConversationOf, fetchesConversationContext } from './lib/subconversation.js';
 import { downloadInboundAttachment, collectInboundMedia } from './lib/inbound-media.js';
 import { getForOrg, postForOrg, putForOrg, delForOrg, apiPath, getForOrgWithHeaders } from './lib/client.js';
@@ -92,7 +96,7 @@ import { seedSessionFromLedger, commitIdentityRebind } from './lib/inbox-rebind.
 import { deliverWithInSweepRetry } from './lib/sync-head-retry.js';
 import { logAndRecord, ensureReplay, setLimits } from './lib/group-history.js';
 import { gatherRecentContext } from './lib/conversation-context.js';
-import { checkForUpdates, notifyUpgradeComplete, resolveAutoUpgradeSchedule } from './lib/auto-upgrade.js';
+import { checkForUpdates, notifyUpgradeComplete, startAutoUpgradeSchedule } from './lib/auto-upgrade.js';
 import { createMetricsReporter, createMetricsReadinessEvaluator } from './lib/metrics-reporter.js';
 import { createChannelLivenessReporter } from './lib/channel-liveness-reporter.js';
 import { createDashboardClient, createDashboardSocket, persistKeyToConfigSection } from './lib/dashboard-client.js';
@@ -335,6 +339,20 @@ async function fetchConversation(orgId, conversationId) {
   }
 }
 
+// probeConversationAccess re-checks whether this agent can still read a
+// conversation after one of its messages failed with 403/404 (#182 in
+// coco-workspace/cws-zylos-runtime). Unlike fetchConversation it bypasses
+// conversationCache (which may still hold the record from when the agent was a
+// member) and does not swallow the error: the caller needs its status.
+async function probeConversationAccess(orgId, conversationId) {
+  try {
+    await getForOrg(orgId, apiPath(`/conversations/${conversationId}`), undefined, { quietStatuses: [403, 404, 410] });
+    return { ok: true, error: null };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
 async function fetchRecentMessages(orgId, conversationId, beforeSeq, limit) {
   try {
     const r = await getForOrg(orgId, apiPath(`/conversations/${conversationId}/messages`), {
@@ -401,6 +419,23 @@ async function sendRejectNotice(orgConfig, msg, text) {
   } catch (e) {
     warn(`[${orgConfig.slug}] reject notice for msg=${msg.id} failed: ${e.message}`);
   }
+}
+
+/**
+ * The refusal text for a dropped message. The group not-enabled refusal is
+ * localized to the asker's UI language (then the owner's, then English) and
+ * names the owner (OPENM-869); member reads are uncached so a changed
+ * language applies to the next @, and any read failure falls back to English /
+ * neutral wording. Every other notice is the decision's fixed text.
+ */
+async function rejectNoticeText(orgConfig, msg, decision) {
+  if (decision.noticeKind !== NOTICE_KIND_GROUP_NOT_ENABLED) return decision.userNotice;
+  return resolveGroupNotEnabledNotice({
+    askerId: msg.sender_id,
+    owner: orgConfig.owner,
+    // Bounded: a hung member read must not hold the refusal (falls back to en).
+    getMember: (id) => getForOrg(orgConfig.org_id, apiPath(`/members/${id}`), undefined, { timeoutMs: 3000 }),
+  });
 }
 
 // OPENM-936 IM-owner notice plumbing (dedup set; no report-back to core).
@@ -885,34 +920,99 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       //     re-triggering /sync on it) and tell the sweep to skip+advance
       //     instead of halting; alarm-log the (possible, bounded) data loss.
       //
+      //   • status 'unreadable' (cws-comm 403), or 'error' carrying
+      //     unreadableReason 'not-found' (cws-comm 404/410) = the agent may no
+      //     longer read this message (e.g. it was removed from the conversation;
+      //     coco-workspace/cws-zylos-runtime#182). Only a D8 error envelope with
+      //     code COMM_ERROR qualifies; a gateway / non-comm 403 stays transient.
+      //     Re-check the conversation; routeContentFetchFailure then picks
+      //     'skip' (conversation is a comm 403/404/410 too — skip now, capped at
+      //     MAX_UNREADABLE_SKIP_CONVERSATIONS_PER_SWEEP conversations per sweep),
+      //     'skip-cap-exceeded' (halt + one ALARM), 'count' (403 but the
+      //     conversation is still readable — the bounded give-up counter above,
+      //     one count per sweep), or 'transient' (unchanged).
+      //
       // Only the /sync catch-up path carries an inbox seq at fetch-fail time; a
       // realtime failure has no seq so it is never counted/skipped here — after
       // its forced reconnect it re-appears on the /sync path WITH a seq.
       dedupe.forget?.(notifId);
 
-      const isTransient = contentResult.status === 'error';
+      const isSync = notification._via === 'sync';
+      const syncSeq = (isSync && typeof notification.seq === 'number') ? notification.seq : null;
+      const sweepSkips = notification._unreadableSkips instanceof Set ? notification._unreadableSkips : null;
 
-      // Only POISON (empty body) is eligible for the give-up counter + skip.
-      const failSeq = (!isTransient && notification._via === 'sync' && typeof notification.seq === 'number')
-        ? notification.seq
+      const probe = unreadableReasonOf(contentResult)
+        ? await probeConversationAccess(orgConfig.org_id, notifConv)
         : null;
+      const route = routeContentFetchFailure({
+        contentResult, probe, isSync, syncSeq, conversationId: notifConv, sweepSkips,
+      });
+      const probeStatus = probe?.error?.status ?? '?';
+
+      if (route.action === 'skip') {
+        // Confirmed: the agent can no longer read this conversation. Skip this
+        // message (logged once — the seq is consumed, so it is not re-pulled)
+        // and let the sweep advance past it. Realtime has no seq: just drop it,
+        // no reconnect (the /sync path skips it by seq if it comes back).
+        conversationCache.delete(notifConv);
+        if (syncSeq != null) {
+          sweepSkips?.add(notifConv);
+          inboxLedger?.skip(syncSeq);
+        }
+        warn(`[${orgConfig.slug}] SKIP unreadable msg=${notifId} conv=${notifConv} seq=${syncSeq ?? '-'} (HTTP ${contentResult.httpStatus} COMM_ERROR; conversation probe ${probeStatus} COMM_ERROR — agent can no longer read this conversation) — ` +
+          (syncSeq != null ? 'advancing cursor' : 'not forwarded'));
+        return { contentFetchFailed: true, giveUp: true, unreadable: true };
+      }
+
+      if (route.action === 'skip-cap-exceeded') {
+        // Confirmed unreadable, but this sweep already skipped that many other
+        // conversations: more likely a global comm refusal than removals. Do NOT
+        // skip; halt the sweep here (cursor stays before this seq). Logged once
+        // per sweep: the sweep stops at this event.
+        warn(`[${orgConfig.slug}] ALARM unreadable-skip cap reached: msg=${notifId} conv=${notifConv} seq=${syncSeq} is unreadable (HTTP ${contentResult.httpStatus}; conversation probe ${probeStatus}) but this sweep already skipped ${sweepSkips?.size ?? 0} conversation(s) as unreadable (cap ${MAX_UNREADABLE_SKIP_CONVERSATIONS_PER_SWEEP}) — NOT skipping; halting the sweep, cursor not advanced (possible cws-comm permission or token problem)`);
+        return { contentFetchFailed: true, transient: true, unreadableCapHit: true };
+      }
+
+      // 403 on a message in a conversation the agent can still read.
+      const countUnreadable = route.action === 'count';
+
+      // Only POISON (empty body) and a 403 in a still-readable conversation are
+      // eligible for the give-up counter + skip, and only on the /sync path.
+      const failSeq = route.countsTowardGiveUp ? syncSeq : null;
       const failure = (inboxLedger && failSeq != null)
         ? inboxLedger.recordContentFetchFailure(failSeq)
         : null;
 
       if (failure?.giveUp) {
         inboxLedger.skip(failSeq);
-        warn(`[${orgConfig.slug}] ALARM gave up on msg=${notifId} conv=${notifConv} seq=${failSeq} after ${failure.failures} consecutive EMPTY-BODY fetch(es) — SKIPPING it (possible data loss) and advancing past it so the rest of the backlog is delivered`);
+        warn(`[${orgConfig.slug}] ALARM gave up on msg=${notifId} conv=${notifConv} seq=${failSeq} after ${failure.failures} consecutive ` +
+          (countUnreadable ? 'HTTP 403 fetch(es) (conversation still readable)' : 'EMPTY-BODY fetch(es)') +
+          ` — SKIPPING it (possible data loss) and advancing past it so the rest of the backlog is delivered`);
         return { contentFetchFailed: true, giveUp: true };
       }
 
-      if (isTransient) {
+      if (countUnreadable) {
+        // Below the give-up cap. Reported as transient so the in-sweep retry does
+        // not burst it to the cap: one count per sweep. Realtime (no seq)
+        // reconnects like any transient error so the message comes back on the
+        // /sync path with a seq.
+        warn(`[${orgConfig.slug}] msg=${notifId} conv=${notifConv} content fetch HTTP 403 but the conversation is still readable` +
+          (failure ? ` (${failure.failures}/${failure.max} consecutive)` : '') +
+          ` — cursor not advanced` +
+          (route.forceReconnect ? '; forcing WS reconnect to trigger /sync catch-up' : ''));
+        if (route.forceReconnect) {
+          try { wsRef?.client?.forceReconnect('content-fetch-forbidden'); } catch {}
+        }
+        return { contentFetchFailed: true, transient: true };
+      }
+
+      if (route.action === 'transient') {
         // Transient: do not skip, do not count. Halt + re-pull in order.
         warn(`[${orgConfig.slug}] msg=${notifId} conv=${notifConv} content fetch ERRORED after ${contentResult.attempts} attempt(s) (${contentResult.error || 'fetch error'}) — TRANSIENT: not counted toward give-up, cursor not advanced, will re-pull in order` +
-          (contentResult.forceReconnect
+          (route.forceReconnect
             ? '; forcing WS reconnect to trigger /sync catch-up'
             : ' (sync-replay path — NOT re-terminating; relying on backoff + un-advanced cursor)'));
-        if (contentResult.forceReconnect) {
+        if (route.forceReconnect) {
           try { wsRef?.client?.forceReconnect('content-fetch-transient-error'); } catch {}
         }
         // `transient: true` tells the in-sweep retry loop NOT to retry-to-give-up
@@ -925,10 +1025,10 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       warn(`[${orgConfig.slug}] msg=${notifId} conv=${notifConv} EMPTY body after ${contentResult.attempts} attempt(s)` +
         (failure ? ` (${failure.failures}/${failure.max} consecutive)` : '') +
         ` — forwarding skipped, cursor not advanced` +
-        (contentResult.forceReconnect
+        (route.forceReconnect
           ? '; forcing WS reconnect to trigger /sync catch-up'
           : ' (sync-replay path — NOT re-terminating; relying on backoff + un-advanced cursor)'));
-      if (contentResult.forceReconnect) {
+      if (route.forceReconnect) {
         try { wsRef?.client?.forceReconnect('empty-message-content-fetch-failed'); } catch {}
       }
       // Signal the /sync sweep (which awaits this handler) to leave its cursor
@@ -1086,7 +1186,9 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       const isSyncReplay = notification._via === 'sync';
       const isAgentSender = senderType === 'AGENT';
       if (decision.userNotice && !isSyncReplay && !isAgentSender) {
-        sendRejectNotice(orgConfig, msg, decision.userNotice).catch(() => {});
+        rejectNoticeText(orgConfig, msg, decision)
+          .then(text => sendRejectNotice(orgConfig, msg, text))
+          .catch(() => {});
       }
       return;
     }
@@ -1193,11 +1295,12 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
                     || (await fetchMemberName(orgConfig.org_id, msg.sender_id))
                     || msg.sender_id;
     const msgType = (msg.type || msg.message?.type || '').toLowerCase();
-    // Where our answer goes. Same as the message's own conversation for
-    // everything except an interaction receipt, which arrives in the read-only
-    // `interaction_center` system DM and names the card's conversation in its
-    // body (see src/lib/interaction-receipt.js). Answering the system DM would
-    // be rejected by cws-comm, so the C4 envelope must carry the origin.
+    // Where our answer goes. Same as the message's own conversation except for
+    // a message that started a topic, which is answered in that topic, and an
+    // interaction receipt, which arrives in the read-only `interaction_center`
+    // system DM and names the card's conversation in its body (see
+    // src/lib/interaction-receipt.js). Answering the system DM would be
+    // rejected by cws-comm, so the C4 envelope must carry the origin.
     const replyTarget = resolveReplyTarget(msg);
     const replyConvId = replyTarget.conversationId;
     // Everything the model is shown about "which conversation is this" has to
@@ -1217,9 +1320,9 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       // the system DM. That is a wrong label, not a harmless one, so say so
       // rather than logging a resolved-looking type.
       if (replyConv) {
-        log(`receipt [${orgConfig.slug}] msg=${msg.id} reply target ${msg.conversation_id} -> ${replyConvId} (${replyConvType})`);
+        log(`redirect [${orgConfig.slug}] msg=${msg.id} reply target ${msg.conversation_id} -> ${replyConvId} (${replyConvType})`);
       } else {
-        warn(`receipt [${orgConfig.slug}] msg=${msg.id} reply target ${replyConvId} could not be fetched; framing falls back to ${replyConvType}`);
+        warn(`redirect [${orgConfig.slug}] msg=${msg.id} reply target ${replyConvId} could not be fetched; framing falls back to ${replyConvType}`);
       }
     }
     // Multi-session Core (`caps`, read once above): the endpoint names the reply
@@ -1338,9 +1441,14 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     // activity/skills-used.js). Groups, other kinds and card receipts are not.
     // Registered before the forward, so the log offsets precede the turn.
     // A pick is only rendered for a DM (or DM topic) from a human member.
+    // The conversation <message-context> names with the source message (see
+    // below): the answered one, except for a message that started a topic.
+    const contextConversationId = replyTarget.kind === 'topic' ? msg.conversation_id : replyConvId;
     const skillFacts = {
       endpointType: conversationEndpointOf(replyConv, replyConvId)?.endpointType,
-      redirected: replyTarget.redirected,
+      // A card receipt is not a Web turn; a message answered in the topic it
+      // started is one, in that topic.
+      redirected: isReceiptRedirect(replyTarget),
       senderMember: senderMemberFrom(msg),
       systemSender: isSystemSender(msg),
     };
@@ -1360,10 +1468,14 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       {
         content: displayContent,
         // <message-context> is the server-issued pair other verbs copy verbatim
-        // (channel.connect, issue origins). Pairing the origin conversation with
-        // the receipt's own id would name a message that does not live in it, so
-        // a redirect carries the card's id — the message that pair is about.
+        // (channel.connect, issue origins), and the server checks that the
+        // message lives in the conversation (or links the two as given). So
+        // the pair always names a message in its own conversation: a receipt
+        // redirect carries the card's id with the card's conversation, and a
+        // message that started a topic keeps its own conversation (the root
+        // lives there, not in the topic it is answered in).
         messageId: replyTarget.cardMessageId || msg.id,
+        conversationId: contextConversationId,
         type: isImage ? 'image' : (isFile ? 'file' : 'text'),
         mediaItems,
       },
@@ -1380,6 +1492,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
         preferredConnectors: connectorPreferenceOf(msg),
         preferredSkills,
         wfRef: workflowRefOf(msg),
+        agentContext: genericAgentContextItems(msg),
         answerDepth: answerDepthOf(msg),
         systemSender: isSystemSender(msg)
           ? { memberId: msg.sender_id || msg.message?.sender_id }
@@ -1401,7 +1514,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       ? activity.registerRun({
         orgId: orgConfig.org_id,
         conversationId: replyTarget.redirected ? replyConvId : msg.conversation_id,
-        contextConversationId: replyConvId,
+        contextConversationId,
         sourceMessageId,
         endpoint,
       })
@@ -2082,6 +2195,10 @@ async function syncMissedEvents(orgConfig, sessionRef, onMessage, { fromStart = 
     // Whole-sweep in-sweep-retry budget (see SYNC_SWEEP_MAX_RETRY_BUDGET). Shared
     // across every event in this sweep so a run of bad heads can't stack unbounded.
     let retryBudget = SYNC_SWEEP_MAX_RETRY_BUDGET;
+    // Conversations this sweep has skipped as unreadable (#182 in
+    // coco-workspace/cws-zylos-runtime). The handler reads it to cap immediate
+    // skips at MAX_UNREADABLE_SKIP_CONVERSATIONS_PER_SWEEP and adds to it.
+    const unreadableSkips = new Set();
 
     while (hasMore && totalSynced < SYNC_MAX_EVENTS) {
       const res = await postForOrg(orgConfig.org_id, apiPath('/sync'), {
@@ -2093,7 +2210,11 @@ async function syncMissedEvents(orgConfig, sessionRef, onMessage, { fromStart = 
       hasMore = res?.has_more === true;
       if (events.length === 0) break;
 
-      for (const ev of events) {
+      // Events of this page actually consumed (delivered or skipped); a halt
+      // stops the count at the halting event so the log below is not inflated.
+      let consumed = events.length;
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
         if (!ev?.message_id || !ev.conversation_id) continue;
         // Dispatch this event, RE-ATTEMPTING it in-sweep on a transient
         // content-fetch failure. A `fromStart` sweep only runs on (re)connect;
@@ -2121,6 +2242,7 @@ async function syncMissedEvents(orgConfig, sessionRef, onMessage, { fromStart = 
             conversation_id: ev.conversation_id,
             seq:             ev.seq,
             _via:            'sync',
+            _unreadableSkips: unreadableSkips,
             // First-boot replay: tell the handler to clear any stale dedupe mark
             // for this id before its duplicate check (see the handler). A
             // prepare-phase bridge may have persisted the id to dedup.json
@@ -2149,7 +2271,9 @@ async function syncMissedEvents(orgConfig, sessionRef, onMessage, { fromStart = 
         //     reconnect backoff + this un-advanced cursor is the safety net.
         if (res2?.contentFetchFailed) {
           if (res2.giveUp) {
-            log(`[${orgConfig.slug}] sync: giving up on msg=${ev.message_id} seq=${ev.seq} after repeated content-fetch failures — skipping and advancing cursor past it`);
+            log(`[${orgConfig.slug}] sync: ` + (res2.unreadable
+              ? `skipping unreadable msg=${ev.message_id} seq=${ev.seq} (agent can no longer read its conversation) — advancing cursor past it`
+              : `giving up on msg=${ev.message_id} seq=${ev.seq} after repeated content-fetch failures — skipping and advancing cursor past it`));
             if (typeof ev.seq === 'number' && ev.seq > sinceSeq) sinceSeq = ev.seq;
             continue;
           }
@@ -2158,13 +2282,14 @@ async function syncMissedEvents(orgConfig, sessionRef, onMessage, { fromStart = 
           // give-up cap after the in-sweep retry budget was spent. Either way,
           // halt and leave the cursor BEFORE this seq so the next reconnect
           // re-pulls it in order.
-          log(`[${orgConfig.slug}] sync: ${res2.transient ? 'transient fetch error' : 'empty body (below give-up cap)'} for msg=${ev.message_id} seq=${ev.seq} — halting sweep, cursor stays at ${sinceSeq}`);
+          log(`[${orgConfig.slug}] sync: ${res2.unreadableCapHit ? 'unreadable-skip cap reached' : res2.transient ? 'transient fetch error' : 'empty body (below give-up cap)'} for msg=${ev.message_id} seq=${ev.seq} — halting sweep, cursor stays at ${sinceSeq}`);
           haltedOnEmpty = true;
+          consumed = i;
           break;
         }
         if (typeof ev.seq === 'number' && ev.seq > sinceSeq) sinceSeq = ev.seq;
       }
-      totalSynced += events.length;
+      totalSynced += consumed;
       if (haltedOnEmpty) break;
     }
 
@@ -2880,18 +3005,11 @@ if (orgs.length === 0) {
     tasks.start('computer-remote-unpair-reconcile');
     notifyUpgradeComplete(activeOrgConfigs, postForOrg, apiPath).catch(e =>
       warn(`upgrade notification error: ${e.message}`));
-    const upgradeSchedule = resolveAutoUpgradeSchedule(config?.autoUpgrade);
-    if (upgradeSchedule.enabled) {
-      const checkFn = () => checkForUpdates(activeOrgConfigs, postForOrg, apiPath);
-      tasks.register('auto-upgrade', checkFn, upgradeSchedule.intervalMs, {
-        delay: upgradeSchedule.delay,
-        runOnStart: upgradeSchedule.runOnStart,
-      });
-      tasks.start('auto-upgrade');
-      log(`auto-upgrade scheduled: first check in ${Math.round(upgradeSchedule.intervalMs / 3600_000)}h, then every ${Math.round(upgradeSchedule.intervalMs / 3600_000)}h`);
-    } else {
-      log('auto-upgrade disabled in config');
-    }
+    await startAutoUpgradeSchedule({
+      tasks, dashboardClient, log,
+      readSettings: () => config?.autoUpgrade,
+      checkForUpdates: () => checkForUpdates(activeOrgConfigs, postForOrg, apiPath),
+    });
   })();
 }
 

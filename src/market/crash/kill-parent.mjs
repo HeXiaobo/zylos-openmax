@@ -22,7 +22,7 @@ import { createTemplates } from '../templates.js';
 import { createActivation } from '../activation.js';
 import { fakeControl } from '../test-support/fake/control.js';
 import { emitSlot } from '../shard-emitter.js';
-import { ensureDeclarations, readSlots } from '../shards.js';
+import { readSlots } from '../shards.js';
 import { POLICY_SHA256 } from '../policy/pin.js';
 import { openState } from '../state.js';
 import { VALID_ENV } from '../test-support/helpers.js';
@@ -98,7 +98,6 @@ const ls = (d) => (fs.existsSync(d) ? fs.readdirSync(d) : []);
 // C-01, C-04 and C-15 for one adoption; `h.bundle` is what C-04 serves.
 async function templateSetup(h) {
   h.zylosDir = fakeZylos({ hooks: true });
-  ensureDeclarations(h.zylosDir);
   const B = `/api/v1/orgs/${ORG}/agents/${AGENT}`;
   const c04 = () => {
     h.fake.script('GET', `${B}/packages/templates/${ADOPTION}`, c04);
