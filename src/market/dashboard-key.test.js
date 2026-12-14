@@ -89,6 +89,21 @@ test('on 1.x with no stored key, a groups.read,groups.control key is generated a
   assert.ok(out.every((l) => !l.includes('zylos_ak_')), out.join('\n'));
 });
 
+test('sandbox setup leaves any host key alone and never calls the Dashboard CLI or token exchange', async () => {
+  const s = setup();
+  writeKey(s.dataDir, OLD);
+  const f = runner();
+  let requests = 0;
+  const result = await provisionDashboardKey({
+    ...s, sandboxed: true, run: f.run,
+    fetchImpl: async () => { requests += 1; return accepting(); },
+  });
+  assert.equal(result, 'sandbox_gateway');
+  assert.deepEqual(f.calls, []);
+  assert.equal(requests, 0);
+  assert.equal(readKey(s.dataDir).key, OLD);
+});
+
 test('a name already taken with no stored key is revoked and generated again, never rotated', async () => {
   const s = setup();
   const f = runner({ taken: true });

@@ -395,6 +395,7 @@ test('end to end: 0.9.x Agent (Dashboard 404) — collector reports the database
   const warns = [];
   const collector = createTaskInventoryCollector({
     dashboardClient: { isQuiet: () => false, get: async () => ({ ok: false, status: 404, json: async () => ({}) }) },
+    coreVersion: () => '0.9.0',
     warn: (m) => warns.push(m),
     now: () => NOW,
     getDashboardPort: () => 3470,

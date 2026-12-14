@@ -224,6 +224,8 @@ node src/cli/as.js as.resolve '{"uris":["artifact://art_y","artifact://art_z"]}'
 
 ### Agent sends an image to the user (`scripts/send.js` takes this automatically)
 
+Follow the comm-bridge skill's rules when sending files as native C4 attachments.
+
 ```bash
 # Outbound via C4:
 node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js \

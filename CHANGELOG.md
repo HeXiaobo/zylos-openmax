@@ -7,9 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Native C4 attachments.** OpenMax can send text and 1–10 files in one message (#419). Attachments need Core 1.1.0 or later, where this was verified. Because the manifest now declares `c4.delivery: stdin`, Core 1.0.0 and later (checked on Core 1.0.5; 1.0.0–1.0.4 run the same delivery code) deliver **all** outgoing OpenMax messages as stdin packets, including messages without attachments. Older Core versions still use argv.
+
+### Changed
+
+- On Core versions with the owner notice script, platform owner notices on the host and in the sandbox go to `alert_target`. With the default or unset target, look in the pinned Dashboard Origin conversation instead of your most recent IM private chat.
+- On Core 1.1.0 and later, Core's daily check handles OpenMax automatic upgrades. OpenMax ignores `autoUpgrade.enabled` and `autoUpgrade.intervalHours` in its own `config.json`. For both host and sandboxed installs, run `zylos sandbox auto-upgrade openmax on` on the host to enable Core's component setting. Use `off` to disable automatic upgrades and keep Core's update reminders. In the Dashboard, find the same setting under **Components & skills → OpenMax → Sandbox profile → Upgrade automatically** and click **Save**. The host install stays on the host if Core creates a profile for it (#423).
+- On Core versions older than 1.1.0 that provide the upgrade request script, enable both the OpenMax schedule and Core automatic upgrades. In the OpenMax `config.json`, set `autoUpgrade.enabled` to `true` (the default is `false`), then restart OpenMax to load the schedule. Enable Core automatic upgrades using the same command or Dashboard setting. Core acknowledges the request when it starts or queues the upgrade. Core handles installation and attempts to notify the owner if the upgrade fails. On host installs, Core provides the failure notice (#420).
+- On the host, OpenMax schedule and group requests use Core's Dashboard socket when the Dashboard grants allow it (#418). Schedule reads need all-channel `schedules.read`; group launch needs all-channel `groups.read`, `groups.control` and `groups.settings`. Grants are refreshed at startup and before reports. Without the grants, or on a Core without the grants endpoint, OpenMax keeps the legacy HTTP client with one warning, and a one-time owner notice explains the permissions when none are available. When Core cannot verify the caller (403 `COMPONENT_PEER_MISMATCH`, for example when `ss` is unavailable), that request uses legacy HTTP and the next request tries the socket again. Other socket refusals are returned unchanged. The legacy client still creates its key when needed; Core decides whether that is allowed. The sandbox transport is unchanged and no new grant is requested.
+
 ### Fixed
 
 - An Agent mentioned in the first message of a topic that was opened together with that message now answers in the topic, not in the main conversation. The bridge recognises the server's mark on such a message (`topic_conversation_id` on the realtime frame, or `posted_as_topic` with `topic.subconversation_id` on the message read) and routes the reply, its session group and framing to the topic. A message a topic was opened on later carries no mark and is still answered where it was posted. Servers that do not send the mark behave as before.
+- OpenMax gives the Core owner-notice script 90 seconds and skips retries when its deadline expires or when Core 1.1.0 or later reports unconfirmed delivery. OpenMax logs `status=unknown` in both cases, and a notice that timed out before delivery may be missed (#423, #432).
+- Sandbox owner notices are trimmed before sending, so the host relay and the direct sender get the same text. A whitespace-only notice is never sent (#414).
+- On older Core releases, sandboxed OpenMax can request access to all public domains so its legacy version check can reach GitHub or the mirror configured by `ZYLOS_UPSTREAM_CONFIG` (#421). Core must include `b526e74d` and the owner must approve the wildcard. The manifest also declares `openmax.com` for separate approval.
+- `CONNECT_SHOP_NOT_AUTHORIZED` (request signing): the error now passes through the server's detail instead of replacing it with a fixed "the user must re-authorize the connection" line. An active connection cannot be re-authorized; cws-connect 627da981 (!310) tells the merchant to create a new connection with the same seller account, grant it to the Agent and disconnect the old one. Without a server detail (the body has none) the fallback says the same. Found in TikTok Shop cross-border INT acceptance.
 
 ## [2.41.0] - 2026-12-11
 

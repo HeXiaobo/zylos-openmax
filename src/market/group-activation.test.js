@@ -12,7 +12,8 @@ import {
   WELCOME_LIST_WAIT_MS, createDailyAlerts, dmGroupId,
 } from './group-activation.js';
 import { createReconciler } from './reconcile.js';
-import { GROUP_MARKER_DIR, groupMarkerFile } from './shard-emitter.js';
+import { GROUP_MARKER_DIR, emitSlot, groupMarkerFile } from './shard-emitter.js';
+import { writeSlots } from './shards.js';
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const A1 = U(51);
@@ -657,21 +658,32 @@ test('no write event, no restart: ticks with idle running groups and old markers
 
 test('a template file edited by hand restarts nothing and is reported as inject missing exactly once', async (t) => {
   const f = await harness(t);
+  const zylosDir = tmpHome();
+  fs.mkdirSync(path.join(zylosDir, '.zylos'));
+  fs.writeFileSync(path.join(zylosDir, '.zylos', 'config.json'), JSON.stringify({ session_mode: 'multi' }));
+  const template = path.join(f.dataDir, 'templates', A1, 'inject.md');
+  fs.mkdirSync(path.dirname(template), { recursive: true });
+  fs.writeFileSync(template, 'original');
+  writeSlots(f.dataDir, { 1: { adoption_id: A1, inject_sha256: sha('original'), bundle_sha256: S1 } });
+  const emit = (group) => emitSlot(1, {
+    dataDir: f.dataDir, zylosDir, now: f.now, env: {}, payload: { session_group: group, session_id: 'session' },
+  });
   f.fake.script('POST', C10, recordAll, recordAll, recordAll);
   f.dash.groups.set(OTHER, idle(OTHER));
   f.dash.groups.set(DM, idle(DM));
   const a = f.make();
   await f.write(a);
   f.advance(10_000);
-  f.marker(OTHER, [[A1, S1]]);
-  f.marker(DM, [[A1, S1]]);
+  assert.notEqual(emit(OTHER), '');
+  assert.notEqual(emit(DM), '');
   await a.tick();
   assert.deepEqual(f.reports(), [{ kind: 'template_activated', adoption_id: A1, rendered_sha256: S1 }]);
   const before = f.restarted().length;
   // The file is edited: the shard no longer prints it, so the next sessions start without it.
+  fs.writeFileSync(template, 'edited');
   for (const group of [OTHER, DM, OTHER]) {
     f.advance(ACTIVATION_CHECK_MS);
-    f.marker(group, []);
+    assert.equal(emit(group), '');
     await a.tick();
   }
   assert.equal(f.restarted().length, before, 'no restart');

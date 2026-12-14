@@ -130,9 +130,11 @@ function toArtifactUri(idOrUri) {
  */
 export async function uploadMedia(localPath, opts = {}) {
   if (!localPath) throw new Error('uploadMedia: localPath is required');
-  const buf  = await fs.promises.readFile(localPath);
-  const stat = await fs.promises.stat(localPath);
+  return uploadMediaBytes(localPath, await fs.promises.readFile(localPath), opts);
+}
 
+/** Upload bytes read by the caller without reopening the source path. */
+export async function uploadMediaBytes(localPath, buf, opts = {}) {
   const fileName    = opts.filename || path.basename(localPath);
   const mediaType   = opts.mediaType || 'file';
   // Priority: explicit override > inferred-from-extension > kind default >
@@ -144,7 +146,7 @@ export async function uploadMedia(localPath, opts = {}) {
     || mimeFromExtension(localPath)
     || MIME_BY_KIND[mediaType]
     || 'application/octet-stream';
-  const sizeBytes = stat.size;
+  const sizeBytes = buf.length;
 
   const isIm = !!opts.conversationId;
 
