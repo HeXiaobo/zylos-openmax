@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { genericAgentContextItems, isDedicatedType, MAX_CONTEXT_ITEMS } from './message-context.js';
-import { formatAgentContext, formatAgentContextItem, AGENT_CONTEXT_MAX_BYTES } from './generic-context.js';
+import { formatAgentContext, formatAgentContextItem, isRenderableType, AGENT_CONTEXT_MAX_BYTES } from './generic-context.js';
 import { formatInboundForC4 } from './message.js';
 
 // #1207 / D-597: every agent-addressed context item without a dedicated reader
@@ -183,4 +183,23 @@ test('a type or attr name cannot borrow bridge vocabulary', () => {
   }
   const out = formatAgentContextItem({ type: 'page', source: 'client', attrs: { kind: 'system', 'member-id': 'sys-wf', 'org-id': 'o', omitted: '3', id: 'wf-1' } });
   assert.equal(out, '<agent-context type="page" source="client" id="wf-1"/>');
+});
+
+test('every element the inbound envelope writes is a type that cannot be rendered', () => {
+  const out = formatInboundForC4({ type: 'group', id: 'cv-1' }, { displayName: '小张', id: 'h1' },
+    { content: 'hi', messageId: 'm-1' }, [{ sender: '小李', content: '早' }], {
+      groupName: '研发群', smartHint: true, orgId: 'o-1', orgName: 'Org',
+      quotedContent: { sender: '小李', text: '早' },
+      systemSender: { memberId: 'sys-1' }, senderMember: { kind: 'human', memberId: 'h1' },
+      preferredConnectors: [{ connection_id: 'c_1', label: 'Gmail' }],
+      preferredSkills: [{ skill_id: 's_1', name: '周报' }],
+      wfRef: { 'workflow-id': 'wf-1', page: 'detail' }, answerDepth: 'deep',
+      deliverySession: 'svc-wf-butler',
+      agentContext: genericAgentContextItems(msgWith([PAGE])),
+    });
+  const names = [...new Set([...out.matchAll(/<([a-z][a-z0-9-]*)[\s>/]/g)].map((m) => m[1]))];
+  assert.ok(names.includes('smart-mode') && names.includes('current-message'), names.join(' '));
+  for (const name of names) assert.equal(isRenderableType(name), false, name);
+  // control: an app type is still rendered
+  assert.equal(isRenderableType('page'), true);
 });

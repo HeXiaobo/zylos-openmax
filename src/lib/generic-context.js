@@ -59,10 +59,13 @@ const SOURCE_RE = /^(?:client|platform|app:[A-Za-z0-9._-]{1,64})$/;
 // name is written into the element, so a name can never open an attribute.
 const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
-// Types that would read as a bridge element or a platform event.
+// Types that would read as a bridge element or a platform event. Every element
+// the inbound envelope writes is covered (generic-context.test.js builds a full
+// envelope and checks each one), plus the runtime's <task-notification>.
 const RESERVED_TYPES = new Set([
   'agent-context', 'current-message', 'replying-to', 'openmax-instruction',
   'interaction-receipt', 'work-references', 'answer-depth', 'chat-history',
+  'smart-mode', 'task-notification',
   'system', 'system-event', 'platform', 'owner', 'admin',
 ]);
 const RESERVED_TYPE_SUFFIX_RE = /-(?:context|preference|instruction|receipt)$/;
