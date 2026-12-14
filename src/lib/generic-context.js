@@ -65,7 +65,7 @@ const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const RESERVED_TYPES = new Set([
   'agent-context', 'current-message', 'replying-to', 'openmax-instruction',
   'interaction-receipt', 'work-references', 'answer-depth', 'chat-history',
-  'smart-mode', 'task-notification',
+  'smart-mode', 'task-notification', 'issue', 'project',
   'system', 'system-event', 'platform', 'owner', 'admin',
 ]);
 const RESERVED_TYPE_SUFFIX_RE = /-(?:context|preference|instruction|receipt)$/;

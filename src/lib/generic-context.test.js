@@ -187,7 +187,8 @@ test('a type or attr name cannot borrow bridge vocabulary', () => {
 
 test('every element the inbound envelope writes is a type that cannot be rendered', () => {
   const out = formatInboundForC4({ type: 'group', id: 'cv-1' }, { displayName: '小张', id: 'h1' },
-    { content: 'hi', messageId: 'm-1' }, [{ sender: '小李', content: '早' }], {
+    { content: 'see issue://01a00000-0000-7000-8000-000000000001 in proj://01a00000-0000-7000-8000-000000000002', messageId: 'm-1' },
+    [{ sender: '小李', content: '早' }], {
       groupName: '研发群', smartHint: true, orgId: 'o-1', orgName: 'Org',
       quotedContent: { sender: '小李', text: '早' },
       systemSender: { memberId: 'sys-1' }, senderMember: { kind: 'human', memberId: 'h1' },
@@ -198,7 +199,7 @@ test('every element the inbound envelope writes is a type that cannot be rendere
       agentContext: genericAgentContextItems(msgWith([PAGE])),
     });
   const names = [...new Set([...out.matchAll(/<([a-z][a-z0-9-]*)[\s>/]/g)].map((m) => m[1]))];
-  assert.ok(names.includes('smart-mode') && names.includes('current-message'), names.join(' '));
+  for (const n of ['smart-mode', 'current-message', 'work-references', 'issue', 'project']) assert.ok(names.includes(n), `${n} in ${names.join(' ')}`);
   for (const name of names) assert.equal(isRenderableType(name), false, name);
   // control: an app type is still rendered
   assert.equal(isRenderableType('page'), true);
