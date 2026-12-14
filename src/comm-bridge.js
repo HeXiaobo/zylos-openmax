@@ -92,7 +92,7 @@ import { seedSessionFromLedger, commitIdentityRebind } from './lib/inbox-rebind.
 import { deliverWithInSweepRetry } from './lib/sync-head-retry.js';
 import { logAndRecord, ensureReplay, setLimits } from './lib/group-history.js';
 import { gatherRecentContext } from './lib/conversation-context.js';
-import { checkForUpdates, notifyUpgradeComplete, resolveAutoUpgradeSchedule } from './lib/auto-upgrade.js';
+import { checkForUpdates, notifyUpgradeComplete, startAutoUpgradeSchedule } from './lib/auto-upgrade.js';
 import { createMetricsReporter, createMetricsReadinessEvaluator } from './lib/metrics-reporter.js';
 import { createChannelLivenessReporter } from './lib/channel-liveness-reporter.js';
 import { createDashboardClient, createDashboardSocket, persistKeyToConfigSection } from './lib/dashboard-client.js';
@@ -2867,18 +2867,11 @@ if (orgs.length === 0) {
     tasks.start('computer-remote-unpair-reconcile');
     notifyUpgradeComplete(activeOrgConfigs, postForOrg, apiPath).catch(e =>
       warn(`upgrade notification error: ${e.message}`));
-    const upgradeSchedule = resolveAutoUpgradeSchedule(config?.autoUpgrade);
-    if (upgradeSchedule.enabled) {
-      const checkFn = () => checkForUpdates(activeOrgConfigs, postForOrg, apiPath);
-      tasks.register('auto-upgrade', checkFn, upgradeSchedule.intervalMs, {
-        delay: upgradeSchedule.delay,
-        runOnStart: upgradeSchedule.runOnStart,
-      });
-      tasks.start('auto-upgrade');
-      log(`auto-upgrade scheduled: first check in ${Math.round(upgradeSchedule.intervalMs / 3600_000)}h, then every ${Math.round(upgradeSchedule.intervalMs / 3600_000)}h`);
-    } else {
-      log('auto-upgrade disabled in config');
-    }
+    await startAutoUpgradeSchedule({
+      tasks, dashboardClient, log,
+      readSettings: () => config?.autoUpgrade,
+      checkForUpdates: () => checkForUpdates(activeOrgConfigs, postForOrg, apiPath),
+    });
   })();
 }
 

@@ -14,6 +14,7 @@ const mod = await import('./auto-upgrade.js');
 const {
   readAndClearMarker,
   resolveAutoUpgradeSchedule,
+  startAutoUpgradeSchedule,
   formatUpgradeNotification,
   getFailedVersion,
   clearFailedVersion,
@@ -67,6 +68,84 @@ describe('resolveAutoUpgradeSchedule', () => {
       delay: 0,
       runOnStart: false,
     });
+  });
+});
+
+describe('startAutoUpgradeSchedule', () => {
+  function hostPackage(t, version) {
+    const root = fs.mkdtempSync(path.join(runtimeDir, 'core-package-'));
+    const previous = process.env.ZYLOS_PACKAGE_ROOT;
+    process.env.ZYLOS_PACKAGE_ROOT = root;
+    t.after(() => {
+      if (previous === undefined) delete process.env.ZYLOS_PACKAGE_ROOT;
+      else process.env.ZYLOS_PACKAGE_ROOT = previous;
+    });
+    if (version !== undefined) {
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'zylos', version }));
+    }
+  }
+
+  function gateway(body) {
+    return async (...args) => {
+      assert.deepEqual(args, [undefined, '/api/instance', { readBody: true }]);
+      return Response.json(body);
+    };
+  }
+
+  async function start({ sandboxed = false, get = assert.fail, enabled = true } = {}) {
+    const calls = [];
+    const tasks = {
+      register(name, run, interval, options) {
+        calls.push(['register', name, interval, options]);
+        this.tick = run;
+      },
+      start(name) { calls.push(['start', name]); },
+    };
+    await startAutoUpgradeSchedule({
+      tasks, sandboxed, dashboardClient: { get }, log() {},
+      readSettings() {
+        calls.push(['readSettings']);
+        return { enabled, intervalHours: 6 };
+      },
+      checkForUpdates() { calls.push(['checkForUpdates']); },
+    });
+    return { calls, tick: tasks.tick };
+  }
+
+  function assertScheduled(calls) {
+    assert.deepEqual(calls, [
+      ['readSettings'],
+      ['register', 'auto-upgrade', 6 * 3600_000, { delay: 0, runOnStart: false }],
+      ['start', 'auto-upgrade'],
+    ]);
+  }
+
+  it('skips legacy settings and scheduling on Core 1.1.0 on host and sandbox', async (t) => {
+    hostPackage(t, '1.1.0');
+    assert.deepEqual((await start()).calls, []);
+    assert.deepEqual((await start({
+      sandboxed: true, get: gateway({ versions: { zylos: { installed: '1.1.0' } } }),
+    })).calls, []);
+  });
+
+  it('honors the legacy schedule and opt-in on a Core 1.0.5 host', async (t) => {
+    hostPackage(t, '1.0.5');
+    const { calls, tick } = await start();
+    assertScheduled(calls);
+    await tick();
+    assert.deepEqual(calls.at(-1), ['checkForUpdates']);
+    assert.deepEqual((await start({ enabled: false })).calls, [['readSettings']]);
+  });
+
+  it('schedules legacy checks when the host Core version is unavailable', async (t) => {
+    hostPackage(t);
+    assertScheduled((await start()).calls);
+  });
+
+  it('schedules legacy checks when the sandbox gateway times out despite a visible Core package', async (t) => {
+    hostPackage(t, '1.1.0');
+    const get = async () => { throw new DOMException('timed out', 'TimeoutError'); };
+    assertScheduled((await start({ sandboxed: true, get })).calls);
   });
 });
 
