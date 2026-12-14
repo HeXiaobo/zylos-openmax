@@ -835,7 +835,7 @@ them except `signed_request_redirected` nothing was sent; the CLI error carries
 | `CONNECT_BODY_TOO_LARGE` | 400 | The body is over the signing limit; send less per call. |
 | `CONNECT_CLIENT_UPGRADE_REQUIRED` | 426 | The plugin is too old for this connection — the plugin must be upgraded. |
 | `CONNECT_SIGNING_NOT_ENABLED` | 422 | The local credential disagrees with the server: `conn.clear_cache` for that connection and retry once; report if it persists. |
-| `request_signing_unsupported_path` | 422 | `_download`, `request_spec` actions other than a single `multipart_form` upload, and the Meta page-token exchange are not supported on these connections yet. |
+| `request_signing_unsupported_path` | 422 | `_download`, `request_spec` actions other than a single `multipart_form` or `media` upload, and the Meta page-token exchange are not supported on these connections yet. |
 | `request_signing_unsupported_auth` | 422 | The connection places its credential in the URL query, which cannot be combined with signing. Report it; do not retry. |
 | `request_signing_unsupported` | 501 | The server does not support signing yet (usually the platform is not upgraded yet). Tell the user; do not retry. |
 | `request_signing_expired` | 502 | The server returned an already-expired signature twice. This host's clock may be wrong; report it. |
@@ -851,20 +851,27 @@ the old token) and it puts the token into your context. Report if it fails
 again.
 
 **File uploads (`multipart_form` `request_spec` actions, e.g. a product image
-upload)** work on these connections too: call them like any upload action (file
-param + text params). The plugin builds the multipart body once, has the URL
-and its `Content-Type` (with the boundary) signed — the body itself is not part
-of the signature, so the signing body limit does not apply; the file limits of
-the action do — and sends those same bytes. A retry after an expired signature
-or a provider 401 is signed again without rebuilding the body. Every other
-`request_spec` shape (JSON / form bodies, `multipart_related`, `media`,
-resumable uploads, batches, or a multipart action with a prefetch step) is
-still refused with `request_signing_unsupported_path`. Upload actions of a
-signing connector list `request_signing_multipart` in their
-`request_spec.requires`, so plugin builds without this support never see them.
+upload, and `media` actions whose body is the raw file, e.g. a Xero document
+attachment)** work on these connections too: call them like any upload action
+(file param + text params). The plugin builds the body once, has the URL and
+its `Content-Type` (with the boundary for multipart) signed — the body itself
+is not sent to the signer, so the signing body limit does not apply; the file
+limits of the action do — and sends those same bytes. A retry after an expired
+signature or a provider 401 is signed again without rebuilding the body. Every
+other `request_spec` shape (JSON / form bodies, `multipart_related`, resumable
+uploads, batches, or an upload action with a prefetch step) is still refused
+with `request_signing_unsupported_path`. Upload actions of a signing connector
+list `request_signing_multipart` (multipart) or `request_signing_media` (raw
+bytes) in their `request_spec.requires`, so plugin builds without this support
+never see them. If an older build still runs one from a stale catalog, it
+refuses it first with 422 `request_signing_unsupported_path` and sends nothing.
 
 Signed URLs, signatures and request bodies never appear in the logs (only
-method, host, path and the provider's status code).
+method, host, path and the provider's status code). For a signed upload the
+host is the real one the request went to (also when the template names it
+with a placeholder such as `{lazada_host}`), and the path is the action's
+`url_template` path with its `{placeholders}`, not the real one, so document
+ids and file names stay out of the audit.
 
 ## Capability Cache & Call Chain (runtime/connect/)
 
@@ -981,11 +988,12 @@ complement (e.g. a raw-MIME `…/messages-send`) keep working unchanged.
   `conn.app_actions`, `conn.actions_search`, `conn.action_describe`, and the
   catalog warm-up after authorize) sends `X-Connect-Client-Capabilities:
   request_spec.v1, body_template, prefetch, file_source, file_upload,
-  resumable_upload, batch, request_signing_multipart`. The server hides actions
+  resumable_upload, batch, request_signing_multipart, request_signing_media`. The server hides actions
   whose `request_spec.requires` this list does not cover. `request_signing_multipart`
   (this plugin signs `multipart_form` uploads of connections that require
   request signing) is optional in `requires` and valid only on a single
-  `multipart_form` send. The local catalog cache records the value; after a
+  `multipart_form` send; `request_signing_media` is the same for a single
+  `media` (raw file bytes) send. The local catalog cache records the value; after a
   plugin upgrade the cache is refetched at once instead of waiting for the 24h TTL.
 - Audit logs for these actions show only parameter names with type and size
   (`text:<string 1.2KB> attachments:<2 files 3.4MB>`), never values.

@@ -34,7 +34,24 @@ const UPLOAD_PREFETCH = def('shop_product/upload_with_prefetch', 'POST', `${HOST
 const UPLOAD_RELATED = def('shop_product/upload_related', 'POST', `${HOST}/product/202309/images/upload`, {
   request_spec: { ...UPLOAD_SPEC, requires: ['body_template', 'file_source', 'file_upload'], encoding: 'multipart_related', parts: [{ content_type: 'application/json', body: { u: '{{use_case}}' } }, { file: 'data' }] },
 });
-const CATALOG = [SEARCH, GET_SHOPS, SPEC, UPLOAD, UPLOAD_PREFETCH, UPLOAD_RELATED];
+// media upload (Xero attachment shape): the request body is the raw file;
+// the file name is in the path, the tenant in the URL for the signer.
+const MEDIA_SPEC = {
+  version: 1,
+  requires: ['body_template', 'file_source', 'file_upload', 'request_signing_media'],
+  encoding: 'media',
+  files: { file: { max_bytes: 10485760, sources: ['path', 'artifact', 'base64'] } },
+  body: { $bytes: '{{file}}' },
+};
+const MEDIA_UPLOAD = def('docs_attachments/create_invoice_attachment', 'PUT', `${HOST}/Invoices/{invoice_id}/Attachments/{file_name}?xero_tenant_id={tenant_id}`, { request_spec: JSON.stringify(MEDIA_SPEC) });
+const MEDIA_PREFETCH = def('docs_attachments/upload_with_prefetch', 'PUT', `${HOST}/Invoices/{invoice_id}/Attachments/{file_name}`, {
+  request_spec: { ...MEDIA_SPEC, requires: ['body_template', 'file_source', 'file_upload', 'prefetch'], prefetch: [{ as: 'shops', action: 'shop_auth/get_authorized_shops', params: {} }] },
+});
+// Lazada-style upload: the host is a connection-owned {lazada_host} placeholder.
+const LAZADA_UPLOAD = def('lazada_product/upload_image', 'POST', 'https://{lazada_host}/rest/image/upload', { request_spec: JSON.stringify(UPLOAD_SPEC) });
+const CATALOG = [SEARCH, GET_SHOPS, SPEC, UPLOAD, UPLOAD_PREFETCH, UPLOAD_RELATED, MEDIA_UPLOAD, MEDIA_PREFETCH, LAZADA_UPLOAD];
+const PDF = Buffer.from('%PDF-1.7 raw attachment bytes');
+const mediaParams = () => ({ invoice_id: 'INV-1', file_name: 'receipt.pdf', tenant_id: 'T-1', file: { source: 'base64', data: PDF.toString('base64'), filename: 'receipt.pdf', mime_type: 'application/pdf' } });
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const uploadParams = () => ({ data: { source: 'base64', data: PNG.toString('base64'), filename: 'main.png' }, use_case: 'MAIN_IMAGE' });
 const EXPECTED_MULTIPART = Buffer.concat([
@@ -325,7 +342,7 @@ test('signing: provider 401 → re-acquire once and the retry is signed again', 
   assert.equal(calls[1].opts.headers['x-tts-access-token'], 'TOKEN_SECRET_2');
 });
 
-test('signing: non-multipart_form request_spec actions and _download fail closed (422) on a signing connection — nothing sent', async () => {
+test('signing: request_spec actions other than a single multipart_form / media upload, and _download, fail closed (422) on a signing connection — nothing sent', async () => {
   const { impl, calls } = fakeFetch();
   const signer = fakeSigner();
   await assert.rejects(() => invoke({ actionSlug: 'shop_order/spec_action', params: { a: 1 } }, { fetchImpl: impl, signRequest: signer.fn }),
@@ -509,4 +526,142 @@ test('signing multipart: a connection without request_signing sends the same act
   assert.ok(Buffer.from(calls[0].opts.body).equals(EXPECTED_MULTIPART));
   assert.equal(b.n, 1);
   assert.ok(lines.some((l) => l.includes('(request_spec multipart_form)')), 'unsigned audit line unchanged');
+});
+
+// ---------------------------------------------------------------------------
+// media (raw file bytes) request_spec on a signing connection
+// ---------------------------------------------------------------------------
+
+test('signing media: /sign gets the final URL + the file Content-Type and NO body; the raw bytes are sent unchanged to the returned URL', async () => {
+  const { impl, calls } = fakeFetch();
+  const signer = fakeSigner([(req) => ({
+    url: req.url.replace('?xero_tenant_id=T-1', ''), headers: { 'xero-tenant-id': 'T-1' },
+    expires_at: new Date(Date.now() + 240000).toISOString(), signed_params: { 'xero-tenant-id': 'T-1' },
+  })]);
+  const res = await invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params: mediaParams() }, { fetchImpl: impl, signRequest: signer.fn });
+  assert.equal(res.status_code, 200);
+  assert.equal(signer.calls.length, 1);
+  assert.deepEqual(signer.calls[0].req, {
+    action: 'docs_attachments/create_invoice_attachment',
+    method: 'PUT',
+    url: `${HOST}/Invoices/INV-1/Attachments/receipt.pdf?xero_tenant_id=T-1`,
+    content_type: 'application/pdf',
+  }, 'no body field: the raw bytes are never sent to /sign');
+  assert.equal(calls.length, 1);
+  const sent = calls[0];
+  assert.equal(sent.url, `${HOST}/Invoices/INV-1/Attachments/receipt.pdf`, 'returned URL sent unchanged');
+  assert.equal(sent.opts.method, 'PUT');
+  assert.ok(Buffer.isBuffer(sent.opts.body) && sent.opts.body.equals(PDF), 'the file bytes, as they are');
+  assert.equal(sent.opts.headers['Content-Type'], 'application/pdf');
+  assert.equal(sent.opts.headers['xero-tenant-id'], 'T-1', 'server-returned header merged');
+  assert.equal(sent.opts.headers['x-tts-access-token'], 'TOKEN_SECRET');
+  assert.equal(sent.opts.redirect, 'manual');
+});
+
+test('signing media: max_body_bytes does not apply locally (no body is sent to /sign)', async () => {
+  const { impl, calls } = fakeFetch();
+  const signer = fakeSigner();
+  const big = Buffer.alloc(8192, 7); // signedCred() caps signed bodies at 1024
+  const params = { ...mediaParams(), file: { source: 'base64', data: big.toString('base64'), filename: 'big.bin' } };
+  const res = await invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params }, { fetchImpl: impl, signRequest: signer.fn });
+  assert.equal(res.status_code, 200);
+  assert.equal(signer.calls[0].req.body, undefined);
+  assert.ok(calls[0].opts.body.equals(big));
+});
+
+test('signing media: provider 401 → re-acquire once and re-sign, re-sending the SAME bytes', async () => {
+  const { impl, calls } = fakeFetch([{ status: 401, body: {} }, { status: 200, body: {} }]);
+  const signer = fakeSigner();
+  let acquired = 0;
+  const res = await invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params: mediaParams() }, {
+    fetchImpl: impl, signRequest: signer.fn,
+    acquire: async () => { acquired++; return signedCred({ access_token: 'TOKEN_SECRET_2' }); },
+  });
+  assert.equal(res.status_code, 200);
+  assert.equal(acquired, 1);
+  assert.equal(signer.calls.length, 2, 'signed afresh for the retry');
+  assert.deepEqual(signer.calls[1].req, signer.calls[0].req);
+  assert.equal(signer.calls[1].req.body, undefined);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].opts.body, calls[0].opts.body, 'the very same bytes re-sent');
+  assert.equal(calls[1].opts.headers['x-tts-access-token'], 'TOKEN_SECRET_2');
+});
+
+test('signing media: a refused tenant (CONNECT_SHOP_NOT_AUTHORIZED) and a media upload with a prefetch fail closed — nothing sent', async () => {
+  const { impl, calls } = fakeFetch();
+  await assert.rejects(() => invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params: mediaParams() },
+    { fetchImpl: impl, signRequest: fakeSigner([httpError(400, 'CONNECT_SHOP_NOT_AUTHORIZED', 'this Xero organisation (tenant_id) is not authorized for this connection')]).fn }),
+  (e) => e.code === 'CONNECT_SHOP_NOT_AUTHORIZED' && e.sent === false);
+  const signer = fakeSigner();
+  await assert.rejects(() => invoke({ actionSlug: 'docs_attachments/upload_with_prefetch', params: mediaParams() }, { fetchImpl: impl, signRequest: signer.fn }),
+    (e) => e.status === 422 && e.code === 'request_signing_unsupported_path');
+  assert.equal(signer.calls.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('signing media: the audit shows the url_template path — no document ids, file names, tenant or token', async () => {
+  const { impl } = fakeFetch();
+  const lines = [];
+  await invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params: mediaParams() }, { fetchImpl: impl, signRequest: fakeSigner().fn, audit: (l) => lines.push(l) });
+  const all = lines.join('\n');
+  assert.ok(!/SIGNATURE_HEX|sign=|TOKEN_SECRET|xero_tenant_id|T-1|INV-1|receipt\.pdf/.test(all), all);
+  const tpl = `${HOST}/Invoices/{invoice_id}/Attachments/{file_name}`;
+  assert.ok(lines.some((l) => l.includes('signed (tiktok_shop_v2) → PUT') && l.endsWith(tpl)), all);
+  assert.ok(lines.some((l) => l.includes('signed (tiktok_shop_v2) ← 200 PUT') && l.endsWith(tpl)), all);
+});
+
+for (const status of [403, 500]) {
+  test(`signing media: provider ${status} is returned as-is — no re-acquire, no retry`, async () => {
+    const { impl, calls } = fakeFetch([{ status, body: {} }, { status: 200, body: {} }]);
+    const signer = fakeSigner();
+    let acquired = 0;
+    const res = await invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params: mediaParams() }, {
+      fetchImpl: impl, signRequest: signer.fn,
+      acquire: async () => { acquired++; return signedCred({ access_token: 'TOKEN_SECRET_2' }); },
+    });
+    assert.equal(res.status_code, status);
+    assert.equal(acquired, 0);
+    assert.equal(signer.calls.length, 1);
+    assert.equal(calls.length, 1);
+  });
+}
+
+test('signing media: provider 401 → 401 returns the second 401 — exactly one retry, no third attempt', async () => {
+  const { impl, calls } = fakeFetch([{ status: 401, body: {} }, { status: 401, body: {} }, { status: 200, body: {} }]);
+  const signer = fakeSigner();
+  let acquired = 0;
+  const res = await invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params: mediaParams() }, {
+    fetchImpl: impl, signRequest: signer.fn,
+    acquire: async () => { acquired++; return signedCred({ access_token: `TOKEN_SECRET_${acquired + 1}` }); },
+  });
+  assert.equal(res.status_code, 401);
+  assert.equal(acquired, 1);
+  assert.equal(signer.calls.length, 2);
+  assert.equal(calls.length, 2);
+});
+
+test('signing upload audit: a placeholder host is logged as the real host + the templated path', async () => {
+  const { impl, calls } = fakeFetch();
+  const lines = [];
+  const cred = signedCred({ url_placeholders: { shop_cipher: 'CIPHER1', lazada_host: 'api.lazada.sg' } });
+  const res = await invoke({ actionSlug: 'lazada_product/upload_image', params: uploadParams(), credential: cred },
+    { fetchImpl: impl, signRequest: fakeSigner().fn, boundary: () => 'BOUNDARY', audit: (l) => lines.push(l) });
+  assert.equal(res.status_code, 200);
+  assert.equal(new URL(calls[0].url).host, 'api.lazada.sg');
+  const all = lines.join('\n');
+  assert.ok(!/\{lazada_host\}|SIGNATURE_HEX|sign=|TOKEN_SECRET|MAIN_IMAGE|main\.png/.test(all), all);
+  assert.ok(lines.some((l) => l.includes('signed (tiktok_shop_v2) → POST') && l.endsWith('https://api.lazada.sg/rest/image/upload')), all);
+  assert.ok(lines.some((l) => l.includes('signed (tiktok_shop_v2) ← 200 POST') && l.endsWith('https://api.lazada.sg/rest/image/upload')), all);
+});
+
+test('signing media: a connection without request_signing sends the media action exactly as before — no /sign', async () => {
+  const { impl, calls } = fakeFetch();
+  const signer = fakeSigner();
+  const cred = signedCred();
+  delete cred.request_signing;
+  const res = await invoke({ actionSlug: 'docs_attachments/create_invoice_attachment', params: mediaParams(), credential: cred }, { fetchImpl: impl, signRequest: signer.fn });
+  assert.equal(res.status_code, 200);
+  assert.equal(signer.calls.length, 0);
+  assert.equal(calls[0].url, `${HOST}/Invoices/INV-1/Attachments/receipt.pdf?xero_tenant_id=T-1`);
+  assert.ok(Buffer.from(calls[0].opts.body).equals(PDF));
 });
