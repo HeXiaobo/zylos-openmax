@@ -165,6 +165,18 @@ test('an edited declaration is not removed', async (t) => {
   assert.deepEqual(declarations(s.zylosDir), [`${shardName(2)}.json`]);
 });
 
+test('sandbox pre-uninstall leaves legacy declarations for Core host cleanup', async () => {
+  const zylosDir = fakeZylos({ version: '1.1.0' });
+  seedLegacyDeclarations(zylosDir);
+  const before = declarations(zylosDir);
+  assert.equal(before.length, 4);
+  assert.equal(await preUninstall({
+    env: { PATH: '' }, zylosDir, dataDir: path.join(zylosDir, 'components', 'openmax', 'market'),
+    sandboxed: true, stop: () => {}, log: () => {}, keepContent: true,
+  }), true);
+  assert.deepEqual(declarations(zylosDir), before);
+});
+
 test('Core refresh after OpenMax removal drops its session-start hooks', async () => {
   const zylosDir = fakeZylos({ version: '1.1.0' });
   const dataDir = path.join(zylosDir, 'components', 'openmax', 'market');
@@ -180,7 +192,7 @@ test('Core refresh after OpenMax removal drops its session-start hooks', async (
   };
   assert.deepEqual(refresh(), ['identity', ...[1, 2, 3, 4].map(shardName)]);
 
-  assert.equal(await preUninstall({ env: { PATH: '' }, zylosDir, dataDir, stop: () => {}, log: () => {}, keepContent: true }), true);
+  assert.equal(await preUninstall({ env: { PATH: '' }, zylosDir, dataDir, sandboxed: false, stop: () => {}, log: () => {}, keepContent: true }), true);
   assert.deepEqual(declarations(zylosDir), []);
   assert.deepEqual(refresh(), ['identity', ...[1, 2, 3, 4].map(shardName)]);
   fs.unlinkSync(path.dirname(manifest));
