@@ -1,31 +1,58 @@
-import { defaultZylosDir, ensureDeclarations, hooksPresent, runtimeOf, syncHooks } from '../../shards.js';
-import { sessionMode, usesSessionGroups } from '../../zylos-mode.js';
+import fs from 'node:fs';
+import { isSandboxed } from '../../../lib/sandbox.js';
+import { MIN_SHARD_CORE_VERSION, SLOT_COUNT, declaration, declarationsReady, defaultZylosDir, manifestCoreVersion, ownedDeclarations, shardName } from '../../shards.js';
 
-// Declares the four template slot shards. zylos turns declarations into session-start hooks only during its hook sync,
-// which also applies any other pending zylos settings change, so it runs only while one of the four hooks is missing.
-// On Claude the sync restarts the agent once when idle. On Codex the sync rewrites .codex/hooks.json only when the Codex
-// config changed and schedules no restart; the hooks are added when the Codex session next starts, so missing hooks
-// after the sync are not a failure there. On zylos-core 1.x the sync writes every hook file, so missing hooks after it
-// are a failure whatever the runtime. Failure is reported but does not fail the hook.
-export function installShards({ env = process.env, zylosDir = defaultZylosDir(env), sync = syncHooks, log = console.log, error = console.error } = {}) {
+function hostCleanupCommand() {
+  const legacy = Array.from({ length: SLOT_COUNT }, (_, index) => JSON.stringify(declaration(index + 1)));
+  return `node - <<'OPENMAX_SHARD_CLEANUP'
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const root = process.env.ZYLOS_DIR || path.join(process.env.HOME || os.homedir(), 'zylos');
+const dir = path.resolve(root, '.zylos', 'shards.d');
+const legacy = [
+  ${legacy.join(',\n  ')}
+];
+for (const expected of legacy) {
+  const file = path.join(dir, expected.name + '.json');
+  let actual;
   try {
-    const written = ensureDeclarations(zylosDir);
-    log(`[openmax market] template shards ${written.length ? `declared: ${written.join(', ')}` : 'already declared'}`);
-    if (hooksPresent(zylosDir)) {
-      log('[openmax market] template session-start hooks already in place');
-      return true;
+    if (!fs.lstatSync(file).isFile()) continue;
+    actual = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { continue; }
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) continue;
+  fs.rmSync(file, { force: true });
+  console.log('Removed ' + file);
+}
+OPENMAX_SHARD_CLEANUP`;
+}
+
+// Core registers the manifest and synchronizes the runtime hooks.
+export function installShards({
+  env = process.env, zylosDir = defaultZylosDir(env), sandboxed = isSandboxed(),
+  log = console.log, error = console.error,
+} = {}) {
+  try {
+    const version = manifestCoreVersion(zylosDir, env);
+    if (!declarationsReady(zylosDir, { env, sandboxed, version })) {
+      throw new Error(`requires Core ${MIN_SHARD_CORE_VERSION} or later. Found ${version ?? 'an unreadable Core version'}. Upgrade Core before OpenMax`);
     }
-    const codex = !usesSessionGroups(sessionMode(zylosDir)) && runtimeOf(zylosDir) === 'codex';
-    log(codex
-      ? '[openmax market] running the zylos hook sync: expert templates take effect when the Codex session next starts'
-      : '[openmax market] running the zylos hook sync: the agent restarts once when idle; memory and context are kept');
-    sync(zylosDir, { env });
-    if (hooksPresent(zylosDir)) return true;
-    if (codex) {
-      log('[openmax market] template session-start hooks are added when the Codex session next starts; expert templates are written after that');
-      return true;
+    if (sandboxed) {
+      log('[openmax market] each sandboxed OpenMax upgrade containing script hooks needs owner approval.');
+      log('[openmax market] after upgrading from v2.41.0, run the following on the host before approving the template shards. It removes matching legacy declarations. Core resolves the same shard names on the next SessionStart.');
+      log(hostCleanupCommand());
+      log('[openmax market] approve each template shard from the host. Use all to cover every session group.');
+      for (let n = 1; n <= SLOT_COUNT; n++) {
+        const hook = `session_start:${shardName(n)}`;
+        log(`[openmax market] zylos sandbox hooks inspect openmax ${hook}`);
+        log(`[openmax market] zylos sandbox hooks approve openmax ${hook} <digest> all`);
+      }
+    } else {
+      const owned = [...ownedDeclarations(zylosDir)];
+      for (const file of owned) fs.rmSync(file, { force: true });
+      if (owned.length) log(`[openmax market] removed ${owned.length} legacy template shard declaration(s)`);
     }
-    throw new Error('the hook sync did not add the session-start hooks');
+    return true;
   } catch (err) {
     error(`[openmax market] template shards not set up (${err.message}); expert templates will not be written`);
     return false;

@@ -11,21 +11,23 @@ import { failureFor, scan, writeConfined } from './land.js';
 import { discard, fsyncDir, leftInTrash } from './trash.js';
 import { INJECT, ROLE, inspectBundle } from './pkg/bundle.js';
 import { PackageError } from './pkg/zip.js';
-import { SLOT_COUNT, declarationsReady, emptySlots, readSlots, roleLines, runtimeOf, writeSlots } from './shards.js';
-import { composeParts, slotParts } from './shard-emitter.js';
-import { JITTER_RATIO, POLL_INTERVAL_MS } from './scheduler.js';
-import { sessionMode, usesSessionGroups } from './zylos-mode.js';
+import { SLOT_COUNT, declarationsReady, emptySlots, readSlots, roleLines, writeSlots } from './shards.js';
+import { composeParts, displayDataDir, slotParts } from './shard-emitter.js';
+import { sessionMode } from './zylos-mode.js';
 
 export const MAX_TOMBSTONES = 1000;
-const MAX_ROUND_GAP_MS = Math.ceil(POLL_INTERVAL_MS * (1 + JITTER_RATIO));
-// A write waiting for the Codex slot hooks is reported while its intent still has at least 2 min left, even when the
-// next poll round comes as late as the jitter allows.
-export const HOOKS_REPORT_MARGIN_MS = 2 * 60 * 1000 + MAX_ROUND_GAP_MS;
-// Longest a write waits for the Codex slot hooks in total; later intents of its org wait behind it.
-export const HOOKS_MAX_DEFERRAL_MS = 15 * 60 * 1000;
 const C15_CODES = new Set(['PACKAGE_MISMATCH', 'PACKAGE_UNSAFE', 'INSTALL_TARGET_CONFLICT', 'CLIENT_INTERNAL']);
 const RETRY_LATER = new Set(['INTENT_OUT_OF_ORDER', 'CLIENT_VERSION_TOO_OLD', 'MEMBER_LEFT_ORG']);
 const LIVE = new Set(['queued', 'running']);
+// After a market that does not know template_restored refused it, it is offered again only this much later.
+export const RESTORED_RETRY_MS = 24 * 60 * 60 * 1000;
+// Adoption record fields. UNMODIFIED: the bundle sha at which the market already knows the files match the installed
+// version (it answered template_restored for that sha, or a write of it landed: the market clears its "locally modified"
+// flag on an applied write). It is dropped as soon as the files are seen to differ, so a later restore is reported
+// again. A record without it (written before it existed, or since modified) gets one template_restored while its files
+// match. REFUSED: when the market last refused template_restored for it.
+const UNMODIFIED = 'unmodified_reported_sha256';
+const REFUSED = 'restored_refused_at';
 
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const internal = (why) => new InstallFailure('CLIENT_INTERNAL', why);
@@ -112,7 +114,7 @@ export function cleanLeftovers(dataDir) {
 // template_reports and resent unchanged first.
 export function createTemplates({
   api, state, orgs, logger, dataDir, zylosDir, revocations = null, emulatorOrigin = null, fetchImpl, now = Date.now, sleep, signal = null,
-  starter = null, activation = null, mode = () => sessionMode(zylosDir),
+  starter = null, activation = null, mode = () => sessionMode(zylosDir), refreshMode,
 }) {
   const iso = () => new Date(now()).toISOString();
   const adoptions = () => state.read('adoptions', {});
@@ -204,14 +206,16 @@ export function createTemplates({
 
   async function writeBundle(it) {
     const id = it.adoption_id;
-    if (!declarationsReady(zylosDir)) throw internal('inject_unavailable');
     const rec = adoptions()[id];
     const st = lstatOrNull(dir(id));
     if (rec?.state === 'active' && rec.bundle_sha256 === it.bundle_sha256 && st?.isDirectory() && unchanged(rec)) {
       return assignSlot(id, rec.inject_sha256, rec.role_sha256, rec.bundle_sha256);
     }
     if (st && (!st.isDirectory() || !['active', 'writing', 'failed'].includes(rec?.state))) throw conflict('target_exists');
-    if (st && rec.state === 'active' && !it.discard_local_changes && !unchanged(rec)) throw conflict('locally_modified');
+    if (st && rec.state === 'active' && !it.discard_local_changes && !unchanged(rec)) {
+      forgetUnmodified(id);
+      throw conflict('locally_modified');
+    }
     const slots = readSlots(dataDir) ?? emptySlots();
     if (!slotOf(slots, id) && !Object.values(slots).includes(null)) throw internal('slots_full');
     const agentId = await orgs.agentId(it.org_id);
@@ -221,10 +225,12 @@ export function createTemplates({
     });
     const bundle = inspectBundle(bytes);
     // Every part the emitter will print (priority and path lines included) must fit a shard, or nothing would be printed.
-    const parts = composeParts(dir(id), (bundle.role ? roleLines(bundle.role) : '') + bundle.inject);
+    const displayDir = displayDataDir(dataDir);
+    const parts = composeParts(path.join(displayDir, 'templates', id), (bundle.role ? roleLines(bundle.role) : '') + bundle.inject);
     if (parts === null) throw new PackageError('inject_too_large', 'template section does not fit the shard budget');
     // The parts of the other mapped adoptions and this one share the SLOT_COUNT shards.
-    const taken = Object.values(slots).filter((s) => s && s.adoption_id !== id).reduce((k, s) => k + (slotParts(dataDir, s)?.length ?? 0), 0);
+    const taken = Object.values(slots).filter((s) => s && s.adoption_id !== id)
+      .reduce((k, s) => k + (slotParts(dataDir, s, displayDir)?.length ?? 0), 0);
     if (taken + parts.length > SLOT_COUNT) throw internal('slots_full');
     const revoked = revokedSet(state);
     const manifestSha = bundle.index.manifest_sha256;
@@ -249,7 +255,11 @@ export function createTemplates({
       });
       throw err;
     }
-    putAdoption(id, { state: 'active' });
+    // A landed write leaves the files as the market's version, and the market clears its flag on it.
+    state.update('adoptions', {}, (d) => {
+      d[id] = { ...d[id], state: 'active', [UNMODIFIED]: it.bundle_sha256, updated_at: iso() };
+      delete d[id][REFUSED];
+    });
     assignSlot(id, injectSha, roleSha, it.bundle_sha256);
   }
 
@@ -271,55 +281,8 @@ export function createTemplates({
     return 'closed';
   }
 
-  function hooksAlert() {
-    const msg = 'template slot hooks are missing from the Codex hook file; restart the Codex session, then adopt the template again';
-    if (state.setAlert('template_hooks_pending', msg)) logger.warn(msg);
-  }
-
-  // Codex adds the slot hooks only when its session next starts, so a write waits for them while its intent has more
-  // than HOOKS_REPORT_MARGIN_MS left (with no known expiry: for one round), for at most HOOKS_MAX_DEFERRAL_MS in total,
-  // and only while no later template intent of any org is queued (a deferral ends the round); later intents of its org
-  // wait too. Then it is reported as inject_unavailable, before the market times it out. While it waits, a new session
-  // is asked for (activation.hooksSession); once one started and the hooks are still missing, it is reported at once.
-  async function hooksPending(it, body, queue) {
-    const rec = state.read('template_hooks', null) ?? {};
-    const since = Number.isFinite(Date.parse(rec.pending_since)) ? rec.pending_since : iso();
-    const live = new Set(queue.map((q) => q.id));
-    // Legacy records list the deferred ids only; their deferral is counted from pending_since.
-    const prev = Array.isArray(rec.deferred) ? Object.fromEntries(rec.deferred.map((id) => [id, since]))
-      : rec.deferred && typeof rec.deferred === 'object' ? rec.deferred : {};
-    const waited = Object.fromEntries(Object.entries(prev).filter(([id]) => live.has(id)));
-    hooksAlert();
-    const exp = Date.parse(it.expires_at);
-    const first = Date.parse(waited[it.id]);
-    const elapsed = Number.isFinite(first) ? now() - first : 0;
-    const behind = queue.some((q) => isTemplateIntent(q) && q.seq > it.seq && LIVE.has(q.status));
-    let wait = !behind && elapsed + MAX_ROUND_GAP_MS <= HOOKS_MAX_DEFERRAL_MS
-      && (Number.isFinite(exp) ? exp - now() > HOOKS_REPORT_MARGIN_MS : !(it.id in waited));
-    if (wait && activation) {
-      const end = Math.min((Number.isFinite(first) ? first : now()) + HOOKS_MAX_DEFERRAL_MS, Number.isFinite(exp) ? exp : Infinity);
-      try {
-        if ((await activation.hooksSession({ until: new Date(end).toISOString() })) === 'missing') wait = false;
-      } catch (err) {
-        logger.warn(`new session for the slot hooks not requested: ${err.message}`);
-      }
-    }
-    const deferred = { ...waited };
-    if (!wait) delete deferred[it.id];
-    else if (!Number.isFinite(first)) deferred[it.id] = iso();
-    const next = { pending_since: since, deferred };
-    if (JSON.stringify(next) !== JSON.stringify(rec)) state.write('template_hooks', next);
-    if (wait) {
-      if (!(it.id in waited)) logger.info(`template intent ${it.id} waits for the slot hooks; they are added when the Codex session next starts`);
-      return 'deferred';
-    }
-    logger.warn(`template intent ${it.id} reported as inject_unavailable: the slot hooks are still missing`);
-    return { ...body, status: 'failed', error_code: 'CLIENT_INTERNAL', error_message: 'inject_unavailable', rendered_sha256: it.bundle_sha256 };
-  }
-  // On zylos-core 1.x the hook sync writes every hook file, so missing slot hooks are an install problem: the write is
-  // reported as inject_unavailable at once, with nothing written, so no write event is recorded and no group restarted.
   function hooksMissing(it, body) {
-    const msg = 'template slot hooks are missing from the zylos hook files; run hooks/post-upgrade.js of this component, then adopt the template again';
+    const msg = 'template slot hooks require Core 1.1.0 or later; verify the Core version before adopting the template again';
     if (state.setAlert('template_hooks_missing', msg)) logger.warn(msg);
     logger.warn(`template intent ${it.id} reported as inject_unavailable: the slot hooks are missing`);
     return { ...body, status: 'failed', error_code: 'CLIENT_INTERNAL', error_message: 'inject_unavailable', rendered_sha256: it.bundle_sha256 };
@@ -328,21 +291,16 @@ export function createTemplates({
     if (state.read('template_hooks', null) !== null) state.write('template_hooks', null);
     state.clearAlert('template_hooks_pending');
     state.clearAlert('template_hooks_missing');
-    activation?.hooksDone().catch(() => {});
   }
 
-  async function write(it, body, queue) {
+  async function write(it, body) {
     const m = mode();
     if (m === null) {
       logger.info(`template intent ${it.id} waits: the zylos session mode cannot be read`);
       return 'deferred';
     }
-    if (!declarationsReady(zylosDir)) {
-      if (usesSessionGroups(m)) return hooksMissing(it, body);
-      else if (runtimeOf(zylosDir) === 'codex') return hooksPending(it, body, queue);
-    } else {
-      hooksReady();
-    }
+    if (!declarationsReady(zylosDir)) return hooksMissing(it, body);
+    hooksReady();
     try {
       await writeBundle(it);
       return { ...body, status: 'succeeded', rendered_sha256: it.bundle_sha256 };
@@ -391,8 +349,29 @@ export function createTemplates({
     }
   }
 
+  // The files of this adoption were seen to differ from the installed version; written only when there is a mark to drop.
+  function forgetUnmodified(id) {
+    const rec = adoptions()[id];
+    if (!rec || (!(UNMODIFIED in rec) && !(REFUSED in rec))) return;
+    state.update('adoptions', {}, (d) => {
+      if (!d[id]) return;
+      delete d[id][UNMODIFIED];
+      delete d[id][REFUSED];
+    });
+  }
+  // Changes the record only while the adoption is active at sha: an answer about a version since replaced is dropped.
+  function atSha(id, sha, fn) {
+    if (!isSha256Hex(sha) || adoptions()[id]?.bundle_sha256 !== sha) return;
+    state.update('adoptions', {}, (d) => {
+      if (d[id]?.state === 'active' && d[id].bundle_sha256 === sha) fn(d[id]);
+    });
+  }
+  const restoredDue = (rec) => isSha256Hex(rec.bundle_sha256) && rec[UNMODIFIED] !== rec.bundle_sha256
+    && !(now() - Date.parse(rec[REFUSED] ?? '') < RESTORED_RETRY_MS);
+
   async function send(requestId) {
     const r = state.read('template_reports', {})[requestId];
+    if (refreshMode && r.activation && mode() === null) return 'deferred';
     let res = null;
     try {
       res = await api.reportTemplateResult({ orgId: r.org_id, agentId: await orgs.agentId(r.org_id), adoptionId: r.adoption_id, body: r.body });
@@ -481,6 +460,7 @@ export function createTemplates({
   return {
     // Resolves to the outcome of the one template intent run, or null when there was none to run.
     async runNext() {
+      if (refreshMode) await refreshMode();
       for (const id of Object.keys(state.read('template_reports', {}))) if ((await send(id)) === 'deferred') return null;
       if (tooOld(state)) return null;
       const { queue } = state.read('intents', EMPTY_INTENTS);
@@ -488,7 +468,6 @@ export function createTemplates({
       for (const it of queue) {
         if (!isTemplateIntent(it) || !LIVE.has(it.status)) continue;
         if (Date.parse(it.expires_at) <= t) {
-          if (it.op === 'write_template' && !declarationsReady(zylosDir) && mode() === 'legacy' && runtimeOf(zylosDir) === 'codex') hooksAlert();
           logger.warn(`template intent ${it.id} expired before it was run; dropped`);
           setIntent(it.id, null);
           continue;
@@ -497,7 +476,7 @@ export function createTemplates({
         const requestId = it.request_id ?? uuidv7(now());
         setIntent(it.id, { status: 'running', request_id: requestId });
         const base = { request_id: requestId, intent_id: it.id, kind: it.op === 'write_template' ? 'write' : 'uninstall' };
-        const body = it.op === 'write_template' ? await write(it, base, queue) : remove(it, base);
+        const body = it.op === 'write_template' ? await write(it, base) : remove(it, base);
         if (typeof body === 'string') return body;
         const starterOf = it.op === 'write_template' && it.starter_message === true && it.adopted_by_member_id && body.status === 'succeeded'
           ? {
@@ -519,8 +498,21 @@ export function createTemplates({
     // Quarantines every active adoption whose manifest or bundle is in the revoked set; idempotent.
     sweepRevoked,
 
+    // What the market answered to a reconcile item of this module: 'recorded', 'skipped', or 'refused' (a 400 naming
+    // it). template_restored answered either way is settled: the market records it for an adoption it never flagged
+    // (nothing to clear) and skips it when it no longer fits (another sha, adoption gone), and resending changes neither.
+    noteReport(item, outcome) {
+      if (item?.kind !== 'template_restored') return;
+      if (outcome === 'recorded' || outcome === 'skipped') {
+        atSha(item.adoption_id, item.rendered_sha256, (rec) => { rec[UNMODIFIED] = item.rendered_sha256; delete rec[REFUSED]; });
+      } else if (outcome === 'refused') {
+        atSha(item.adoption_id, item.rendered_sha256, (rec) => { rec[REFUSED] = iso(); });
+      }
+    },
+
     // Frees slots held by adoptions that are no longer active and returns the C-10 items for active adoptions whose
-    // content or slot is gone or was changed locally.
+    // content or slot is gone or was changed locally, and template_restored for injected ones whose files match the
+    // installed version while the market has not yet been told so at that version.
     reconcile() {
       epochResolved();
       if (declarationsReady(zylosDir)) hooksReady();
@@ -541,6 +533,9 @@ export function createTemplates({
         } else if (!unchanged(rec)) {
           // Same basis as C-15: the bundle the content was rendered from.
           items.push({ kind: 'template_locally_modified', adoption_id: id, ...(isSha256Hex(rec.bundle_sha256) ? { rendered_sha256: rec.bundle_sha256 } : {}) });
+          forgetUnmodified(id);
+        } else if (restoredDue(rec)) {
+          items.push({ kind: 'template_restored', adoption_id: id, rendered_sha256: rec.bundle_sha256 });
         }
       }
       return items;

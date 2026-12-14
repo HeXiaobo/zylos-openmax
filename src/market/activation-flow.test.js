@@ -5,7 +5,7 @@ import path from 'node:path';
 import { AGENT, ORG, U, pullHarness } from './test-support/fake/pull.js';
 import { startFakeStorage } from './test-support/fake/storage.js';
 import { templateBundle } from './test-support/fake/bundle.js';
-import { fakeZylos, writeSlotHooks } from './test-support/fake/zylos.js';
+import { fakeZylos, setFakeCoreVersion, writeSlotHooks } from './test-support/fake/zylos.js';
 import { tmpHome } from './test-support/helpers.js';
 import { fakeControl } from './test-support/fake/control.js';
 import { createIntentPuller } from './intents.js';
@@ -14,7 +14,7 @@ import { createReconciler } from './reconcile.js';
 import {
   ACTIVATION_CHECK_MS, DAILY_WELCOME_REQUESTS, NEW_SESSION_TEXT, WELCOME_MAX_HOLD_MS, WELCOME_REQUEST_INTERVAL_MS, createActivation,
 } from './activation.js';
-import { ensureDeclarations, readSlots } from './shards.js';
+import { readSlots } from './shards.js';
 import { MARKER_FILE, emitSlot } from './shard-emitter.js';
 import { POLICY_SHA256 } from './policy/pin.js';
 
@@ -36,8 +36,7 @@ async function flow(t, { starterMessage = false, sessionMode = null, dashboard =
   const h = await pullHarness(t, { orgs: {} });
   const storage = await startFakeStorage();
   t.after(storage.close);
-  const zylosDir = fakeZylos({ hooks: true });
-  ensureDeclarations(zylosDir);
+  const zylosDir = fakeZylos({ hooks: true, version: '1.1.0' });
   if (sessionMode) {
     fs.mkdirSync(path.join(zylosDir, '.zylos'), { recursive: true });
     fs.writeFileSync(path.join(zylosDir, '.zylos', 'config.json'), JSON.stringify({ runtime: 'claude', session_mode: sessionMode }));
@@ -342,7 +341,7 @@ test('a write while the session mode cannot be read waits: nothing lands, no con
   assert.deepEqual(f.controls(), []);
 });
 
-test('1.x: with the slot hooks missing from a hook file the write fails as inject_unavailable with an alert: nothing written, no write event, no restart', async (t) => {
+test('1.x: unsupported Core fails the write with an alert and does not request a restart', async (t) => {
   const calls = [];
   const dashboard = {
     check: async () => {},
@@ -351,7 +350,7 @@ test('1.x: with the slot hooks missing from a hook file the write fails as injec
     restart: async (id) => { calls.push(`restart:${id}`); return { outcome: 'accepted', reason: null, requestId: 'req-1' }; },
   };
   const f = await flow(t, { sessionMode: 'multi', starterMessage: true, dashboard });
-  fs.rmSync(path.join(f.zylosDir, '.codex', 'hooks.json'));
+  setFakeCoreVersion(f.zylosDir, '1.0.5');
   await f.order('write_template');
   assert.equal(await f.templates.runNext(), 'failed');
   assert.deepEqual(f.writeResults().map((b) => [b.status, b.error_code, b.error_message]), [['failed', 'CLIENT_INTERNAL', 'inject_unavailable']]);

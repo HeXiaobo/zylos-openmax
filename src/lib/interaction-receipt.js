@@ -74,8 +74,32 @@ export function receiptOrigin(msg) {
 }
 
 /**
+ * The topic a message started, or null. The server marks the first message of
+ * a topic opened together with it: the message itself lives in the main
+ * conversation, and `topic_conversation_id` (on the realtime frame) or
+ * `posted_as_topic` with `topic.subconversation_id` (on the message read) name
+ * the topic. A topic opened later on an existing message never carries the
+ * mark, so a message like that is still answered where it was posted.
+ */
+export function startedTopicOf(msg) {
+  const fromFrame = oneLine(msg?.topic_conversation_id);
+  if (fromFrame) return fromFrame;
+  // The read shape: under `message` (the get-message detail merged into an
+  // inbound, the only source on a /sync replay). The flat shape is defensive:
+  // no producer sends it today.
+  for (const m of [msg?.message, msg]) {
+    if (m?.posted_as_topic === true) {
+      const id = oneLine(m.topic?.subconversation_id);
+      if (id) return id;
+    }
+  }
+  return null;
+}
+
+/**
  * The conversation an inbound message must be answered in — `conversation_id`
- * for everything except a well-formed receipt, which redirects to its origin.
+ * for everything except a message that started a topic, which is answered in
+ * that topic, and a well-formed receipt, which redirects to its origin.
  *
  * 🔴 The redirect is gated on `sender_type=SYSTEM` even though cws-comm asserts
  * receipts are system-sent: without that gate, anyone able to post a message
@@ -85,6 +109,8 @@ export function receiptOrigin(msg) {
  */
 export function resolveReplyTarget(msg) {
   const own = msg?.conversation_id;
+  const topic = startedTopicOf(msg);
+  if (topic && topic !== own) return { conversationId: topic, redirected: true, kind: 'topic' };
   const origin = isSystemSender(msg) ? receiptOrigin(msg) : null;
   if (!origin?.conversationId) return { conversationId: own, redirected: false };
   return {
@@ -92,6 +118,14 @@ export function resolveReplyTarget(msg) {
     cardMessageId: origin.messageId,
     redirected: origin.conversationId !== own,
   };
+}
+
+/**
+ * Whether a reply target is a receipt redirect (answered in a card's
+ * conversation), as opposed to a message answered in the topic it started.
+ */
+export function isReceiptRedirect(target) {
+  return !!target?.redirected && target.kind !== 'topic';
 }
 
 /** The reply conversation alone, for callers that need nothing else. */

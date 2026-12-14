@@ -565,6 +565,18 @@ const AMAZON_SPAPI_HOSTS = new Set([
   'sellingpartnerapi-fe.amazon.com',
 ]);
 const SHOPIFY_HOST_RULE = { allows: (h) => SHOPIFY_SHOP_HOST_RE.test(h), expected: '<store>.myshopify.com' };
+// Lazada venue API hosts (cws-connect lazadaAPIHosts). A local connection
+// delivers its {lazada_host}; a cross-border connection (one token, several
+// venues) does not, so the caller picks one of these per call and cws-connect
+// SignRequest further limits it to the connection's own venues.
+const LAZADA_API_HOSTS = new Set([
+  'api.lazada.com.my',
+  'api.lazada.sg',
+  'api.lazada.co.th',
+  'api.lazada.com.ph',
+  'api.lazada.vn',
+  'api.lazada.co.id',
+]);
 
 /**
  * Static per-connector host rules, keyed by APPLICATION slug (the connection's
@@ -572,7 +584,7 @@ const SHOPIFY_HOST_RULE = { allows: (h) => SHOPIFY_SHOP_HOST_RE.test(h), expecte
  * e.g. "shopify-orders"). Mirrors cws-connect's InstanceHostSpec allowlists
  * (internal/app/instance_host.go): Shopify `{shop}` must be a
  * <store>.myshopify.com host, Amazon SP-API `{region_host}` one of the three
- * regional endpoints. Applied to every action of the connector whose
+ * regional endpoints, Lazada `{lazada_host}` one of the six venue API hosts. Applied to every action of the connector whose
  * url_template host is a placeholder, whether the host came from the
  * connection or (before cws-connect delivers it) from the caller.
  */
@@ -582,6 +594,10 @@ export const STATIC_HOST_RULES = Object.freeze({
   amazon_spapi: {
     allows: (h) => AMAZON_SPAPI_HOSTS.has(String(h).toLowerCase()),
     expected: [...AMAZON_SPAPI_HOSTS].join(' | '),
+  },
+  lazada: {
+    allows: (h) => LAZADA_API_HOSTS.has(String(h).toLowerCase()),
+    expected: [...LAZADA_API_HOSTS].join(' | '),
   },
 });
 

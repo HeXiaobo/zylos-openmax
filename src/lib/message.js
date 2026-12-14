@@ -40,6 +40,7 @@ import { extractWorkReferences, formatWorkReferenceContext } from './work-refere
 import { formatConnectorPreference } from './connector-preference.js';
 import { formatSkillPreference } from './skill-preference.js';
 import { formatWfContext } from './wf-context.js';
+import { formatAgentContext } from './generic-context.js';
 import { formatAnswerDepth } from './answer-depth.js';
 import { verifiedExcerptText } from './quote-excerpt.js';
 import { formatForwardedChatHistory, chatHistoryBudget, indentBreaks } from './forwarded.js';
@@ -248,7 +249,8 @@ export const UNAVAILABLE_ATTACHMENT = '[附件无法获取]';
  *                              chatHistory, subConversation,
  *                              systemSender: { memberId? } | undefined,
  *                              senderMember: { kind:'human'|'agent', memberId } | undefined,
- *                              deliverySession: string | undefined }
+ *                              deliverySession: string | undefined,
+ *                              agentContext: items from genericAgentContextItems }
  *                            `deliverySession` (set by the bridge only for a
  *                            rerouted System Member message, #372) renders
  *                            <delivery-context>.
@@ -270,7 +272,7 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   const {
     groupName, quotedContent, smartHint, orgId, orgName, receipt, systemSender,
     senderMember, preferredConnectors, preferredSkills, wfRef, answerDepth, quotedExcerpt, chatHistory, subConversation,
-    deliverySession,
+    deliverySession, agentContext,
   } = opts;
 
   const name = sender?.displayName || sender?.display_name || sender?.id || 'unknown';
@@ -318,8 +320,11 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   // exact inbound human request. Keep the server-issued ids in a structural
   // element outside <current-message>; user text cannot forge this because
   // angle brackets in the message body are escaped below.
-  if (conv?.id && current?.messageId) {
-    header += `<message-context conversation-id="${escapeXml(conv.id)}" source-message-id="${escapeXml(current.messageId)}"/>\n`;
+  // `current.conversationId` names the conversation the message lives in when
+  // that is not the one answered in (a message that started a topic).
+  const contextConvId = current?.conversationId || conv?.id;
+  if (contextConvId && current?.messageId) {
+    header += `<message-context conversation-id="${escapeXml(contextConvId)}" source-message-id="${escapeXml(current.messageId)}"/>\n`;
   }
   // Sender kind. Only the bridge can mark a message as coming from a platform
   // System Member (it reads sender_type from the server frame); message text
@@ -386,6 +391,11 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   // the same reason as the elements above.
   const wfContext = formatWfContext(wfRef);
   if (wfContext) header += `${wfContext}\n`;
+  // Generic context (#1207): every other agent-addressed item, one
+  // <agent-context> line each (generic-context.js). A hint, never
+  // authorization. Structural for the same reason as the elements above.
+  const generic = formatAgentContext(agentContext);
+  if (generic) header += `${generic}\n`;
   // Answer depth: fast / deep picked in the input box for this one message;
   // medium (the default) renders nothing. See answer-depth.js.
   const depth = formatAnswerDepth(answerDepth);

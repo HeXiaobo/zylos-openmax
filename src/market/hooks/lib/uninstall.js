@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { isSandboxed } from '../../../lib/sandbox.js';
 import { loadRuntimeConfig } from '../../config.js';
 import { createRuntime } from '../../app.js';
 import { createLogger } from '../../logger.js';
@@ -9,7 +10,7 @@ import { isCanonicalUuid } from '../../ids.js';
 import { SKILL_DIR_PREFIX } from '../../land.js';
 import { readMarker } from '../../skills.js';
 import { quarantine as quarantineTemplate } from '../../templates.js';
-import { SLOT_COUNT, declaration, defaultZylosDir, emptySlots, shardName, shardsDir, syncHooks, writeSlots } from '../../shards.js';
+import { defaultZylosDir, emptySlots, ownedDeclarations, writeSlots } from '../../shards.js';
 import { revokeDashboardKey, runCommand } from './dashboard-key.js';
 
 export const SERVICE = 'zylos-om-marketplace-client';
@@ -17,7 +18,6 @@ export const REPORT_TIMEOUT_MS = 10_000;
 const LOCK_WAIT_MS = 15_000;
 const TERM_GRACE_MS = 5_000;
 const POLL_MS = 200;
-const SYNC_PENDING = 'hook-sync-pending';
 
 export function stopService() {
   spawnSync('pm2', ['stop', SERVICE], { stdio: 'ignore', timeout: 30_000 });
@@ -126,32 +126,11 @@ export function dropUninstalledRecords(state, { skillsDir, dataDir, now = Date.n
   return ids.length;
 }
 
-// The four slot declarations point at emitters inside this component, which is about to be removed. Only files whose
-// JSON equals what this client declares are removed; the hook sync then drops the generated session-start hooks. A
-// sync that did not finish (failed, or the hook was killed) is retried on the next run.
-function removeDeclarations(zylosDir, dataDir, { env, sync, log }) {
-  const pending = path.join(dataDir, SYNC_PENDING);
-  let removed = 0;
-  for (let n = 1; n <= SLOT_COUNT; n++) {
-    const file = path.join(shardsDir(zylosDir), `${shardName(n)}.json`);
-    let cur = null;
-    try { cur = readJson(file, null); } catch { /* not ours */ }
-    if (JSON.stringify(cur) !== JSON.stringify(declaration(n))) continue;
-    if (!removed) {
-      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(pending, '');
-    }
-    fs.rmSync(file);
-    removed += 1;
-  }
-  if (removed) log(`removed ${removed} template shard declaration(s)`);
-  if (!removed && !fs.existsSync(pending)) return;
-  try {
-    sync(zylosDir, { env });
-    fs.rmSync(pending, { force: true });
-  } catch (err) {
-    log(`hook sync failed (${err.message}); run \`zylos init\` to refresh hooks`);
-  }
+// Core refreshes the session-start hooks after the component is removed.
+function removeDeclarations(zylosDir, log) {
+  const owned = [...ownedDeclarations(zylosDir)];
+  for (const file of owned) fs.rmSync(file, { force: true });
+  if (owned.length) log(`removed ${owned.length} template shard declaration(s)`);
 }
 
 function step(log, what, fn) {
@@ -190,12 +169,13 @@ async function reportUninstalled(rt, abort, log, timeoutMs) {
 // remove this component's declarations; skills, templates and the report are left to the standalone client.
 export async function preUninstall({
   env = process.env, dataDir, zylosDir = defaultZylosDir(env), skillsDir = path.join(zylosDir, '.claude', 'skills'),
-  stop = stopService, sync = syncHooks, lockWaitMs = LOCK_WAIT_MS, termGraceMs = TERM_GRACE_MS, reportTimeoutMs = REPORT_TIMEOUT_MS,
-  run = runCommand, log = (l) => console.log(`[openmax market] ${l}`), keepContent = false,
+  stop = stopService, lockWaitMs = LOCK_WAIT_MS, termGraceMs = TERM_GRACE_MS, reportTimeoutMs = REPORT_TIMEOUT_MS,
+  run = runCommand, log = (l) => console.log(`[openmax market] ${l}`), keepContent = false, sandboxed = isSandboxed(),
 }) {
   stop();
   revokeDashboardKey({ env, zylosDir, dataDir, run, log });
-  step(log, 'removing the template shard declarations', () => removeDeclarations(zylosDir, dataDir, { env, sync, log }));
+  // Core's host uninstall calls removeLegacyComponentShards before refreshing SessionStart hooks.
+  if (!sandboxed) step(log, 'removing the template shard declarations', () => removeDeclarations(zylosDir, log));
   if (keepContent) {
     log('the standalone om-marketplace-client is installed; market skills and templates are left to it');
     return true;

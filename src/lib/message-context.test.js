@@ -346,3 +346,8 @@ test('comm-bridge: the context-first readers feed the existing opts', () => {
   assert.match(BRIDGE, /preferredConnectors: connectorPreferenceOf\(msg\)/);
   assert.match(BRIDGE, /wfRef: workflowRefOf\(msg\)/);
 });
+
+test('comm-bridge: other agent context items feed formatInboundForC4 as agentContext', () => {
+  assert.match(BRIDGE, /import \{[^}]*genericAgentContextItems[^}]*\} from '\.\/lib\/message-context\.js'/);
+  assert.match(BRIDGE, /agentContext: genericAgentContextItems\(msg\)/);
+});
