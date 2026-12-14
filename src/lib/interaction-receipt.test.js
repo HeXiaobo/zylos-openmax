@@ -6,8 +6,11 @@ import {
   isInteractionReceipt,
   receiptOrigin,
   resolveReplyConversationId,
+  isReceiptRedirect,
   resolveReplyTarget,
+  startedTopicOf,
 } from './interaction-receipt.js';
+import { isSkillUsageTurn } from './skill-usage-reporter.js';
 
 // Shaped after the sample in cws-docs interaction-receipt-contract.md.
 function receipt(overrides = {}) {
@@ -249,4 +252,49 @@ test('a receipt whose origin names its own conversation is not a redirect', () =
   const t = resolveReplyTarget(selfOrigin);
   assert.equal(t.conversationId, 'sys-dm-0199');
   assert.equal(t.redirected, false);
+});
+
+// The read shape as the bridge gets it: the get-message detail merged in, the
+// message under `message` (the only source on a /sync replay).
+function startedRoot(overrides = {}) {
+  return {
+    id: '1024', conversation_id: 'group-1',
+    message: { id: '1024', sender_type: 'HUMAN', type: 'TEXT', posted_as_topic: true, topic: { subconversation_id: 'topic-9' } },
+    ...overrides,
+  };
+}
+
+test('a message that started a topic is answered in that topic, with no card id, so the run source stays the message itself', () => {
+  const fromRead = startedRoot();
+  assert.deepEqual(resolveReplyTarget(fromRead), { conversationId: 'topic-9', redirected: true, kind: 'topic' });
+  assert.equal(resolveReplyTarget(fromRead).cardMessageId, undefined);
+  const fromFrame = { id: '1024', type: 'TEXT', sender_type: 'HUMAN', conversation_id: 'group-1', topic_conversation_id: 'topic-9' };
+  assert.deepEqual(resolveReplyTarget(fromFrame), { conversationId: 'topic-9', redirected: true, kind: 'topic' });
+});
+
+test('a message a topic was opened on later is answered where it was posted', () => {
+  // Same message, same topic, but no mark: the topic came after the message.
+  const later = startedRoot({ message: { id: '1024', topic: { subconversation_id: 'topic-9' } } });
+  assert.deepEqual(resolveReplyTarget(later), { conversationId: 'group-1', redirected: false });
+});
+
+test('only the boolean mark counts, and a topic that is the arrival conversation is no redirect', () => {
+  assert.equal(startedTopicOf(startedRoot({ message: { posted_as_topic: 'true', topic: { subconversation_id: 'topic-9' } } })), null);
+  const same = startedRoot({ conversation_id: 'topic-9' });
+  assert.deepEqual(resolveReplyTarget(same), { conversationId: 'topic-9', redirected: false });
+});
+
+test('the topic rule comes before the receipt rule', () => {
+  // A marked system message carrying a receipt origin: the topic wins (the
+  // receipt handling is skipped, failing closed).
+  const marked = receipt({ topic_conversation_id: 'topic-9' });
+  assert.deepEqual(resolveReplyTarget(marked), { conversationId: 'topic-9', redirected: true, kind: 'topic' });
+});
+
+test('a turn answered in the topic it started counts as a Web turn; a card receipt does not', () => {
+  const human = { kind: 'human' };
+  const topicTarget = resolveReplyTarget(startedRoot());
+  assert.equal(isReceiptRedirect(topicTarget), false);
+  assert.equal(isSkillUsageTurn({ endpointType: 'dm-topic', redirected: isReceiptRedirect(topicTarget), senderMember: human, systemSender: false }), true);
+  assert.equal(isReceiptRedirect(resolveReplyTarget(receipt())), true);
 });

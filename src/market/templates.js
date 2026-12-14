@@ -112,7 +112,7 @@ export function cleanLeftovers(dataDir) {
 // template_reports and resent unchanged first.
 export function createTemplates({
   api, state, orgs, logger, dataDir, zylosDir, revocations = null, emulatorOrigin = null, fetchImpl, now = Date.now, sleep, signal = null,
-  starter = null, activation = null, mode = () => sessionMode(zylosDir),
+  starter = null, activation = null, mode = () => sessionMode(zylosDir), refreshMode,
 }) {
   const iso = () => new Date(now()).toISOString();
   const adoptions = () => state.read('adoptions', {});
@@ -393,6 +393,7 @@ export function createTemplates({
 
   async function send(requestId) {
     const r = state.read('template_reports', {})[requestId];
+    if (refreshMode && r.activation && mode() === null) return 'deferred';
     let res = null;
     try {
       res = await api.reportTemplateResult({ orgId: r.org_id, agentId: await orgs.agentId(r.org_id), adoptionId: r.adoption_id, body: r.body });
@@ -481,6 +482,7 @@ export function createTemplates({
   return {
     // Resolves to the outcome of the one template intent run, or null when there was none to run.
     async runNext() {
+      if (refreshMode) await refreshMode();
       for (const id of Object.keys(state.read('template_reports', {}))) if ((await send(id)) === 'deferred') return null;
       if (tooOld(state)) return null;
       const { queue } = state.read('intents', EMPTY_INTENTS);

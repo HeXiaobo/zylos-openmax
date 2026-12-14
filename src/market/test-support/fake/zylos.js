@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, tmpHome } from '../helpers.js';
 
+export function setFakeCoreVersion(zylosDir, version) {
+  fs.writeFileSync(path.join(zylosDir, 'core', 'package.json'), JSON.stringify({ name: 'zylos', version }));
+}
+
 // What the zylos hook sync writes for the four slot shards into the hook file of `runtime`.
 export function writeSlotHooks(z, { runtime = 'claude', slots = [1, 2, 3, 4] } = {}) {
   const file = runtime === 'codex' ? path.join(z, '.codex', 'hooks.json') : path.join(z, '.claude', 'settings.json');
@@ -24,7 +28,7 @@ export function fakeZylos({ installed = true, registry = true, hooks = false, ve
   const recordDir = path.join(skills, 'comm-bridge', '.zylos');
   fs.mkdirSync(packageRoot, { recursive: true });
   fs.mkdirSync(recordDir, { recursive: true });
-  fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ name: 'zylos', version }));
+  setFakeCoreVersion(z, version);
   fs.writeFileSync(path.join(recordDir, 'core-package.json'), JSON.stringify({ v: 1, packageRoot }));
   if (hooks) writeSlotHooks(z);
   return z;

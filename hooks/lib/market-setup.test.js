@@ -132,10 +132,9 @@ test('runPendingSetup: the real shard step failing (returns false, does not thro
   await setupMarket({ ...h, ...fakes({ blocked: true }).deps });
   const f = fakes();
   const { shards: _s, ...deps } = f.deps;
-  // The real installShards: no zylos registry and a hook sync that adds nothing, so it reports failure by returning
-  // false.
+  // The real installShards reports an unreadable host Core version by returning false.
   const r = await runPendingSetup({ env: h.env, dataDir: h.dataDir, log: f.deps.log, error: f.deps.error,
-    setup: (o) => setupMarket({ ...h, ...deps, shards: (so) => installShards({ ...so, sync: () => {} }), ...o }) });
+    setup: (o) => setupMarket({ ...h, ...deps, shards: installShards, ...o }) });
   assert.notEqual(r, 'done');
   assert.ok(readSetupPending(h.dataDir), 'setup-pending.json kept for the next start');
   assert.match(f.errors.join('\n'), /template shards not set up/);

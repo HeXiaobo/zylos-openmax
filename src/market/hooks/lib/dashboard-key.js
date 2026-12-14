@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { isSandboxed } from '../../../lib/sandbox.js';
 import { KEY_NAME, KEY_SCOPE, createDashboard, keyFile, readKey, removeKey, writeKey } from '../../dashboard.js';
 import { defaultZylosDir } from '../../shards.js';
 import { sessionMode, usesSessionGroups } from '../../zylos-mode.js';
@@ -76,8 +77,9 @@ function issueKey(zylosDir, { env, run, replace = false }) {
 // a narrower scope is revoked and generated again. Never throws; resolves to what was done.
 export async function provisionDashboardKey({
   env = process.env, zylosDir = defaultZylosDir(env), dataDir, run = runCommand, fetchImpl = globalThis.fetch,
-  log = console.log, error = console.error,
+  log = console.log, error = console.error, sandboxed = isSandboxed(),
 }) {
+  if (sandboxed) return 'sandbox_gateway';
   const say = (l) => log(`[openmax market] ${l}`);
   const fail = (l) => error(`[openmax market] ${l}`);
   try {

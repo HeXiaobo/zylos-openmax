@@ -229,11 +229,12 @@ export function readGroupMarkers(dataDir) {
 
 const idOrNull = (v) => (typeof v === 'string' && v && v.length <= 200 ? v : null);
 
-function writeGroupMarker(dataDir, { group, runId, sessionId, at, items }) {
+function writeGroupMarker(dataDir, { env, payload, manifest, at, items }) {
+  const group = payload?.session_group ?? env.ZYLOS_SESSION_GROUP;
   if (!validGroup(group)) return;
   fs.mkdirSync(path.join(dataDir, GROUP_MARKER_DIR), { recursive: true, mode: 0o700 });
   writeJsonAtomic(groupMarkerFile(dataDir, group), {
-    group, run_id: idOrNull(runId), session_id: idOrNull(sessionId), at, items,
+    group, run_id: manifest ? null : idOrNull(env.ZYLOS_RUN_ID), session_id: idOrNull(payload?.session_id), at, items,
   });
 }
 
@@ -241,7 +242,7 @@ function writeGroupMarker(dataDir, { group, runId, sessionId, at, items }) {
 // read. payload is the SessionStart hook input. Never throws; anything unexpected prints nothing.
 export function emitSlot(n, {
   dataDir = resolveDataDir(process.env), now = Date.now, payload = null, env = process.env, zylosDir = defaultZylosDir(env),
-  context = null, displayDataDir = dataDir,
+  manifest = false, displayDataDir = dataDir,
 } = {}) {
   let at = null;
   let layout = { parts: [], items: [] };
@@ -252,10 +253,8 @@ export function emitSlot(n, {
   if (at) {
     try { writeJsonAtomic(path.join(dataDir, MARKER_FILE), { at, items: layout.items }); } catch { /* the session still starts */ }
     try {
-      if (context) {
-        writeGroupMarker(dataDir, { group: context.session_group, sessionId: context.session_id, at, items: layout.items });
-      } else if (usesSessionGroups(sessionMode(zylosDir))) {
-        writeGroupMarker(dataDir, { group: env.ZYLOS_SESSION_GROUP, runId: env.ZYLOS_RUN_ID, sessionId: payload?.session_id, at, items: layout.items });
+      if (manifest || usesSessionGroups(sessionMode(zylosDir))) {
+        writeGroupMarker(dataDir, { env, payload, manifest, at, items: layout.items });
       }
     } catch { /* the session still starts */ }
   }

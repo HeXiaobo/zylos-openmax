@@ -8,7 +8,7 @@ const scripts = path.join(process.env.ZYLOS_DIR, '.claude/skills/comm-bridge/scr
 const runtime = path.join(process.env.ZYLOS_DATA_DIR, 'runtime');
 fs.mkdirSync(scripts, { recursive: true });
 fs.mkdirSync(runtime, { recursive: true });
-const { handleImOwnerNotice, refreshOwnerEndpoint } = await import('./im-owner-notice.js');
+const { createDedup, handleImOwnerNotice, refreshOwnerEndpoint } = await import('./im-owner-notice.js');
 const { checkForUpdates, notifyUpgradeComplete } = await import('./auto-upgrade.js');
 const { coreScript } = await import('./core-scripts.js');
 const notice = path.join(scripts, 'c4-owner-notice.js');
@@ -83,6 +83,95 @@ test('Core owns notices including refresh, identity rejection and delivery failu
     }
   }
   assert.equal(legacy, 0);
+});
+
+test('Core unconfirmed delivery is recorded without retry or replay', async () => {
+  const sends = path.join(home, 'unconfirmed-sends');
+  fs.writeFileSync(notice, `
+    require('node:fs').appendFileSync(${JSON.stringify(sends)}, 'x');
+    console.error('OWNER_NOTICE_SEND_UNKNOWN');
+    process.exitCode = 1;
+  `);
+  const dedupFile = path.join(runtime, 'unconfirmed-notices.json');
+  const dedup = createDedup({ file: dedupFile });
+  const retries = [];
+  const warnings = [];
+  const event = { event_id: 'core-unconfirmed', text: 'hello' };
+  const options = {
+    dedup, maxAttempts: 3,
+    setTimer: retry => retries.push(retry),
+    warn: warning => warnings.push(warning),
+  };
+
+  assert.equal(await handleImOwnerNotice(event, options), 'unknown');
+  assert.equal(retries.length, 0);
+  assert.equal(dedup.has(event.event_id), true);
+  assert.equal(await handleImOwnerNotice(event, {
+    ...options, dedup: createDedup({ file: dedupFile }),
+  }), 'duplicate');
+  assert.equal(fs.readFileSync(sends, 'utf8'), 'x');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /event_id=core-unconfirmed status=unknown/);
+});
+
+test('a Core notice delivered before timeout is sent only once, including after dedup reload', async t => {
+  const timeout = AbortSignal.timeout;
+  const deadline = t.mock.method(AbortSignal, 'timeout', () => timeout(1000));
+  const deliveries = path.join(home, 'notice-deliveries');
+  const dedupFile = path.join(runtime, 'timeout-notices.json');
+  const event = { event_id: 'core-timeout', text: 'hello' };
+  const retries = [];
+  const warnings = [];
+  fs.writeFileSync(notice, `
+    const fs = require('node:fs');
+    const file = ${JSON.stringify(deliveries)};
+    const first = !fs.existsSync(file);
+    fs.appendFileSync(file, fs.readFileSync(0, 'utf8') + '\\n');
+    if (first) setInterval(() => {}, 1000);
+  `);
+  const options = {
+    dedup: createDedup({ file: dedupFile }),
+    setTimer: retry => retries.push(retry),
+    warn: warning => warnings.push(warning),
+  };
+
+  const status = await handleImOwnerNotice(event, options);
+  const retryCount = retries.length;
+  for (const retry of retries.splice(0)) await retry();
+  const replay = await handleImOwnerNotice(event, {
+    ...options, dedup: createDedup({ file: dedupFile }),
+  });
+
+  assert.equal(fs.readFileSync(deliveries, 'utf8'), 'hello\n');
+  assert.equal(status, 'unknown');
+  assert.equal(retryCount, 0);
+  assert.equal(replay, 'duplicate');
+  assert.match(warnings.join('\n'), /event_id=core-timeout status=unknown/);
+  assert.deepEqual(deadline.mock.calls.map(call => call.arguments), [[90000]]);
+});
+
+test('an explicit Core notice delivery failure still retries', async () => {
+  const attempts = path.join(home, 'notice-attempts');
+  const retries = [];
+  fs.writeFileSync(notice, `
+    const fs = require('node:fs');
+    const file = ${JSON.stringify(attempts)};
+    const first = !fs.existsSync(file);
+    fs.appendFileSync(file, 'x');
+    if (first) {
+      console.error('OWNER_NOTICE_SEND_FAILED');
+      process.exitCode = 1;
+    }
+  `);
+  const status = await handleImOwnerNotice({ event_id: 'core-failed', text: 'hello' }, {
+    dedup: createDedup({ file: path.join(runtime, 'failed-notices.json') }),
+    setTimer: retry => retries.push(retry),
+  });
+
+  assert.equal(status, 'failed');
+  assert.equal(retries.length, 1);
+  assert.equal(await retries[0](), 'sent');
+  assert.equal(fs.readFileSync(attempts, 'utf8'), 'xx');
 });
 
 test('Core upgrade bypasses legacy marker DMs and records only accepted requests', async () => {

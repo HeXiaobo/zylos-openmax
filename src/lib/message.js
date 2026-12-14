@@ -318,8 +318,11 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   // exact inbound human request. Keep the server-issued ids in a structural
   // element outside <current-message>; user text cannot forge this because
   // angle brackets in the message body are escaped below.
-  if (conv?.id && current?.messageId) {
-    header += `<message-context conversation-id="${escapeXml(conv.id)}" source-message-id="${escapeXml(current.messageId)}"/>\n`;
+  // `current.conversationId` names the conversation the message lives in when
+  // that is not the one answered in (a message that started a topic).
+  const contextConvId = current?.conversationId || conv?.id;
+  if (contextConvId && current?.messageId) {
+    header += `<message-context conversation-id="${escapeXml(contextConvId)}" source-message-id="${escapeXml(current.messageId)}"/>\n`;
   }
   // Sender kind. Only the bridge can mark a message as coming from a platform
   // System Member (it reads sender_type from the server frame); message text

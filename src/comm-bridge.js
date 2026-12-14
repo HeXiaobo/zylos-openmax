@@ -42,7 +42,7 @@ import {
   handleImOwnerNotice, createDedup, refreshOwnerEndpoint, IM_OWNER_NOTICE_TYPE,
 } from './lib/im-owner-notice.js';
 import { classifySystemEvent, isSenderlessUpdate, routeImOwnerNotice } from './lib/system-event-routing.js';
-import { formatReceiptForModel, receiptFacts, resolveReplyTarget } from './lib/interaction-receipt.js';
+import { formatReceiptForModel, isReceiptRedirect, receiptFacts, resolveReplyTarget } from './lib/interaction-receipt.js';
 import { connectorPreferenceOf } from './lib/connector-preference.js';
 import { skillPreferenceOf, skillPreferenceApplies } from './lib/skill-preference.js';
 import { registerSkillTurn, dropSkillTurn, noteSkillTurnSessionGroup } from './lib/activity/skills-used.js';
@@ -92,7 +92,7 @@ import { seedSessionFromLedger, commitIdentityRebind } from './lib/inbox-rebind.
 import { deliverWithInSweepRetry } from './lib/sync-head-retry.js';
 import { logAndRecord, ensureReplay, setLimits } from './lib/group-history.js';
 import { gatherRecentContext } from './lib/conversation-context.js';
-import { checkForUpdates, notifyUpgradeComplete, resolveAutoUpgradeSchedule } from './lib/auto-upgrade.js';
+import { checkForUpdates, notifyUpgradeComplete, startAutoUpgradeSchedule } from './lib/auto-upgrade.js';
 import { createMetricsReporter, createMetricsReadinessEvaluator } from './lib/metrics-reporter.js';
 import { createChannelLivenessReporter } from './lib/channel-liveness-reporter.js';
 import { createDashboardClient, createDashboardSocket, persistKeyToConfigSection } from './lib/dashboard-client.js';
@@ -1192,11 +1192,12 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
                     || (await fetchMemberName(orgConfig.org_id, msg.sender_id))
                     || msg.sender_id;
     const msgType = (msg.type || msg.message?.type || '').toLowerCase();
-    // Where our answer goes. Same as the message's own conversation for
-    // everything except an interaction receipt, which arrives in the read-only
-    // `interaction_center` system DM and names the card's conversation in its
-    // body (see src/lib/interaction-receipt.js). Answering the system DM would
-    // be rejected by cws-comm, so the C4 envelope must carry the origin.
+    // Where our answer goes. Same as the message's own conversation except for
+    // a message that started a topic, which is answered in that topic, and an
+    // interaction receipt, which arrives in the read-only `interaction_center`
+    // system DM and names the card's conversation in its body (see
+    // src/lib/interaction-receipt.js). Answering the system DM would be
+    // rejected by cws-comm, so the C4 envelope must carry the origin.
     const replyTarget = resolveReplyTarget(msg);
     const replyConvId = replyTarget.conversationId;
     // Everything the model is shown about "which conversation is this" has to
@@ -1216,9 +1217,9 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       // the system DM. That is a wrong label, not a harmless one, so say so
       // rather than logging a resolved-looking type.
       if (replyConv) {
-        log(`receipt [${orgConfig.slug}] msg=${msg.id} reply target ${msg.conversation_id} -> ${replyConvId} (${replyConvType})`);
+        log(`redirect [${orgConfig.slug}] msg=${msg.id} reply target ${msg.conversation_id} -> ${replyConvId} (${replyConvType})`);
       } else {
-        warn(`receipt [${orgConfig.slug}] msg=${msg.id} reply target ${replyConvId} could not be fetched; framing falls back to ${replyConvType}`);
+        warn(`redirect [${orgConfig.slug}] msg=${msg.id} reply target ${replyConvId} could not be fetched; framing falls back to ${replyConvType}`);
       }
     }
     // Multi-session Core (`caps`, read once above): the endpoint names the reply
@@ -1337,9 +1338,14 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     // activity/skills-used.js). Groups, other kinds and card receipts are not.
     // Registered before the forward, so the log offsets precede the turn.
     // A pick is only rendered for a DM (or DM topic) from a human member.
+    // The conversation <message-context> names with the source message (see
+    // below): the answered one, except for a message that started a topic.
+    const contextConversationId = replyTarget.kind === 'topic' ? msg.conversation_id : replyConvId;
     const skillFacts = {
       endpointType: conversationEndpointOf(replyConv, replyConvId)?.endpointType,
-      redirected: replyTarget.redirected,
+      // A card receipt is not a Web turn; a message answered in the topic it
+      // started is one, in that topic.
+      redirected: isReceiptRedirect(replyTarget),
       senderMember: senderMemberFrom(msg),
       systemSender: isSystemSender(msg),
     };
@@ -1358,10 +1364,14 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       {
         content: displayContent,
         // <message-context> is the server-issued pair other verbs copy verbatim
-        // (channel.connect, issue origins). Pairing the origin conversation with
-        // the receipt's own id would name a message that does not live in it, so
-        // a redirect carries the card's id — the message that pair is about.
+        // (channel.connect, issue origins), and the server checks that the
+        // message lives in the conversation (or links the two as given). So
+        // the pair always names a message in its own conversation: a receipt
+        // redirect carries the card's id with the card's conversation, and a
+        // message that started a topic keeps its own conversation (the root
+        // lives there, not in the topic it is answered in).
         messageId: replyTarget.cardMessageId || msg.id,
+        conversationId: contextConversationId,
         type: isImage ? 'image' : (isFile ? 'file' : 'text'),
         mediaItems,
       },
@@ -1399,7 +1409,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       ? activity.registerRun({
         orgId: orgConfig.org_id,
         conversationId: replyTarget.redirected ? replyConvId : msg.conversation_id,
-        contextConversationId: replyConvId,
+        contextConversationId,
         sourceMessageId,
         endpoint,
       })
@@ -2867,18 +2877,11 @@ if (orgs.length === 0) {
     tasks.start('computer-remote-unpair-reconcile');
     notifyUpgradeComplete(activeOrgConfigs, postForOrg, apiPath).catch(e =>
       warn(`upgrade notification error: ${e.message}`));
-    const upgradeSchedule = resolveAutoUpgradeSchedule(config?.autoUpgrade);
-    if (upgradeSchedule.enabled) {
-      const checkFn = () => checkForUpdates(activeOrgConfigs, postForOrg, apiPath);
-      tasks.register('auto-upgrade', checkFn, upgradeSchedule.intervalMs, {
-        delay: upgradeSchedule.delay,
-        runOnStart: upgradeSchedule.runOnStart,
-      });
-      tasks.start('auto-upgrade');
-      log(`auto-upgrade scheduled: first check in ${Math.round(upgradeSchedule.intervalMs / 3600_000)}h, then every ${Math.round(upgradeSchedule.intervalMs / 3600_000)}h`);
-    } else {
-      log('auto-upgrade disabled in config');
-    }
+    await startAutoUpgradeSchedule({
+      tasks, dashboardClient, log,
+      readSettings: () => config?.autoUpgrade,
+      checkForUpdates: () => checkForUpdates(activeOrgConfigs, postForOrg, apiPath),
+    });
   })();
 }
 

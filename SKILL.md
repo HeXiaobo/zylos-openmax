@@ -82,6 +82,10 @@ sandbox:
   dashboard_api:
     - instance.read
     - groups.counts
+    - action: groups.read
+      scope: own_channel
+    - action: groups.control
+      scope: own_channel
     - usage.read
     - action: schedules.read
       scope: own_channel

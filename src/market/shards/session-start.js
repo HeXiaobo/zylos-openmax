@@ -11,7 +11,7 @@ export function sessionStart(slot) {
       const dataDir = defaultDataDir();
       // The receiving session runs outside the component's mount namespace.
       const displayDataDir = process.env.ZYLOS_DIR === '/zylos' ? '~/zylos/components/openmax/market' : dataDir;
-      text = emitSlot(slot, { dataDir, displayDataDir, context: packet.context });
+      text = emitSlot(slot, { dataDir, displayDataDir, payload: packet.context, manifest: true });
     }
   } catch { /* Unusable input produces an empty shard. */ }
   process.stdout.write(JSON.stringify({ version: 1, text }));

@@ -154,15 +154,18 @@ export function declarationsInPlace(zylosDir) {
   });
 }
 
-export function usesManifestShards(zylosDir, { env = process.env, sandboxed = isSandboxed() } = {}) {
-  if (sandboxed) return true;
-  const version = readCoreVersion({ env: { ...env, ZYLOS_DIR: zylosDir } });
-  return (compareCoreVersions(version, '1.1.0') ?? -1) >= 0;
+export const MIN_SHARD_CORE_VERSION = '1.1.0';
+
+export function manifestCoreVersion(zylosDir, env = process.env) {
+  return readCoreVersion({ env: { ...env, ZYLOS_DIR: zylosDir } });
 }
 
 // The manifest makes template writes possible. Session markers still confirm activation.
-export function declarationsReady(zylosDir, opts) {
-  return usesManifestShards(zylosDir, opts) || (hooksPresent(zylosDir) && declarationsInPlace(zylosDir));
+export function declarationsReady(zylosDir, { env = process.env, sandboxed = isSandboxed(),
+  version = manifestCoreVersion(zylosDir, env) } = {}) {
+  const comparison = compareCoreVersions(version, MIN_SHARD_CORE_VERSION);
+  // Core's package metadata may be outside the component mount namespace.
+  return comparison === null ? sandboxed : comparison >= 0;
 }
 
 export function* ownedDeclarations(zylosDir) {
