@@ -35,6 +35,7 @@ import {
 import { createSelfNameHydrator } from './lib/self-name-hydration.js';
 import { WsClient, createDeduper } from './lib/ws.js';
 import { resolveInboundContent } from './lib/inbound-content.js';
+import { isUnreadableFetchError, decideUnreadableAction } from './lib/unreadable-message.js';
 import { formatInboundForC4, formatEndpoint, newClientMsgId } from './lib/message.js';
 import { isSystemSender, senderMemberFrom, inboundPriority } from './lib/system-message.js';
 import { deliverySessionOf } from './lib/delivery-session.js';
@@ -331,6 +332,20 @@ async function fetchConversation(orgId, conversationId) {
   } catch (e) {
     warn(`fetchConversation ${conversationId} failed:`, e.message);
     return null;
+  }
+}
+
+// probeConversationAccess re-checks whether this agent can still read a
+// conversation after one of its messages failed with 403/404 (#182 in
+// coco-workspace/cws-zylos-runtime). Unlike fetchConversation it bypasses
+// conversationCache (which may still hold the record from when the agent was a
+// member) and does not swallow the error: the caller needs its status.
+async function probeConversationAccess(orgId, conversationId) {
+  try {
+    await getForOrg(orgId, apiPath(`/conversations/${conversationId}`), undefined, { quietStatuses: [403, 404, 410] });
+    return { ok: true, error: null };
+  } catch (error) {
+    return { ok: false, error };
   }
 }
 
@@ -884,34 +899,88 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       //     re-triggering /sync on it) and tell the sweep to skip+advance
       //     instead of halting; alarm-log the (possible, bounded) data loss.
       //
+      //   • status 'unreadable' (GET 403), or 'error' with httpStatus 404/410 =
+      //     the agent may no longer read this message (e.g. it was removed from
+      //     the conversation; coco-workspace/cws-zylos-runtime#182). Re-check the
+      //     conversation and let decideUnreadableAction pick: 'skip' (the
+      //     conversation is 403/404 too — skip now via the give-up path), 'count'
+      //     (403 but the conversation is still readable — the bounded give-up
+      //     counter above, one count per sweep), or 'transient' (unchanged).
+      //
       // Only the /sync catch-up path carries an inbox seq at fetch-fail time; a
       // realtime failure has no seq so it is never counted/skipped here — after
       // its forced reconnect it re-appears on the /sync path WITH a seq.
       dedupe.forget?.(notifId);
 
-      const isTransient = contentResult.status === 'error';
+      const isSync = notification._via === 'sync';
+      const syncSeq = (isSync && typeof notification.seq === 'number') ? notification.seq : null;
 
-      // Only POISON (empty body) is eligible for the give-up counter + skip.
-      const failSeq = (!isTransient && notification._via === 'sync' && typeof notification.seq === 'number')
-        ? notification.seq
-        : null;
+      const unreadableReason = contentResult.status === 'unreadable'
+        ? contentResult.reason
+        : (contentResult.status === 'error'
+          && isUnreadableFetchError({ status: contentResult.httpStatus }) === 'not-found' ? 'not-found' : null);
+      let unreadableAction = null;
+      if (unreadableReason) {
+        const probe = await probeConversationAccess(orgConfig.org_id, notifConv);
+        unreadableAction = decideUnreadableAction({ reason: unreadableReason, probeOk: probe.ok, probeError: probe.error });
+        if (unreadableAction === 'skip') {
+          // Confirmed: the agent can no longer read this conversation. Skip this
+          // message (logged once — the seq is consumed, so it is not re-pulled)
+          // and let the sweep advance past it. Realtime has no seq: just drop it,
+          // no reconnect (the /sync path skips it by seq if it comes back).
+          conversationCache.delete(notifConv);
+          if (inboxLedger && syncSeq != null) inboxLedger.skip(syncSeq);
+          warn(`[${orgConfig.slug}] SKIP unreadable msg=${notifId} conv=${notifConv} seq=${syncSeq ?? '-'} (HTTP ${contentResult.httpStatus}; conversation probe ${probe.error?.status ?? '?'} — agent can no longer read this conversation) — ` +
+            (syncSeq != null ? 'advancing cursor' : 'not forwarded'));
+          return { contentFetchFailed: true, giveUp: true, unreadable: true };
+        }
+      }
+      // 403 on a message in a conversation the agent can still read.
+      const countUnreadable = unreadableAction === 'count';
+
+      const isTransient = contentResult.status === 'error' || unreadableAction === 'transient';
+
+      // Only POISON (empty body) and an unconfirmed unreadable 403 are eligible
+      // for the give-up counter + skip.
+      const failSeq = !isTransient ? syncSeq : null;
       const failure = (inboxLedger && failSeq != null)
         ? inboxLedger.recordContentFetchFailure(failSeq)
         : null;
 
       if (failure?.giveUp) {
         inboxLedger.skip(failSeq);
-        warn(`[${orgConfig.slug}] ALARM gave up on msg=${notifId} conv=${notifConv} seq=${failSeq} after ${failure.failures} consecutive EMPTY-BODY fetch(es) — SKIPPING it (possible data loss) and advancing past it so the rest of the backlog is delivered`);
+        warn(`[${orgConfig.slug}] ALARM gave up on msg=${notifId} conv=${notifConv} seq=${failSeq} after ${failure.failures} consecutive ` +
+          (countUnreadable ? 'HTTP 403 fetch(es) (conversation still readable)' : 'EMPTY-BODY fetch(es)') +
+          ` — SKIPPING it (possible data loss) and advancing past it so the rest of the backlog is delivered`);
         return { contentFetchFailed: true, giveUp: true };
       }
 
+      if (countUnreadable) {
+        // Below the give-up cap. Reported as transient so the in-sweep retry does
+        // not burst it to the cap: one count per sweep (the ~15s gap re-sync).
+        // Realtime (no seq) reconnects like any transient error so the message
+        // comes back on the /sync path with a seq.
+        warn(`[${orgConfig.slug}] msg=${notifId} conv=${notifConv} content fetch HTTP 403 but the conversation is still readable` +
+          (failure ? ` (${failure.failures}/${failure.max} consecutive)` : '') +
+          ` — cursor not advanced` +
+          (!isSync ? '; forcing WS reconnect to trigger /sync catch-up' : ''));
+        if (!isSync) {
+          try { wsRef?.client?.forceReconnect('content-fetch-forbidden'); } catch {}
+        }
+        return { contentFetchFailed: true, transient: true };
+      }
+
       if (isTransient) {
-        // Transient: do not skip, do not count. Halt + re-pull in order.
+        // Transient: do not skip, do not count. Halt + re-pull in order. An
+        // unreadable result whose conversation probe was inconclusive carries
+        // forceReconnect:false from the resolver; on realtime it reconnects like
+        // any transient error.
+        const forceReconnect = contentResult.status === 'unreadable' ? !isSync : contentResult.forceReconnect;
         warn(`[${orgConfig.slug}] msg=${notifId} conv=${notifConv} content fetch ERRORED after ${contentResult.attempts} attempt(s) (${contentResult.error || 'fetch error'}) — TRANSIENT: not counted toward give-up, cursor not advanced, will re-pull in order` +
-          (contentResult.forceReconnect
+          (forceReconnect
             ? '; forcing WS reconnect to trigger /sync catch-up'
             : ' (sync-replay path — NOT re-terminating; relying on backoff + un-advanced cursor)'));
-        if (contentResult.forceReconnect) {
+        if (forceReconnect) {
           try { wsRef?.client?.forceReconnect('content-fetch-transient-error'); } catch {}
         }
         // `transient: true` tells the in-sweep retry loop NOT to retry-to-give-up
@@ -2101,7 +2170,11 @@ async function syncMissedEvents(orgConfig, sessionRef, onMessage, { fromStart = 
       hasMore = res?.has_more === true;
       if (events.length === 0) break;
 
-      for (const ev of events) {
+      // Events of this page actually consumed (delivered or skipped); a halt
+      // stops the count at the halting event so the log below is not inflated.
+      let consumed = events.length;
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
         if (!ev?.message_id || !ev.conversation_id) continue;
         // Dispatch this event, RE-ATTEMPTING it in-sweep on a transient
         // content-fetch failure. A `fromStart` sweep only runs on (re)connect;
@@ -2157,7 +2230,9 @@ async function syncMissedEvents(orgConfig, sessionRef, onMessage, { fromStart = 
         //     reconnect backoff + this un-advanced cursor is the safety net.
         if (res2?.contentFetchFailed) {
           if (res2.giveUp) {
-            log(`[${orgConfig.slug}] sync: giving up on msg=${ev.message_id} seq=${ev.seq} after repeated content-fetch failures — skipping and advancing cursor past it`);
+            log(`[${orgConfig.slug}] sync: ` + (res2.unreadable
+              ? `skipping unreadable msg=${ev.message_id} seq=${ev.seq} (agent can no longer read its conversation) — advancing cursor past it`
+              : `giving up on msg=${ev.message_id} seq=${ev.seq} after repeated content-fetch failures — skipping and advancing cursor past it`));
             if (typeof ev.seq === 'number' && ev.seq > sinceSeq) sinceSeq = ev.seq;
             continue;
           }
@@ -2168,11 +2243,12 @@ async function syncMissedEvents(orgConfig, sessionRef, onMessage, { fromStart = 
           // re-pulls it in order.
           log(`[${orgConfig.slug}] sync: ${res2.transient ? 'transient fetch error' : 'empty body (below give-up cap)'} for msg=${ev.message_id} seq=${ev.seq} — halting sweep, cursor stays at ${sinceSeq}`);
           haltedOnEmpty = true;
+          consumed = i;
           break;
         }
         if (typeof ev.seq === 'number' && ev.seq > sinceSeq) sinceSeq = ev.seq;
       }
-      totalSynced += events.length;
+      totalSynced += consumed;
       if (haltedOnEmpty) break;
     }
 

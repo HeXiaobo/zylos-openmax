@@ -28,9 +28,16 @@
  *     skips the empty forward, and still leaves the cursor un-advanced — the
  *     existing exponential reconnect backoff + un-advanced cursor is the safety
  *     net there. So `forceReconnect` is true ONLY for the realtime path.
+ *  4. A 403 on the GET is not retried: it means the agent may no longer read
+ *     the message (e.g. it was removed from the conversation), and a second
+ *     GET would only repeat it. It returns `unreadable` so the caller can
+ *     re-check the conversation and decide (unreadable-message.js;
+ *     coco-workspace/cws-zylos-runtime#182). A 404 still retries and ends as
+ *     `error`, with `httpStatus` attached so the caller can re-check too.
  */
 
 import { formatReceiptForModel } from './interaction-receipt.js';
+import { isUnreadableFetchError } from './unreadable-message.js';
 import { formatStructuredForModel } from './structured-body.js';
 
 /**
@@ -97,7 +104,12 @@ const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * @returns {Promise<object>} one of:
  *   { status: 'ok', detail, attempts }
  *   { status: 'skip-empty', detail, attempts, via, forceReconnect }  // POISON: GET ok, body empty
- *   { status: 'error', attempts, via, forceReconnect, error }        // TRANSIENT: GET threw
+ *   { status: 'error', attempts, via, forceReconnect, error, httpStatus? } // TRANSIENT: GET threw
+ *   { status: 'unreadable', reason: 'forbidden', httpStatus: 403, attempts, via,
+ *     forceReconnect: false, error }                                  // GET 403: caller re-checks the conversation
+ *
+ * `httpStatus` on 'error' is the HTTP status of the last thrown error when it
+ * had one (e.g. 404, 500); it is absent for network errors and timeouts.
  *
  * IMPORTANT: `getDetail` MUST THROW on a fetch/HTTP error (so a transient
  * failure is classified 'error', halted, and re-pulled in order) and return the
@@ -120,6 +132,7 @@ export async function resolveInboundContent({
   // oppositely (see the status doc above):
   //   • the fetch THREW (HTTP/network error, 5xx/429/404-replication-lag) —
   //     TRANSIENT. `getDetail` must throw for this; do NOT skip such a message.
+  //     Exception: a 403 returns 'unreadable' at once (see the file header).
   //   • the fetch SUCCEEDED but the body is empty/unusable — POISON (e.g. a
   //     message persisted with an empty body). Only this is skip-eligible.
   // We classify on the TERMINAL attempt and bias toward "transient" (halt +
@@ -138,6 +151,20 @@ export async function resolveInboundContent({
       detail = null;
       lastAttemptThrew = true;
       lastError = err;
+      if (isUnreadableFetchError(err) === 'forbidden') {
+        // Re-GETting a 403 only repeats it. The caller re-checks the
+        // conversation and decides whether to skip, count or halt.
+        const isSyncFrame = notification?._via === 'sync';
+        return {
+          status: 'unreadable',
+          reason: 'forbidden',
+          httpStatus: 403,
+          attempts,
+          via: isSyncFrame ? 'sync' : 'realtime',
+          forceReconnect: false,
+          error: err?.message,
+        };
+      }
       continue; // transient — retry if attempts remain, else fall through to 'error'
     }
     if (messageHasUsableContent({ ...notification, ...(detail || {}) })) {
@@ -159,6 +186,8 @@ export async function resolveInboundContent({
       via: isSync ? 'sync' : 'realtime',
       forceReconnect: !isSync,
       error: lastError?.message,
+      // Lets the caller re-check the conversation on a 404 (unreadable-message.js).
+      ...(typeof lastError?.status === 'number' ? { httpStatus: lastError.status } : {}),
     };
   }
 

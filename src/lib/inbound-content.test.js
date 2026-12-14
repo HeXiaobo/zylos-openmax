@@ -165,6 +165,86 @@ test('bias to transient: last attempt throws (after an empty) → error, not ski
   assert.equal(r.status, 'error', 'a terminal throw biases to transient (never wrongly skip)');
 });
 
+// ---------------------------------------------------------------------------
+// HTTP status classification (coco-workspace/cws-zylos-runtime#182): a 403 is
+// not retried and returns 'unreadable'; 404 keeps retrying and carries
+// httpStatus; 5xx / 429 / network / timeout are unchanged.
+// ---------------------------------------------------------------------------
+
+const httpErr = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
+
+test('getDetail throws 403 → unreadable after ONE attempt, no reconnect', async () => {
+  let calls = 0;
+  const getDetail = async () => { calls += 1; throw httpErr(403); };
+  const r = await resolveInboundContent({ getDetail, notification: syncFrame, sleep: noSleep });
+  assert.equal(calls, 1, 'a 403 is not re-fetched');
+  assert.equal(r.status, 'unreadable');
+  assert.equal(r.reason, 'forbidden');
+  assert.equal(r.httpStatus, 403);
+  assert.equal(r.attempts, 1);
+  assert.equal(r.via, 'sync');
+  assert.equal(r.forceReconnect, false);
+});
+
+test('getDetail throws 403 on a REALTIME frame → unreadable, still no reconnect', async () => {
+  const r = await resolveInboundContent({ getDetail: async () => { throw httpErr(403); }, notification: realtimeFrame, sleep: noSleep });
+  assert.equal(r.status, 'unreadable');
+  assert.equal(r.via, 'realtime');
+  assert.equal(r.forceReconnect, false);
+});
+
+test('403 is not retried even when a second GET would succeed', async () => {
+  let calls = 0;
+  const getDetail = async () => {
+    calls += 1;
+    if (calls === 1) throw httpErr(403);
+    return { content: { body: { text: 'never fetched' } } };
+  };
+  const r = await resolveInboundContent({ getDetail, notification: syncFrame, sleep: noSleep });
+  assert.equal(calls, 1);
+  assert.equal(r.status, 'unreadable');
+});
+
+test('getDetail throws 404 → still retried, status error with httpStatus 404', async () => {
+  let calls = 0;
+  const getDetail = async () => { calls += 1; throw httpErr(404); };
+  const r = await resolveInboundContent({ getDetail, notification: syncFrame, sleep: noSleep });
+  assert.equal(calls, 2, 'retry count unchanged');
+  assert.equal(r.status, 'error');
+  assert.equal(r.httpStatus, 404);
+});
+
+test('5xx / 429 / network / REQUEST_TIMEOUT → status error, retry count unchanged', async () => {
+  const cases = [
+    httpErr(500),
+    httpErr(503),
+    httpErr(429),
+    new Error('fetch failed'),
+    Object.assign(new Error('timeout'), { code: 'REQUEST_TIMEOUT' }),
+  ];
+  for (const e of cases) {
+    let calls = 0;
+    const getDetail = async () => { calls += 1; throw e; };
+    const r = await resolveInboundContent({ getDetail, notification: syncFrame, sleep: noSleep });
+    const label = String(e.status ?? e.code ?? e.message);
+    assert.equal(calls, 2, `${label}: first attempt + one retry`);
+    assert.equal(r.status, 'error', label);
+    assert.equal(r.httpStatus, e.status, `${label}: httpStatus only when the error had one`);
+  }
+});
+
+test('5xx then a successful body → still ok', async () => {
+  let calls = 0;
+  const getDetail = async () => {
+    calls += 1;
+    if (calls === 1) throw httpErr(502);
+    return { content: { body: { text: 'the real body' } } };
+  };
+  const r = await resolveInboundContent({ getDetail, notification: syncFrame, sleep: noSleep });
+  assert.equal(r.status, 'ok');
+  assert.equal(r.attempts, 2);
+});
+
 test('a receipt with an answer but no text is usable, not empty', () => {
   // The contract requires body.text, but a producer that omits it would
   // otherwise leave the cursor un-advanced and park the org's whole inbox.

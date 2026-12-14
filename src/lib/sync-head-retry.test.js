@@ -49,6 +49,23 @@ test('a TRANSIENT result stops the loop immediately — never retried toward giv
   assert.equal(backoffs, 0, 'no backoff/retry on a transient result');
 });
 
+test('an unreadable skip (giveUp + unreadable) returns after a single attempt', async () => {
+  // coco-workspace/cws-zylos-runtime#182: the handler confirmed the agent can no
+  // longer read the conversation and already skipped the seq. The sweep must
+  // get the result at once so it advances past it — no in-sweep retry.
+  let attemptsMade = 0;
+  let backoffs = 0;
+  const { result, attempts } = await deliverWithInSweepRetry(
+    async () => { attemptsMade += 1; return { contentFetchFailed: true, giveUp: true, unreadable: true }; },
+    { maxAttempts: 10, sleep: async () => { backoffs += 1; } },
+  );
+  assert.equal(result.giveUp, true);
+  assert.equal(result.unreadable, true);
+  assert.equal(attempts, 1);
+  assert.equal(attemptsMade, 1);
+  assert.equal(backoffs, 0);
+});
+
 test('transient failure that resolves is delivered without giving up', async () => {
   // Fails twice, then the content becomes available: delivered, never skipped.
   let n = 0;
