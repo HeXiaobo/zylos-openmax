@@ -176,13 +176,19 @@ export function agentContextItem(msg, type) {
 // Types with a dedicated reader elsewhere: rendered through their own element,
 // or read for routing and not rendered (`forwarded`, `priority`, `delivery`,
 // `subconversation`). Every other agent item goes to the generic
-// <agent-context> line.
-export const DEDICATED_TYPES = Object.freeze(new Set([
+// <agent-context> line. Not exported: a Set cannot be frozen, so callers ask
+// isDedicatedType instead.
+const DEDICATED_TYPES = new Set([
   'connectors', 'skills', 'answer-depth', 'priority', 'workflow', 'quote',
   'delivery', 'forwarded', 'subconversation',
-]));
+]);
+
+/** Whether `type` has a dedicated reader (and so no <agent-context> line). */
+export function isDedicatedType(type) {
+  return DEDICATED_TYPES.has(type);
+}
 
 /** The agent items with no dedicated reader, in order. */
 export function genericAgentContextItems(msg) {
-  return agentContextItemsFrom(msg).filter((it) => !DEDICATED_TYPES.has(it.type));
+  return agentContextItemsFrom(msg).filter((it) => !isDedicatedType(it.type));
 }
