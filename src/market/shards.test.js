@@ -457,15 +457,26 @@ test('on zylos-core 1.x shard 1 writes the marker of its session group; on the l
   assert.notEqual(emitSlot(1, { dataDir: e, env, zylosDir: multi }), '', 'a marker that cannot be written does not stop the session');
 });
 
-test('shard 1 entry file passes the hook input on, so the group marker carries the session id', async (t) => {
+test('shard 1 writes the group marker from the Core 1.1.0 hook context without session env', async (t) => {
   const d = slotted('x\n');
   const z = zylos();
   configure(z, { session_mode: 'single' });
   const saved = { ...process.env };
-  Object.assign(process.env, { OM_MARKETPLACE_CLIENT_HOME: d, ZYLOS_DIR: z, ZYLOS_SESSION_GROUP: 'origin', ZYLOS_RUN_ID: 'run-1' });
+  Object.assign(process.env, { OM_MARKETPLACE_CLIENT_HOME: d, ZYLOS_DIR: z });
+  delete process.env.ZYLOS_SESSION_GROUP;
+  delete process.env.ZYLOS_RUN_ID;
   t.after(() => { for (const k of ['OM_MARKETPLACE_CLIENT_HOME', 'ZYLOS_DIR', 'ZYLOS_SESSION_GROUP', 'ZYLOS_RUN_ID']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
-  await (await import('./shards/market-template-1.js')).emit({ session_id: 'sess-1', source: 'startup' });
-  assert.deepEqual(JSON.parse(fs.readFileSync(groupMarkerFile(d, 'origin'), 'utf8')).session_id, 'sess-1');
+  const { emit } = await import('./shards/market-template-1.js');
+  const payload = { session_group: 'openmax:dm-1', session_id: 'sess-1', source: 'startup' };
+  assert.notEqual(emit(payload), '');
+  const marker = JSON.parse(fs.readFileSync(groupMarkerFile(d, payload.session_group), 'utf8'));
+  assert.equal(marker.group, payload.session_group);
+  assert.equal(marker.session_id, payload.session_id);
+  assert.equal(marker.run_id, null);
+
+  process.env.ZYLOS_SESSION_GROUP = 'origin';
+  assert.notEqual(emit(payload), '');
+  assert.equal(readGroupMarker(d, 'origin'), null, 'the hook group takes precedence');
 });
 
 test('shard 1 with the largest template and its markers stays far inside the 5.5 s emitter limit', () => {

@@ -230,7 +230,7 @@ export function readGroupMarkers(dataDir) {
 const idOrNull = (v) => (typeof v === 'string' && v && v.length <= 200 ? v : null);
 
 function writeGroupMarker(dataDir, { env, payload, at, items }) {
-  const group = env.ZYLOS_SESSION_GROUP;
+  const group = payload?.session_group ?? env.ZYLOS_SESSION_GROUP;
   if (!validGroup(group)) return;
   fs.mkdirSync(path.join(dataDir, GROUP_MARKER_DIR), { recursive: true, mode: 0o700 });
   writeJsonAtomic(groupMarkerFile(dataDir, group), {
