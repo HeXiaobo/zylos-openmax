@@ -682,3 +682,104 @@ test('urgent items queued without queued_at are stamped at the next flush and ag
   await f.reconciler.flushUrgent();
   assert.deepEqual(f.state.read('reconcile_urgent', null).items, []);
 });
+
+// template_restored: an adoption the market recorded as locally modified whose files are back to the installed version.
+const modifiedItem = (id) => ({ kind: 'template_locally_modified', adoption_id: id, rendered_sha256: sha(`bundle-${id}`) });
+const restoredItem = (id) => ({ kind: 'template_restored', adoption_id: id, rendered_sha256: sha(`bundle-${id}`) });
+const injectFile = (f, id) => path.join(f.dataDir, 'templates', id, 'inject.md');
+const answerAll = (outcome) => (req) => ({ status: 200, json: { results: req.json.items.map((_, index) => ({ index, outcome })) } });
+const HOUR = 60 * 60 * 1000;
+
+test('modified, then restored: exactly one template_restored with the adoption\'s bundle sha', async (t) => {
+  const f = await harness(t, { orgs: {} });
+  f.adoption(U(21), { slot: 1 });
+  fs.writeFileSync(injectFile(f, U(21)), 'edited');
+  await f.reconciler.run();
+  fs.writeFileSync(injectFile(f, U(21)), '# T\n');
+  await f.reconciler.run();
+  assert.deepEqual(f.reports(ORG), [[modifiedItem(U(21))], [restoredItem(U(21))]]);
+});
+
+test('still modified: the modification is reported again and template_restored is not sent', async (t) => {
+  const f = await harness(t, { orgs: {} });
+  f.adoption(U(21), { slot: 1 });
+  fs.writeFileSync(injectFile(f, U(21)), 'edited');
+  await f.reconciler.run();
+  fs.writeFileSync(injectFile(f, U(21)), 'edited again');
+  await f.reconciler.run();
+  assert.deepEqual(f.reports(ORG), [[modifiedItem(U(21))], [modifiedItem(U(21))]]);
+});
+
+test('never modified, or a modification the market skipped: no template_restored and no request', async (t) => {
+  const f = await harness(t, { orgs: {} });
+  f.adoption(U(21), { slot: 1 });
+  await f.reconciler.run();
+  await f.reconciler.run();
+  assert.deepEqual(f.reports(ORG), []);
+
+  f.adoption(U(22), { slot: 2 });
+  fs.writeFileSync(injectFile(f, U(22)), 'edited');
+  f.answer.c10 = answerAll('skipped');
+  await f.reconciler.run();
+  fs.writeFileSync(injectFile(f, U(22)), '# T\n');
+  f.answer.c10 = recordAll;
+  await f.reconciler.run();
+  assert.deepEqual(f.reports(ORG), [[modifiedItem(U(22))]]);
+});
+
+for (const outcome of ['recorded', 'skipped']) {
+  test(`template_restored answered ${outcome} clears the mark: later runs send nothing`, async (t) => {
+    const f = await harness(t, { orgs: {} });
+    f.adoption(U(21), { slot: 1 });
+    fs.writeFileSync(injectFile(f, U(21)), 'edited');
+    await f.reconciler.run();
+    fs.writeFileSync(injectFile(f, U(21)), '# T\n');
+    f.answer.c10 = answerAll(outcome);
+    await f.reconciler.run();
+    f.clock.t += 2 * RECONCILE_EVERY_MS;
+    await f.reconciler.run();
+    await f.reconciler.run();
+    assert.deepEqual(f.reports(ORG), [[modifiedItem(U(21))], [restoredItem(U(21))]]);
+    assert.equal(Object.keys(f.state.read('adoptions', {})[U(21)]).some((k) => /restor|modified/.test(k)), false);
+  });
+}
+
+test('a market that does not know template_restored: it is dropped, the rest resent once, and not retried every run', async (t) => {
+  const f = await harness(t, { orgs: {} });
+  f.adoption(U(21), { slot: 1 });
+  fs.writeFileSync(injectFile(f, U(21)), 'edited');
+  await f.reconciler.run();
+  fs.writeFileSync(injectFile(f, U(21)), '# T\n');
+  f.queue({});
+  const old = (req) => {
+    const i = req.json.items.findIndex((x) => x.kind === 'template_restored');
+    return i >= 0 ? problem(400, 'VALIDATION_FAILED', { errors: [{ field: `items[${i}].kind` }] }) : recordAll(req);
+  };
+  f.answer.c10 = old;
+  const out = await f.reconciler.run();
+  const onc = { kind: 'org_not_configured', intent_id: U(900), org_id: OTHER_ORG };
+  assert.deepEqual(f.reports(ORG).slice(1), [[restoredItem(U(21)), onc], [onc]]);
+  assert.equal(out.recorded, 1);
+  assert.deepEqual(f.state.read('intents', null).queue, []);
+
+  f.clock.t += HOUR;
+  await f.reconciler.run();
+  assert.equal(f.reports(ORG).length, 3, 'not resent in the next runs');
+  f.clock.t += 25 * HOUR;
+  f.answer.c10 = recordAll;
+  await f.reconciler.run();
+  assert.deepEqual(f.reports(ORG).at(-1), [restoredItem(U(21))], 'tried again a day later');
+  assert.equal(f.reports(ORG).length, 4);
+});
+
+test('the mark survives a restart: a new process reports template_restored', async (t) => {
+  const f = await harness(t, { orgs: {} });
+  f.adoption(U(21), { slot: 1 });
+  fs.writeFileSync(injectFile(f, U(21)), 'edited');
+  await f.reconciler.run();
+  fs.writeFileSync(injectFile(f, U(21)), '# T\n');
+  const templates = createTemplates({ api: f.api, state: f.state, orgs: f.orgs, logger: f.logger, dataDir: f.dataDir, zylosDir: f.dataDir, now: f.now });
+  const reconciler = createReconciler({ api: f.api, state: f.state, orgs: f.orgs, skills: f.skills, templates, logger: f.logger, now: f.now });
+  await reconciler.run();
+  assert.deepEqual(f.reports(ORG), [[modifiedItem(U(21))], [restoredItem(U(21))]]);
+});
