@@ -16,11 +16,16 @@ const TOPIC = '019f0000-aaaa-7bbb-8ccc-0000000000e1';
  * Run `comm.open_topic` against a local stub. `parentType` is what
  * GET /conversations/{id} answers (or `getFail`, an error); the create call
  * answers with `created` and `titleSetBy` on the topic, or `fail`.
- * `env` adds environment variables. Each run gets an empty HOME, so the host's
+ * `env` adds environment variables; `sessionMode` writes the Core's
+ * .zylos/config.json session_mode. Each run gets an empty HOME, so the host's
  * org config and tokens stay out and the conversation map starts empty.
  */
-async function run(params, { parentType = 'GROUP', created = true, titleSetBy, fail, getFail, env = {} } = {}) {
+async function run(params, { parentType = 'GROUP', created = true, titleSetBy, fail, getFail, env = {}, sessionMode } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'om-open-topic-home-'));
+  if (sessionMode) {
+    fs.mkdirSync(path.join(home, 'zylos/.zylos'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'zylos/.zylos/config.json'), JSON.stringify({ session_mode: sessionMode }));
+  }
   const requests = [];
   const server = createServer((req, res) => {
     const chunks = [];
@@ -89,7 +94,7 @@ const patches = (requests) => requests.filter((r) => r.method === 'PATCH');
 test('opens a topic on a message without posting anything, sets the title and names the topic\'s thread', async () => {
   const r = await run(
     { conversationId: PARENT, rootMessageId: '1024', title: '报价跟进' },
-    { env: { ZYLOS_SESSION_GROUP: 'openmax:group-x' } },
+    { env: { ZYLOS_SESSION_GROUP: 'openmax:group-x' }, sessionMode: 'multi' },
   );
   assert.equal(r.code, 0, r.stderr);
   const [create] = creates(r.requests);
@@ -105,12 +110,17 @@ test('opens a topic on a message without posting anything, sets the title and na
   assert.deepEqual(out.title, { set: true });
 });
 
-test('on a single-session Core no thread is named: the endpoint is sent to directly', async () => {
-  const r = await run({ conversationId: PARENT, rootMessageId: '1024' });
-  assert.equal(r.code, 0, r.stderr);
-  const out = JSON.parse(r.stdout);
-  assert.equal(out.session_group, null);
-  assert.equal(out.endpoint, `${TOPIC}|type:group-topic|of:${PARENT}`);
+test('on a single-session or older Core no thread is named: the endpoint is sent to directly', async () => {
+  // Single mode: the one thread (Origin) also has a session group name, but
+  // the Core refuses internal hand-offs there.
+  const single = await run({ conversationId: PARENT, rootMessageId: '1024' }, { env: { ZYLOS_SESSION_GROUP: 'origin' }, sessionMode: 'single' });
+  assert.equal(single.code, 0, single.stderr);
+  assert.equal(JSON.parse(single.stdout).session_group, null);
+  assert.equal(JSON.parse(single.stdout).endpoint, `${TOPIC}|type:group-topic|of:${PARENT}`);
+  // An older Core: no session_mode.
+  const legacy = await run({ conversationId: PARENT, rootMessageId: '1024' });
+  assert.equal(legacy.code, 0, legacy.stderr);
+  assert.equal(JSON.parse(legacy.stdout).session_group, null);
 });
 
 test('a first message is never sent by this command: text or mentions are refused before any request', async () => {

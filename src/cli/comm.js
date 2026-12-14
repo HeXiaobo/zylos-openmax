@@ -25,6 +25,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { endpointOfRecord, sessionGroupFromEndpoint } from '../lib/session-group.js';
+import { sessionMode } from '../market/zylos-mode.js';
+import { zylosDir } from '../lib/sandbox.js';
 import { formatEndpoint } from '../lib/message.js';
 import { getForOrg, postForOrg, patchForOrg, delForOrg, apiPath, reacquireToken } from '../lib/client.js';
 import { withAuthRetry } from '../lib/auth-retry.js';
@@ -671,7 +673,11 @@ const COMMANDS = {
       // The topic's c4-send endpoint and, on a multi-session Core, the thread
       // that owns it: that thread sends the first message (by internal).
       endpoint,
-      session_group: process.env.ZYLOS_SESSION_GROUP ? sessionGroup : null,
+      // Only a multi-session Core has a thread per conversation to hand the
+      // first message to; a single-session Core (whose one thread also has a
+      // session group name) refuses internal hand-offs, and a legacy one has
+      // none, so both send to the endpoint directly.
+      session_group: sessionMode(zylosDir()) === 'multi' ? sessionGroup : null,
       ...(titleResult !== undefined ? { title: titleResult } : {}),
     };
   },
