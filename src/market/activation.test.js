@@ -575,6 +575,17 @@ for (const [name, over, opts] of [
   });
 }
 
+// On 0.9.x too a status that says thinking is busy, though idle 30 s.
+test('welcome: on zylos-core 0.9.x an Agent idle 30 s but thinking is not asked now; the message is held until the template is in a session', async (t) => {
+  const f = await harness(t, { core: '0.9.6' });
+  const a = f.make();
+  written(f, a);
+  f.status({ idle_seconds: QUICK_IDLE_SECONDS, thinking: true });
+  assert.equal(await a.welcome(A1), f.clock.t + WELCOME_MAX_HOLD_MS);
+  assert.deepEqual(f.controls, []);
+  assert.deepEqual(f.pending().welcome, [A1]);
+});
+
 for (const [name, opts, write] of [
   ['no runtime status', {}, false],
   ['a stale runtime status', {}, 'stale'],
