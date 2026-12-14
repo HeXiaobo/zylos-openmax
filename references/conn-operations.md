@@ -868,8 +868,10 @@ refuses it first with 422 `request_signing_unsupported_path` and sends nothing.
 
 Signed URLs, signatures and request bodies never appear in the logs (only
 method, host, path and the provider's status code). For a signed upload the
-path is the action's `url_template` path with its `{placeholders}`, not the
-real one, so document ids and file names stay out of the audit.
+host is the real one the request went to (also when the template names it
+with a placeholder such as `{lazada_host}`), and the path is the action's
+`url_template` path with its `{placeholders}`, not the real one, so document
+ids and file names stay out of the audit.
 
 ## Capability Cache & Call Chain (runtime/connect/)
 

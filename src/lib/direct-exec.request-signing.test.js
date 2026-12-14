@@ -47,7 +47,9 @@ const MEDIA_UPLOAD = def('docs_attachments/create_invoice_attachment', 'PUT', `$
 const MEDIA_PREFETCH = def('docs_attachments/upload_with_prefetch', 'PUT', `${HOST}/Invoices/{invoice_id}/Attachments/{file_name}`, {
   request_spec: { ...MEDIA_SPEC, requires: ['body_template', 'file_source', 'file_upload', 'prefetch'], prefetch: [{ as: 'shops', action: 'shop_auth/get_authorized_shops', params: {} }] },
 });
-const CATALOG = [SEARCH, GET_SHOPS, SPEC, UPLOAD, UPLOAD_PREFETCH, UPLOAD_RELATED, MEDIA_UPLOAD, MEDIA_PREFETCH];
+// Lazada-style upload: the host is a connection-owned {lazada_host} placeholder.
+const LAZADA_UPLOAD = def('lazada_product/upload_image', 'POST', 'https://{lazada_host}/rest/image/upload', { request_spec: JSON.stringify(UPLOAD_SPEC) });
+const CATALOG = [SEARCH, GET_SHOPS, SPEC, UPLOAD, UPLOAD_PREFETCH, UPLOAD_RELATED, MEDIA_UPLOAD, MEDIA_PREFETCH, LAZADA_UPLOAD];
 const PDF = Buffer.from('%PDF-1.7 raw attachment bytes');
 const mediaParams = () => ({ invoice_id: 'INV-1', file_name: 'receipt.pdf', tenant_id: 'T-1', file: { source: 'base64', data: PDF.toString('base64'), filename: 'receipt.pdf', mime_type: 'application/pdf' } });
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -636,6 +638,20 @@ test('signing media: provider 401 → 401 returns the second 401 — exactly one
   assert.equal(acquired, 1);
   assert.equal(signer.calls.length, 2);
   assert.equal(calls.length, 2);
+});
+
+test('signing upload audit: a placeholder host is logged as the real host + the templated path', async () => {
+  const { impl, calls } = fakeFetch();
+  const lines = [];
+  const cred = signedCred({ url_placeholders: { shop_cipher: 'CIPHER1', lazada_host: 'api.lazada.sg' } });
+  const res = await invoke({ actionSlug: 'lazada_product/upload_image', params: uploadParams(), credential: cred },
+    { fetchImpl: impl, signRequest: fakeSigner().fn, boundary: () => 'BOUNDARY', audit: (l) => lines.push(l) });
+  assert.equal(res.status_code, 200);
+  assert.equal(new URL(calls[0].url).host, 'api.lazada.sg');
+  const all = lines.join('\n');
+  assert.ok(!/\{lazada_host\}|SIGNATURE_HEX|sign=|TOKEN_SECRET|MAIN_IMAGE|main\.png/.test(all), all);
+  assert.ok(lines.some((l) => l.includes('signed (tiktok_shop_v2) → POST') && l.endsWith('https://api.lazada.sg/rest/image/upload')), all);
+  assert.ok(lines.some((l) => l.includes('signed (tiktok_shop_v2) ← 200 POST') && l.endsWith('https://api.lazada.sg/rest/image/upload')), all);
 });
 
 test('signing media: a connection without request_signing sends the media action exactly as before — no /sign', async () => {

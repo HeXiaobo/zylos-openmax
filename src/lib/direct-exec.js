@@ -2030,9 +2030,10 @@ function refuseExchangeMarker(def, where) {
  *                    media uploads, whose body no signer covers;
  *   - `contentType` = sent as content_type (for multipart it carries the
  *                    already-fixed boundary; for media the file's type);
- *   - `auditTemplate` = when true the audit shows the action's url_template
- *                    path (placeholders, no values) instead of the real path:
- *                    an upload path carries document ids and the file name.
+ *   - `auditTemplate` = when true the audit shows the real (origin-checked)
+ *                    host + the action's url_template path (placeholders, no
+ *                    values) instead of the real path: an upload path carries
+ *                    document ids and the file name.
  *
  * Steps: sign (one retry on a transient failure; any failure → error, never
  * an unsigned request); re-sign once if the signature already expired; the
@@ -2068,7 +2069,7 @@ async function signAndSend(
   }
   checkRequestOrigin(signed.url, { actionDef, catalog, urlPlaceholders: (c && c.url_placeholders) || {}, slug });
   const target = new URL(signed.url);
-  const shown = auditTemplate ? templatePathForAudit(actionDef.url_template) : `${target.origin}${target.pathname}`;
+  const shown = `${target.origin}${auditTemplate ? templatePathForAudit(actionDef.url_template) : target.pathname}`;
   audit(`[conn.direct] signed (${signing.scheme}) → ${assembled.method} ${shown}`);
   const headers = { ...assembled.headers };
   for (const [hk, hv] of Object.entries(signed.headers)) {
@@ -2088,9 +2089,17 @@ async function signAndSend(
   return normalizeResponse(res);
 }
 
-/** The url_template without its query: origin + path with {placeholders}. */
+/**
+ * The url_template's path for the audit: query dropped, and the scheme +
+ * host (literal or a `{placeholder}` host, e.g. https://{lazada_host}) or a
+ * leading `{base_url}`-style placeholder stripped, so only the path with its
+ * `{placeholders}` remains. The caller prefixes the real, origin-checked host.
+ */
 function templatePathForAudit(template) {
-  return String(template || '').split('?')[0];
+  let path = String(template || '').split('?')[0];
+  path = path.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '').replace(/^\{[^}/]*\}/, '');
+  if (!path.startsWith('/')) path = `/${path}`;
+  return path;
 }
 
 /** A query-placed token would change the signed URL after signing (422). */
