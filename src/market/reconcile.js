@@ -33,6 +33,7 @@ const SHAPES = {
   template_locally_modified: TEMPLATE,
   template_inject_missing: TEMPLATE,
   template_activated: { required: ['adoption_id', 'rendered_sha256'], optional: [] },
+  template_restored: { required: ['adoption_id', 'rendered_sha256'], optional: [] },
   org_not_configured: { required: ['intent_id', 'org_id'], optional: [] },
 };
 const FIELD_CHECK = { installed_sha256: isSha256Hex, rendered_sha256: isSha256Hex, org_id: isOrgOrMemberId };
@@ -276,7 +277,11 @@ export function createReconciler({
         const bad = new Set((err.errors ?? []).map((e) => ITEM_INDEX_RE.exec(e?.field ?? '')?.[1]).filter(Boolean).map(Number));
         if (err.status !== 400) return 'rejected';
         if (!bad.size) unnamed400 = true;
-        for (const i of bad) if (batch[i]) batch[i].refused = true;
+        for (const i of bad) {
+          if (!batch[i]) continue;
+          batch[i].refused = true;
+          batch[i].onRefused?.();
+        }
         dropped = true;
         const rest = batch.filter((_, i) => !bad.has(i));
         if (!retried && bad.size && rest.length) queue.unshift({ batch: rest, retried: true });
@@ -297,14 +302,18 @@ export function createReconciler({
     const templateItems = templates?.reconcile() ?? [];
     const adoptions = state.read('adoptions', {});
     const byOrg = new Map(orgs.ids().map((o) => [o, []]));
-    const add = (orgId, item, after) => byOrg.get(orgId)?.push({ item, after });
+    const add = (orgId, item, after, onRefused) => byOrg.get(orgId)?.push({ item, after, onRefused });
     // Once inject_missing is reported for an adoption, no activation of it that is still waiting may follow.
     const missingReported = (id) => () => {
       dropUrgentActivated(state, id);
       try { onInjectMissing?.(id); } catch (err) { logger.warn(`reconcile: activation of adoption ${id} not dropped: ${err.message}`); }
     };
+    // The templates module keeps what the market answered for the adoptions' local-modification flag.
+    const noted = (it) => (o) => {
+      try { templates.noteReport?.(it, o); } catch (err) { logger.warn(`reconcile: answer for adoption ${it.adoption_id} not stored: ${err.message}`); }
+    };
     for (const it of templateItems) {
-      add(adoptions[it.adoption_id]?.org_id, it, it.kind === 'template_inject_missing' ? missingReported(it.adoption_id) : undefined);
+      add(adoptions[it.adoption_id]?.org_id, it, it.kind === 'template_inject_missing' ? missingReported(it.adoption_id) : noted(it), () => noted(it)('refused'));
     }
     const t = now();
     for (const it of state.read('intents', EMPTY_INTENTS).queue) {

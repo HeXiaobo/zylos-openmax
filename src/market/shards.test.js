@@ -325,7 +325,7 @@ test('manifest scripts read the packet and use the default data directory for an
   assert.equal(dmMarker.session_id, null);
 });
 
-test('manifest shard renders the host-facing template path in the sandbox', () => {
+test('manifest shard explains how to expand the sandboxed template path', () => {
   const dataDir = slotted('sandbox template\n');
   const script = "const { sessionStart } = await import(process.argv[1]); sessionStart(1, { dataDir: process.argv[2] });";
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, path.join(ROOT, 'shards', 'session-start.js'), dataDir], {
@@ -340,9 +340,9 @@ test('manifest shard renders the host-facing template path in the sandbox', () =
   assert.equal(result.status, 0, result.stderr);
   const { version, text } = JSON.parse(result.stdout);
   assert.equal(version, 1);
-  const hint = text.split('\n')[1];
   const templatePath = '${ZYLOS_DIR:-$HOME/zylos}/components/openmax/market/templates/' + ID + '/';
-  assert.equal(hint, `Template files are under ${templatePath}`);
+  assert.equal(text, `${PRIORITY_LINE}\nTemplate files are under ${templatePath}\n`
+    + 'Expand this path in the host shell before passing it to a file-reading tool.\n\nsandbox template\n');
   for (const env of [{ HOME: '/home/operator' }, { HOME: '/home/operator', ZYLOS_DIR: '/srv/custom instance' }]) {
     const host = spawnSync('/bin/sh', ['-c', `printf '%s' "${templatePath}"`], { env, encoding: 'utf8' });
     assert.equal(host.status, 0, host.stderr);

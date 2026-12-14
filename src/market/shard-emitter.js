@@ -13,6 +13,11 @@ const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 // Written by the client at the start of every template section; never taken from the template.
 export const PRIORITY_LINE = 'Priority: organization rules > this template > your own habits. When they conflict, follow the higher one.';
+const SHELL_MARKET_DIR = '${ZYLOS_DIR:-$HOME/zylos}/components/openmax/market';
+
+export function displayDataDir(dataDir, env = process.env) {
+  return env.ZYLOS_DIR === '/zylos' ? SHELL_MARKET_DIR : dataDir;
+}
 
 // The file-list line the server renders for customizations.json; the only line a split never cuts. Matching the whole
 // line (not the label alone) keeps author text from claiming the guard and making a template impossible to place.
@@ -24,7 +29,13 @@ const OUTPUT_MAX_TOKENS = SHARD_BUDGET.maxTokens - SHARD_HEADER_RESERVE.maxToken
 
 // Client lines at the start of each part. A template printed in one shard has no part marker; a split one carries
 // "part k of n" on every part, with the priority line repeated, so no part is printed without the client framing.
-const head = (dir, k, n) => `${PRIORITY_LINE}\nTemplate files are under ${dir}/${n > 1 ? ` (part ${k} of ${n})` : ''}\n\n`;
+function head(dir, k, n) {
+  const part = n > 1 ? ` (part ${k} of ${n})` : '';
+  const hint = dir.startsWith(`${SHELL_MARKET_DIR}/`)
+    ? '\nExpand this path in the host shell before passing it to a file-reading tool.'
+    : '';
+  return `${PRIORITY_LINE}\nTemplate files are under ${dir}/${part}${hint}\n\n`;
+}
 
 const fits = (out) => out.length <= OUTPUT_MAX_CHARS && estimateTokens(out) <= OUTPUT_MAX_TOKENS;
 

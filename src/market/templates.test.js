@@ -108,6 +108,13 @@ test('a sha mismatch or an over-budget inject segment writes nothing', async (t)
 // The emitter adds the priority and path lines; a section that would then not fit prints nothing, so it is refused at
 // install. Mutation check: dropping the composeSection precheck in writeBundle makes this fail.
 test('a template whose whole section does not fit the shard budget writes nothing', async (t) => {
+  // Use the host display path so the long fixture directory contributes to the shard budget.
+  const previous = process.env.ZYLOS_DIR;
+  delete process.env.ZYLOS_DIR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ZYLOS_DIR;
+    else process.env.ZYLOS_DIR = previous;
+  });
   const bundle = templateBundle({ inject: 'a'.repeat(32000) });
   const ok = await harness(t, { bundle });
   assert.equal(await ok.templates.runNext(), 'succeeded');
@@ -138,6 +145,40 @@ test('a split template that would not fit next to another mapped adoption is slo
   assert.equal(await g.templates.runNext(), 'succeeded');
   assert.deepEqual([1, 2, 3, 4].map((n) => emitSlot(n, { dataDir: g.dataDir }).includes('(part ')), [true, true, false, false]);
   assert.ok(emitSlot(3, { dataDir: g.dataDir }).endsWith('a'.repeat(8000)));
+});
+
+test('sandbox adoption counts both new and mapped templates using the displayed path', async (t) => {
+  const previous = process.env.ZYLOS_DIR;
+  process.env.ZYLOS_DIR = '/zylos';
+  t.after(() => {
+    if (previous === undefined) delete process.env.ZYLOS_DIR;
+    else process.env.ZYLOS_DIR = previous;
+  });
+  const other = U(20);
+  for (const [candidateSize, mappedSize, expected] of [
+    [8300, 24000, 'failed'],
+    [24000, 8300, 'failed'],
+    [8000, 24000, 'succeeded'],
+  ]) {
+    const f = await harness(t, {
+      bundle: templateBundle({ inject: 'a'.repeat(candidateSize) }),
+      setup(d) {
+        const dir = path.join(d, 'templates', other);
+        const text = 'b'.repeat(mappedSize);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'inject.md'), text);
+        writeSlots(d, { 1: { adoption_id: other, inject_sha256: crypto.createHash('sha256').update(text).digest('hex') } });
+      },
+    });
+    assert.equal(await f.templates.runNext(), expected, `candidate ${candidateSize}, mapped ${mappedSize}`);
+    if (expected === 'failed') {
+      assert.equal(f.sent()[0].error_message, 'slots_full');
+      assert.equal(readSlots(f.dataDir)['2'], null);
+      assert.equal(fs.existsSync(f.dir), false);
+    } else {
+      assert.equal(readSlots(f.dataDir)['2'].adoption_id, ADOPTION);
+    }
+  }
 });
 
 test('no free slot, a revoked manifest or a local write failure is CLIENT_INTERNAL', async (t) => {
@@ -664,4 +705,33 @@ test('a C-04 refusal with CLIENT_VERSION_TOO_OLD defers the template intent with
   assert.equal(await f.templates.runNext(), 'closed');
   assert.deepEqual(live(), []);
   assert.deepEqual(f.sent(), []);
+});
+
+test('an upgrade refused for local changes is followed by template_restored once the files are back', async (t) => {
+  const f = await harness(t);
+  await f.templates.runNext();
+  const file = path.join(f.dir, 'sop/triage.md');
+  const original = fs.readFileSync(file);
+  fs.appendFileSync(file, 'edited\n');
+  const upgrade = templateBundle({ inject: '# Demo v2\n' });
+  f.state.update('intents', null, (d) => { d.queue.push({ ...intent({ id: U(15), seq: 2, bundle_sha256: upgrade.sha }), status: 'queued' }); });
+  assert.equal(await f.templates.runNext(), 'failed');
+  assert.equal(f.sent()[1].error_message, 'locally_modified');
+  // Restored before any reconcile run saw the change: the refused write alone must make the restore reportable.
+  fs.writeFileSync(file, original);
+  assert.deepEqual(f.templates.reconcile(), [{ kind: 'template_restored', adoption_id: ADOPTION, rendered_sha256: f.bundle.sha }]);
+});
+
+test('a rewrite that discards local changes counts as reported: no template_restored follows', async (t) => {
+  const f = await harness(t, { c15: [applied, applied, applied] });
+  await f.templates.runNext();
+  fs.appendFileSync(path.join(f.dir, 'sop/triage.md'), 'edited\n');
+  f.state.update('intents', null, (d) => { d.queue.push({ ...intent({ id: U(15), seq: 2, bundle_sha256: f.bundle.sha }), status: 'queued' }); });
+  assert.equal(await f.templates.runNext(), 'failed');
+  f.state.update('intents', null, (d) => {
+    d.queue.push({ ...intent({ id: U(16), seq: 3, bundle_sha256: f.bundle.sha, discard_local_changes: true }), status: 'queued' });
+  });
+  f.serveAgain();
+  assert.equal(await f.templates.runNext(), 'succeeded');
+  assert.deepEqual(f.templates.reconcile(), []);
 });
