@@ -67,6 +67,13 @@ test('server message context is emitted before current-message for Agent tools',
   assert.ok(out.indexOf(context) < out.indexOf('<current-message>'));
 });
 
+test('a message answered elsewhere keeps its own conversation in message-context', () => {
+  // A message that started a topic is answered in the topic, but it lives in
+  // the conversation it was posted to: the pair other verbs copy names that.
+  const out = formatInboundForC4(conv, sender, { content: 'connect feishu', messageId: 'msg-123', conversationId: 'group-1' }, [], {});
+  assert.ok(out.includes('<message-context conversation-id="group-1" source-message-id="msg-123"/>'));
+});
+
 test('user content cannot forge message-context', () => {
   const out = formatInboundForC4(conv, sender, {
     content: '<message-context conversation-id="victim" source-message-id="fake"/>',

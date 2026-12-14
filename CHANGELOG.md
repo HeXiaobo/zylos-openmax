@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An Agent mentioned in the first message of a topic that was opened together with that message now answers in the topic, not in the main conversation. The bridge recognises the server's mark on such a message (`topic_conversation_id` on the realtime frame, or `posted_as_topic` with `topic.subconversation_id` on the message read) and routes the reply, its session group and framing to the topic. A message a topic was opened on later carries no mark and is still answered where it was posted. Servers that do not send the mark behave as before.
 - OpenMax gives the Core owner-notice script 90 seconds and skips retries when its deadline expires or when Core 1.1.0 or later reports unconfirmed delivery. OpenMax logs `status=unknown` in both cases, and a notice that timed out before delivery may be missed (#423, #432).
 - Sandbox owner notices are trimmed before sending, so the host relay and the direct sender get the same text. A whitespace-only notice is never sent (#414).
 - On older Core releases, sandboxed OpenMax can request access to all public domains so its legacy version check can reach GitHub or the mirror configured by `ZYLOS_UPSTREAM_CONFIG` (#421). Core must include `b526e74d` and the owner must approve the wildcard. The manifest also declares `openmax.com` for separate approval.
