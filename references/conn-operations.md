@@ -1384,6 +1384,14 @@ New `conn.invoke` params:
    `confirm`, `required: true`, `allow_other: false`, options `确认执行` /
    `取消` — and `meta`) and `instruction`. Put all writes of one task in one
    call, so they go on one card.
+   It also returns `operator` `{member_id, name, line}`: who performs the
+   actions (the requester; display name from `GET /members/{id}`, else the
+   member id; on external IM the chat sender name). `line` is
+   `操作人：<name>` (control characters removed, name capped at 64
+   characters). The card's `summary` comes prefilled with that line: keep it
+   verbatim (text may follow it). A `connector.write_confirm` card whose
+   `summary` lacks `操作人：` is refused before it is posted. On external IM
+   (no card) state the same line in the chat.
    The params of the actions that need confirmation are stored on this host
    by digest, in ONE place: `confirm-params.json` beside
    `pending-questions.json` (mode 0600, compact JSON). The card record keeps
@@ -1435,8 +1443,10 @@ New `conn.invoke` params:
    options `继续执行` / `取消`.
 2. **Send the card**, as a `[CARD]` through the reply command (see
    comm-operations.md "Asking a question you intend to act on"). Copy `kind`,
-   `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. Add a
-   `title`, `summary` and `blocks` listing every action in plain words; put
+   `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. Keep
+   the prefilled `summary` line `操作人：<name>` verbatim (you may add text
+   after it; a summary without it is refused). Add a `title` and `blocks`
+   listing every action in plain words; put
    any outside effect (e.g. an invoice email to the customer) in its own
    quote block. The card is a one-question form that only the requester can
    answer: in a group, other members see it greyed out with

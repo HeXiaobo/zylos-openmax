@@ -61,5 +61,12 @@
     "file": "references/conn-guardrails.md",
     "text": "6. If any `conn.invoke` result in the task carried a `confirmation` field (on + in scope, reads included, or an `[IRREVERSIBLE]` action), end the task with a **connector operation receipt** (template in `references/conn-operations.md`), last line 「本回执由 Agent 按规则上报，不是平台审计记录。」 Without that field, add no receipt.",
     "why": "OPENM-1668 (owner decision 2026-12-11, plan v0.3): no tap deadline and no expiry notice for web confirmation cards; a stale (>30 min) tap is re-confirmed; steps renumbered after the new stale step."
+  },
+  {
+    "rule": "R-295",
+    "old": "883290506af8",
+    "file": "references/conn-guardrails.md",
+    "text": "2. Send ONE `[CARD]` exactly as its `instruction` says: its `card.kind` / `askedOf` / `answerers` / `fields` / `meta`, unchanged, and its prefilled `summary` line `操作人：<name>` kept verbatim (text may follow; a card without it is refused), plus a title and a body listing each action. It is a one-question form only the requester can answer (in a group, others cannot submit it). End the turn. Do not poll.",
+    "why": "PR #461 (TikTok Shop CB INT acceptance C7/C11): the write-confirm card's summary is prefilled with the operator line 操作人：<name>, which must be kept (a card without it is refused)."
   }
 ]
