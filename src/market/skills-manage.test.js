@@ -419,50 +419,23 @@ test('a failing new-session request never fails the disable or uninstall; the lo
   assert.deepEqual(h.state.read('installs', {}), {});
 });
 
-test('a revoked enabled skill asks for a new session once; a revoked disabled one does not', async (t) => {
-  const h = await skillHarness(t);
-  const changes = [];
-  const s = h.make(h.state, { onSkillsChanged: (c) => changes.push(c) });
-  await h.queue(['install', 1]);
-  assert.deepEqual(await s.runRound(), ['succeeded']);
-  h.state.write('revoked', { skill_version_id: [VID(1)] });
-  assert.equal(s.enforceRevocations(), 1);
-  assert.equal(fs.existsSync(h.target), false);
-  assert.deepEqual(changes.map((c) => [c.skillId, c.op]), [[SKILL, 'revoke']]);
-  assert.equal(changes[0].at, new Date(h.clock.t).toISOString());
-  assert.equal(s.enforceRevocations(), 0);
-  assert.equal(changes.length, 1, 'a second sweep moves nothing and asks for nothing');
-
-  // Revoked while disabled: nothing leaves the skills directory.
-  assert.equal(await s.uninstall(SKILL), 'done');
-  h.state.write('revoked', {});
-  await h.queue(['install', 1]);
-  assert.deepEqual(await s.runRound(), ['succeeded']);
-  assert.equal(await s.setEnabled(SKILL, false), 'done');
-  assert.deepEqual(changes.map((c) => c.op), ['revoke', 'disable']);
-  h.state.write('revoked', { skill_version_id: [VID(1)] });
-  assert.equal(s.enforceRevocations(), 1);
-  assert.equal(h.state.read('installs', {})[SKILL].state, 'revoked_disabled');
-  assert.deepEqual(changes.map((c) => c.op), ['revoke', 'disable']);
-});
-
 test('a revoked skill whose copy already left the skills directory but whose record still says enabled asks for a new session', async (t) => {
   const h = await skillHarness(t);
   const changes = [];
   const s = h.make(h.state, { onSkillsChanged: (c) => changes.push(c) });
   await h.queue(['install', 1]);
   assert.deepEqual(await s.runRound(), ['succeeded']);
-  // A crash after the move and before the request: the copy is gone, the record was not updated.
+  // A crash after the copy was removed and before the record was: the copy is gone, the record still says enabled.
   fs.rmSync(h.target, { recursive: true, force: true });
   h.state.write('revoked', { skill_version_id: [VID(1)] });
   assert.equal(s.enforceRevocations(), 1);
-  assert.equal(h.state.read('installs', {})[SKILL].state, 'revoked_disabled');
+  assert.deepEqual(h.state.read('installs', {}), {});
   assert.deepEqual(changes.map((c) => [c.skillId, c.op]), [[SKILL, 'revoke']]);
   assert.equal(s.enforceRevocations(), 0);
   assert.equal(changes.length, 1);
 });
 
-test('a failing new-session request never stops a revocation: the copy is quarantined and the record revoked', async (t) => {
+test('a failing new-session request never stops a revocation: the skill is uninstalled and reported', async (t) => {
   const h = await skillHarness(t);
   const s = h.make(h.state, { onSkillsChanged: () => { throw new Error('state locked'); } });
   await h.queue(['install', 1]);
@@ -470,9 +443,11 @@ test('a failing new-session request never stops a revocation: the copy is quaran
   h.state.write('revoked', { skill_version_id: [VID(1)] });
   assert.equal(s.enforceRevocations(), 1);
   assert.equal(fs.existsSync(h.target), false);
-  assert.deepEqual(quarantined(h), { [`1-${VID(1)}`]: 1 });
-  assert.equal(h.state.read('installs', {})[SKILL].state, 'revoked_disabled');
+  assert.deepEqual(quarantined(h), {});
+  assert.deepEqual(h.state.read('installs', {}), {});
   assert.match(h.lines.join('\n'), /revoke of skill .*: new session not asked for \(state locked\)/);
+  await s.runRound();
+  assert.deepEqual(h.sent(':uninstall').map((r) => r.json.reason), ['revoked']);
 });
 
 test('an uninstall that fails locally asks for no new session; the failure surfaces as before and a later success asks once', async (t) => {
