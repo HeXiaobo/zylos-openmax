@@ -55,7 +55,7 @@ import {
 import { workflowRefOf } from './lib/wf-context.js';
 import { genericAgentContextItems } from './lib/message-context.js';
 import { answerDepthOf } from './lib/answer-depth.js';
-import { quoteExcerptOf, quotedMessageText } from './lib/quote-excerpt.js';
+import { quoteExcerptOf, quoteItemsOf, quotedMessageText } from './lib/quote-excerpt.js';
 import { chatHistoryOf, isChatHistory, FORWARDED_CONVERSATION } from './lib/forwarded.js';
 import { formatStructuredForModel } from './lib/structured-body.js';
 import { isSiblingAgentSender } from './lib/dm-access.js';
@@ -1490,6 +1490,8 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
         // <group-context>'s place.
         subConversation: !!sub,
         quotedExcerpt: quoteExcerptOf(msg, quotedMsgId),
+        // Every quote and note (multi-quote); [] for the one-quote shape.
+        quoteItems: quoteItemsOf(msg, quotedMsgId),
         chatHistory: chatHistoryOf(msg),
         orgId: orgConfig.org_id, orgName: orgConfig.org_name,
         receipt: receiptFacts(msg),

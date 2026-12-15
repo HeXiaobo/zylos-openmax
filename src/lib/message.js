@@ -207,6 +207,66 @@ function senderAttr(v) {
   return escapeXml(senderText(v));
 }
 
+// A quote attribute value: one line, no quotes or angle brackets, no
+// control / format characters, so it stays inside its own quotes.
+function quoteAttr(v) {
+  return String(v).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>"]/gu, '').trim();
+}
+
+// Byte cap of the <quotes> block (10 quotes of 1,000 + 500 code points fit
+// well below it); quotes that do not fit are left out and counted.
+export const QUOTES_MAX_BYTES = 24 * 1024;
+
+/**
+ * <quotes>: every quote attached to the message (quoteItemsOf), in order.
+ * Text and notes are written by the quoting client: escaped, later lines
+ * indented, and never framed as instructions. `from` (the quoted author) is
+ * set only on the parent_id quote and only when its excerpt is found in the
+ * fetched parent text — the same check <replying-to> applies; any other
+ * name is the client's `title`. A tombstone shows only its number, id and
+ * note.
+ */
+function formatQuotes(items, quotedContent) {
+  if (!Array.isArray(items) || items.length === 0) return '';
+  const open = '<quotes>';
+  const close = '</quotes>';
+  // Room for the closing tag, the line breaks and a last omitted line.
+  let used = Buffer.byteLength(`${open}\n\n${close}<quote omitted="10"/>\n`, 'utf8');
+  const out = [];
+  let omitted = 0;
+  for (const it of items) {
+    if (omitted > 0) { omitted += 1; continue; }
+    let attrs = '';
+    if (it.n !== undefined) attrs += ` n="${quoteAttr(it.n)}"`;
+    attrs += ` source-kind="${quoteAttr(it.kind)}"`;
+    attrs += it.kind === 'chat-message' ? ` message-id="${quoteAttr(it.id)}"` : ` source-id="${quoteAttr(it.id)}"`;
+    const lines = [];
+    if (it.recalled) {
+      attrs += ' recalled="true"';
+    } else {
+      if (it.parent && quotedContent) {
+        const full = quotedContent.text || quotedContent.content || '';
+        const verified = verifiedExcerptText({ kind: 'excerpt', text: it.text }, full);
+        const from = quoteAttr(quotedContent.sender || quotedContent.senderName || '');
+        if (verified !== null && from) attrs += ` from="${from}"`;
+      }
+      if (it.title) attrs += ` title="${quoteAttr(it.title)}"`;
+      if (it.href) attrs += ` href="${quoteAttr(it.href)}"`;
+      if (it.truncated) attrs += ' truncated="true"';
+      lines.push(`<excerpt>${indentBreaks(escapeXml(it.text))}</excerpt>`);
+    }
+    if (it.note) lines.push(`<note>${indentBreaks(escapeXml(it.note))}</note>`);
+    const block = `<quote${attrs}>\n${lines.length ? `${lines.join('\n')}\n` : ''}</quote>`;
+    const n = Buffer.byteLength(block, 'utf8') + 1;
+    if (used + n > QUOTES_MAX_BYTES) { omitted = 1; continue; }
+    out.push(block);
+    used += n;
+  }
+  if (out.length === 0) return '';
+  if (omitted > 0) out.push(`<quote omitted="${omitted}"/>`);
+  return `${open}\n${out.join('\n')}\n${close}`;
+}
+
 // Same rule as delivery-session.js DELIVERY_SESSION_PATTERN (not imported:
 // delivery-session.js → session-group.js → this file would be a cycle).
 const DELIVERY_SESSION_NAME = /^svc-[a-z0-9][a-z0-9-]{0,47}$/;
@@ -284,7 +344,8 @@ export const UNAVAILABLE_ATTACHMENT = '[附件无法获取]';
  *                              systemSender: { memberId? } | undefined,
  *                              senderMember: { kind:'human'|'agent', memberId } | undefined,
  *                              deliverySession: string | undefined,
- *                              agentContext: items from genericAgentContextItems }
+ *                              agentContext: items from genericAgentContextItems,
+ *                              quoteItems: entries from quoteItemsOf }
  *                            `deliverySession` (set by the bridge only for a
  *                            rerouted System Member message, #372) renders
  *                            <delivery-context>.
@@ -306,7 +367,7 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   const {
     groupName, quotedContent, smartHint, orgId, orgName, receipt, systemSender,
     senderMember, preferredConnectors, preferredSkills, wfRef, answerDepth, quotedExcerpt, chatHistory, subConversation,
-    deliverySession, agentContext,
+    deliverySession, agentContext, quoteItems,
   } = opts;
 
   const name = sender?.displayName || sender?.display_name || sender?.id || 'unknown';
@@ -480,6 +541,9 @@ Before handling the current message, invoke the openmax skill and follow it. For
     const qtext = excerptText !== null ? indentBreaks(escapeXml(excerptText)) : escapeXml(fullText);
     parts.push(`<replying-to>\n[${qsender}]: ${qtext}\n</replying-to>\n\n`);
   }
+
+  const quotes = formatQuotes(quoteItems, quotedContent);
+  if (quotes) parts.push(`${quotes}\n\n`);
 
   if (smartHint) {
     parts.push(
