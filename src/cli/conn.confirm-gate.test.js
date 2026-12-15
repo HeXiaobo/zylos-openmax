@@ -533,7 +533,7 @@ test('tapped more than 30 min after the card was sent → stale_reconfirm_requir
 const runtimeOf = (home) => path.join(home, 'zylos/components/openmax/runtime');
 const paramsStoreOf = (home) => path.join(runtimeOf(home), 'confirm-params.json');
 // What the [CARD] / comm.ask send path records (it picks the params up by digest).
-function recordCard(home, id, card, { askedAt, tapAt, option = 'opt_1' } = {}) {
+function recordCard(home, id, card, { askedAt, tapAt, option = 'opt_1', extra = {} } = {}) {
   const file = path.join(runtimeOf(home), 'pending-questions.json');
   recordPendingQuestion({
     kind: card.kind, askedOf: card.askedOf, conversationId: 'conv-1', cardMessageId: id, interactionType: 'form',
@@ -542,6 +542,7 @@ function recordCard(home, id, card, { askedAt, tapAt, option = 'opt_1' } = {}) {
     // given without blocks is recorded like a card sent before that.
     ...(card.title !== undefined ? { title: card.title } : {}),
     ...(card.blocks !== undefined ? { summary: card.summary, blocks: card.blocks } : {}),
+    ...extra,
   }, { file });
   if (tapAt) {
     recordConfirmReceipt({
@@ -599,6 +600,7 @@ test('card tapped 3 days later → stale; confirm_actions returns the original p
     assert.equal(reprep.card.meta.reconfirmOf, 'm-old');
     // This original was recorded without its body (as before this version): the body lists the action summaries.
     assert.equal(reprep.reconfirm_of.body, 'rebuilt_from_actions');
+    assert.equal(reprep.reconfirm_of.reason, 'older_version');
     assert.deepEqual(reprep.card.blocks, [{ type: 'text', text: '写入 A1' }]);
     assert.equal(reprep.card.title, '再次确认');
     assert.match(reprep.instruction, /before its body was kept/);
@@ -641,6 +643,7 @@ test('OPENM-1668 #6: the re-confirmation card repeats the original title / summa
     assert.deepEqual(r.card.blocks, sent.blocks, 'the original body verbatim (仓库 line kept, stock not re-read)');
     assert.equal(r.card.meta.reconfirmOf, 'm-st');
     assert.equal(r.reconfirm_of.body, 'original');
+    assert.equal(r.reconfirm_of.reason, undefined);
     assert.match(r.instruction, /exactly as returned/);
     assert.match(r.instruction, /do not add, drop or change a block/);
     assert.match(r.instruction, /do not re-read the current state/);
@@ -655,6 +658,17 @@ test('OPENM-1668 #6: the re-confirmation card repeats the original title / summa
     const noBlocks = { ...r.card, conversationId };
     delete noBlocks.blocks;
     assert.match((await runComm(home, 'comm.ask', noBlocks)).stderr, /blocks must be exactly/);
+    // A title or summary carrying the current state is refused too.
+    assert.match((await runComm(home, 'comm.ask', { ...r.card, conversationId, title: '再次确认：当前库存 20' })).stderr, /title must be exactly \\?"再次确认：修改库存/);
+    assert.match((await runComm(home, 'comm.ask', { ...r.card, conversationId, summary: `${sent.summary}\n当前库存 20` })).stderr, /summary must be exactly the original card's summary/);
+    // Leaving meta.reconfirmOf out does not skip the checks: 继续执行 / 取消 needs it.
+    const { reconfirmOf: _ref, ...metaNoRef } = r.card.meta;
+    const noRef = await runComm(home, 'comm.ask', { ...r.card, conversationId, meta: metaNoRef, blocks: [{ type: 'text', text: 'SKU-1 当前库存 20' }] });
+    assert.equal(noRef.code, 1);
+    assert.match(noRef.stderr, /needs meta\.reconfirmOf/);
+    // Other actions on a re-confirmation card are refused.
+    const otherActions = { ...r.card.meta, actions: [{ ...r.card.meta.actions[0], digest: `sha256:${'0'.repeat(64)}` }] };
+    assert.match((await runComm(home, 'comm.ask', { ...r.card, conversationId, meta: otherActions })).stderr, /meta\.actions must be the actions of card m-st/);
     // Verbatim (keys in another order are the same blocks) passes the shape check (the post then fails: no server).
     const same = { ...r.card, conversationId, blocks: sent.blocks.map((b) => ({ text: b.text, type: b.type })) };
     const ok = await runComm(home, 'comm.ask', same);
@@ -666,6 +680,15 @@ test('OPENM-1668 #6: the re-confirmation card repeats the original title / summa
     assert.equal(r2.card.title, '再次确认：修改库存');
     assert.deepEqual(r2.card.blocks, sent.blocks);
     assert.equal(r2.card.meta.reconfirmOf, 'm-st2');
+
+    // An original whose body was over the cap (not kept): the actions' summaries, and the instruction says why.
+    recordCard(home, 'm-big', { ...prep.card, title: '确认发送邮件' }, { askedAt: minAgo(90), tapAt: minAgo(1), extra: { bodyOmitted: 'too_large' } });
+    const rb = JSON.parse((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-big' }, url)).stdout);
+    assert.equal(rb.reconfirm_of.body, 'rebuilt_from_actions');
+    assert.equal(rb.reconfirm_of.reason, 'too_large');
+    assert.deepEqual(rb.card.blocks, [{ type: 'text', text: 'SKU-1 库存 10 → 20' }]);
+    assert.match(rb.instruction, /larger than 64 KB, so it was not kept/);
+    assert.doesNotMatch(rb.instruction, /before its body was kept/);
   });
 });
 

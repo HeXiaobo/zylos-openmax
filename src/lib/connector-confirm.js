@@ -283,12 +283,17 @@ export const CONFIRM_OPTION_KEYS = Object.freeze({ confirm: 'confirm', proceed: 
 export const CARD_TITLE_MAX = 200;
 
 /**
- * A pending confirmation card keeps its body (blocks) and summary when its
- * JSON is at most this many bytes, so a re-confirmation card can repeat it
- * verbatim (OPENM-1668 #6). A larger body is not stored; the re-confirmation
- * card then lists the actions' summaries instead.
+ * A pending confirmation card keeps its body (blocks) and summary when their
+ * JSON is at most this many UTF-8 bytes, so a re-confirmation card can repeat
+ * it verbatim (OPENM-1668 #6). It is cws-comm's limit for a whole card body
+ * (card.go CardMaxBodyBytes, 64 KB), so every card the platform accepted is
+ * kept: a re-confirmation card never drops a body the requester was shown
+ * (e.g. the quoted text of an email). A larger body (which the platform
+ * would have refused anyway) is not stored and the record says
+ * `bodyOmitted: "too_large"`; the re-confirmation card then lists the
+ * actions' summaries instead.
  */
-export const CONFIRM_CARD_BODY_MAX_BYTES = 16 * 1024;
+export const CONFIRM_CARD_BODY_MAX_BYTES = 64 * 1024;
 
 const AGAIN_PREFIXES = Object.freeze([...new Set(Object.values(CONFIRM_TEXTS).map((t) => t.again))]);
 
@@ -328,24 +333,36 @@ export function reconfirmFallbackBlocks(metaActions) {
 /**
  * The body a re-confirmation card of `original` (the pending record of the
  * stale card) must carry: its stored blocks, else the fallback built from its
- * meta.actions (also when the original body was empty). `stored` says which.
+ * meta.actions. `stored` says which; without the stored body, `reason` says
+ * why: `too_large` (over CONFIRM_CARD_BODY_MAX_BYTES, not kept),
+ * `empty_body` (the original card had no blocks) or `older_version` (sent
+ * before bodies were kept).
  */
 export function reconfirmBody(original) {
   const summary = typeof original?.summary === 'string' && original.summary ? original.summary : undefined;
   if (Array.isArray(original?.blocks) && original.blocks.length) {
     return { blocks: original.blocks, summary, stored: true };
   }
-  return { blocks: reconfirmFallbackBlocks(original?.meta?.actions), summary, stored: false };
+  const reason = original?.bodyOmitted === 'too_large' ? 'too_large' : Array.isArray(original?.blocks) ? 'empty_body' : 'older_version';
+  return { blocks: reconfirmFallbackBlocks(original?.meta?.actions), summary, stored: false, reason };
 }
+
+/** What the re-confirmation instruction says when the original body is not repeated (reconfirmBody `reason`). */
+export const RECONFIRM_FALLBACK_TEXT = Object.freeze({
+  too_large: `The original card's body was larger than ${CONFIRM_CARD_BODY_MAX_BYTES / 1024} KB, so it was not kept: the blocks list the actions' summaries instead; send them as they are.`,
+  empty_body: 'The original card had no body, so the blocks list the actions\' summaries; send them as they are.',
+  older_version: 'The original card was sent before its body was kept, so the blocks list the actions\' summaries instead; send them as they are.',
+});
 
 /**
  * What a pending record keeps of a connector.write_confirm card's body (the
- * form request `form`), or {} when the body is over CONFIRM_CARD_BODY_MAX_BYTES.
+ * form request `form`), or only `bodyOmitted: "too_large"` when the body is
+ * over CONFIRM_CARD_BODY_MAX_BYTES.
  */
 export function confirmCardBodyRecord(form) {
   const blocks = Array.isArray(form?.blocks) ? form.blocks : [];
   const body = { blocks, ...(typeof form?.summary === 'string' ? { summary: form.summary } : {}) };
-  return Buffer.byteLength(JSON.stringify(body), 'utf8') <= CONFIRM_CARD_BODY_MAX_BYTES ? body : {};
+  return Buffer.byteLength(JSON.stringify(body), 'utf8') <= CONFIRM_CARD_BODY_MAX_BYTES ? body : { bodyOmitted: 'too_large' };
 }
 
 /**
@@ -670,7 +687,8 @@ export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}
   const opts = Array.isArray(f.options) ? f.options : [];
   const sameOptions = ({ labels, keys }) => opts.length === labels.length
     && opts.every((o, i) => optionLabel(o) === labels[i] && (optionKey(o) === undefined || optionKey(o) === keys[i]));
-  if (!CONFIRM_OPTION_SETS.some(sameOptions)) {
+  const optionSet = CONFIRM_OPTION_SETS.find(sameOptions);
+  if (!optionSet) {
     return `fields[0].options must be exactly the two options conn.confirm_prepare returned, e.g. ${JSON.stringify(CONFIRM_OPTIONS)} (or ${JSON.stringify(RECONFIRM_OPTIONS)} on a re-confirmation card), in this order (index 0 confirms), keys "confirm" / "proceed" and "cancel" as returned — copy them unchanged`;
   }
   if (meta?.lang !== undefined && !CONFIRM_LANGS.includes(meta.lang)) {
@@ -688,17 +706,40 @@ export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}
     }
     if (!DIGEST_RE.test(a.digest)) return `meta.actions[${i}].digest must be the "sha256:<hex>" value conn.confirm_prepare returned`;
   }
-  if (meta?.reconfirmOf !== undefined) return reconfirmBodyProblem(meta.reconfirmOf, card, findRecord);
+  // 继续执行 / 取消 belongs to a re-confirmation card only, and a
+  // re-confirmation card only to it: either without the other is refused, so
+  // the original-body check below cannot be skipped by leaving meta.reconfirmOf out.
+  const reconfirmOptions = optionSet.keys[0] === CONFIRM_OPTION_KEYS.proceed;
+  if (reconfirmOptions && meta?.reconfirmOf === undefined) {
+    return 'the options 继续执行 / 取消 (proceed / cancel) are for a re-confirmation card only, which needs meta.reconfirmOf: '
+      + 'run conn.confirm_prepare {"reconfirmOf":"<card id>"} and send the card it returns unchanged (or, for a new card, the options 确认执行 / 取消 it returns without reconfirmOf)';
+  }
+  if (meta?.reconfirmOf !== undefined) {
+    if (!reconfirmOptions) {
+      return `a re-confirmation card (meta.reconfirmOf) must carry the options ${JSON.stringify(RECONFIRM_OPTIONS)} (or the same in its language) conn.confirm_prepare returned — copy them unchanged`;
+    }
+    return reconfirmCardProblem(meta, card, findRecord);
+  }
   return null;
 }
 
+// The fingerprint of a card action: which connection, which action, which params.
+const actionFingerprint = (a) => `${a?.connectionId}\u0000${a?.action}\u0000${a?.digest}`;
+
 /**
- * A re-confirmation card (meta.reconfirmOf) repeats the original card's body
- * verbatim (OPENM-1668 #6): its blocks must be exactly the ones
- * conn.confirm_prepare returned — the original card's stored blocks, or for
- * an original recorded without them, the blocks built from its actions.
+ * A re-confirmation card (meta.reconfirmOf) asks about the original card's
+ * actions with the original card's body (OPENM-1668 #6). Everything it shows
+ * is computed from the original's record, so all of it must be exactly what
+ * conn.confirm_prepare returned:
+ *   - meta.actions: the same set of actions (connection, action, params digest);
+ *   - title: reconfirmTitle(original title, meta.lang);
+ *   - summary: the original card's stored summary (when it was not stored,
+ *     the operator-line check above applies);
+ *   - blocks: the original card's stored blocks, or for an original without
+ *     them, the blocks built from its actions.
  */
-function reconfirmBodyProblem(reconfirmOf, card, findRecord) {
+function reconfirmCardProblem(meta, card, findRecord) {
+  const reconfirmOf = meta.reconfirmOf;
   if ((typeof reconfirmOf !== 'string' && typeof reconfirmOf !== 'number') || String(reconfirmOf).trim() === '') {
     return 'meta.reconfirmOf must be the original card\'s message id — copy meta from conn.confirm_prepare unchanged';
   }
@@ -706,11 +747,23 @@ function reconfirmBodyProblem(reconfirmOf, card, findRecord) {
   if (!original || original.kind !== CONNECTOR_CONFIRM_KIND) {
     return `meta.reconfirmOf: no local record of confirmation card ${reconfirmOf} — run conn.confirm_prepare again and send the card it returns`;
   }
-  const want = reconfirmBody(original).blocks;
-  const got = card.blocks !== undefined ? card.blocks : (typeof card.text === 'string' ? [{ type: 'text', text: card.text }] : []);
-  if (!sameJson(got, want)) {
-    return 'blocks must be exactly the blocks conn.confirm_prepare returned for this re-confirmation card (the original card\'s body): '
-      + 'send title, summary and blocks as returned — do not add, drop or change a block, and do not re-read the current state into it';
+  const want = [...new Set((Array.isArray(original.meta?.actions) ? original.meta.actions : []).map(actionFingerprint))].sort();
+  const got = [...new Set(meta.actions.map(actionFingerprint))].sort();
+  if (want.length !== got.length || want.some((x, i) => x !== got[i])) {
+    return `meta.actions must be the actions of card ${reconfirmOf} (same connections, actions and params digests) — copy meta from conn.confirm_prepare {"reconfirmOf":"${reconfirmOf}"} unchanged`;
+  }
+  const keep = 'send title, summary and blocks exactly as conn.confirm_prepare returned them — do not add, drop or change anything, and do not re-read the current state into the card';
+  const title = reconfirmTitle(original.title, meta.lang);
+  if (card.title !== title) {
+    return `title must be exactly ${JSON.stringify(title)} (the original card's title as a re-confirmation): ${keep}`;
+  }
+  const body = reconfirmBody(original);
+  if (body.summary !== undefined && card.summary !== body.summary) {
+    return `summary must be exactly the original card's summary conn.confirm_prepare returned: ${keep}`;
+  }
+  const blocks = card.blocks !== undefined ? card.blocks : (typeof card.text === 'string' ? [{ type: 'text', text: card.text }] : []);
+  if (!sameJson(blocks, body.blocks)) {
+    return `blocks must be exactly the blocks conn.confirm_prepare returned for this re-confirmation card (the original card's body): ${keep}`;
   }
   return null;
 }

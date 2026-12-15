@@ -1457,18 +1457,25 @@ New `conn.invoke` params:
    card's body: `title` 「再次确认：」 + the original title (a leading 「确认」
    taken off), the original `summary` and the original `blocks` verbatim,
    and `meta.reconfirmOf`. The send path keeps each confirmation card's
-   `summary` and `blocks` on its local record for this (up to 16 KB; same
-   retention and 200-card cap as the record). For a card sent before this
-   version (no body kept) the blocks list the actions' `summary` lines
-   instead, and `reconfirm_of.body` is `rebuilt_from_actions` (else
-   `original`).
+   `summary` and `blocks` on its local record for this (up to 64 KB, the
+   platform's own card body limit; same retention and 200-card cap as the
+   record). Without a kept body the blocks list the actions' `summary` lines
+   instead: `reconfirm_of.body` is `rebuilt_from_actions` (else `original`)
+   and `reconfirm_of.reason` says why — `older_version` (a card sent before
+   this version), `too_large` (a body over 64 KB is not kept) or
+   `empty_body`; the instruction says the same.
 2. **Send the card**, as a `[CARD]` through the reply command (see
    comm-operations.md "Asking a question you intend to act on"). Copy `kind`,
    `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. A
    re-confirmation card (`meta.reconfirmOf`) is sent exactly as returned,
    `title`, `summary` and `blocks` included: do not add, drop or change a
-   block and do not re-read the target's current state into it; a card whose
-   blocks differ from the original card's is refused. Otherwise keep
+   block and do not re-read the target's current state into it. The send
+   refuses a re-confirmation card whose `title` is not
+   「再次确认：」+ the original title, whose `summary` differs from the
+   original card's kept summary, whose `blocks` differ from the original
+   card's (or from the actions' summaries without a kept body), or whose
+   `meta.actions` are not the original card's; 继续执行 / 取消 without
+   `meta.reconfirmOf` is refused too. Otherwise keep
    the prefilled `summary` line `操作人：<name>` verbatim (you may add text
    after it; a summary without it is refused). Add a `title` and `blocks`
    listing every action in plain words; put

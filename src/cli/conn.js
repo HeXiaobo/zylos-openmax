@@ -33,7 +33,7 @@ import {
 } from '../lib/conn-effect.js';
 import {
   CONFIRM_CARD_STALE_MS, CONFIRM_DEFAULT_LANG, CONFIRM_LANGS, CONFIRM_OPTION_INDEX, confirmLang, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmActionsView, confirmPolicyLoosening, createExternalConfirmRecord,
-  confirmCardTemplate, confirmOperator, describeConfirmPolicy, reconfirmBody, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
+  confirmCardTemplate, confirmOperator, describeConfirmPolicy, reconfirmBody, RECONFIRM_FALLBACK_TEXT, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { askedOfList, findPendingQuestion, storeConfirmParamsForCards } from '../lib/pending-question.js';
@@ -2073,10 +2073,13 @@ async function runConfirmPrepare() {
     const then = `Then end the turn; after the requester submits ${answer} (whenever that is), run conn.confirm_actions {"card":"<card message id>"} and call conn.invoke for each action with confirmation=<card message id> and EXACTLY the params it returns.`;
     if (original) {
       res.instruction = 'Send ONE [CARD] with this card exactly as returned: kind / title / summary / blocks / askedOf / answerers / fields / meta. '
-        + 'The title, summary and blocks are the original card\'s: do not add, drop or change a block, do not rewrite the title or summary, and do not re-read the current state (stock, price, …) into the card; a card whose blocks differ is refused. '
-        + (body.stored ? '' : 'The original card was sent before its body was kept, so the blocks list the actions\' summaries instead; send them as they are. ')
+        + 'The title, summary and blocks are the original card\'s: do not add, drop or change a block, do not rewrite the title or summary, and do not re-read the current state (stock, price, …) into the card; a card whose title, summary or blocks differ is refused. '
+        + (body.stored ? '' : `${RECONFIRM_FALLBACK_TEXT[body.reason]} `)
         + then;
-      res.reconfirm_of = { card: String(original.cardMessageId), sent_at: original.askedAt, body: body.stored ? 'original' : 'rebuilt_from_actions' };
+      res.reconfirm_of = {
+        card: String(original.cardMessageId), sent_at: original.askedAt,
+        body: body.stored ? 'original' : 'rebuilt_from_actions', ...(body.stored ? {} : { reason: body.reason }),
+      };
     } else {
       res.instruction = 'Send ONE [CARD] with this kind / askedOf / answerers (the requester) / fields / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
         + `The card's summary is prefilled with the operator line ${JSON.stringify(res.operator.line)}: keep it verbatim (you may add text after it); a card without it is refused. `
