@@ -1739,6 +1739,7 @@ test('wsb#1053 look-back: what could not be told counts only when it could touch
     // a path that cannot be seen: piped to xargs, or from a command substitution (Mia, PRD v0.3.49)
     ['find … | xargs python3', () => [toolRec('Bash', { command: 'find .claude/skills -name grab.py | xargs python3' })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
     ['python3 $(find …)', () => [toolRec('Bash', { command: 'python3 $(find .claude/skills -name grab.py)' })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
+    ['find … | xargs $(which python3)', () => [toolRec('Bash', { command: 'find .claude/skills/market--price-grab -name grab.py | xargs $(which python3)' })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
   ];
   for (const [label, mk, want] of cases) {
     const host = makeHost();
