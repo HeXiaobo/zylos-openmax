@@ -174,34 +174,36 @@ function attrValue(v) {
 }
 
 /**
- * A sender-written value rendered after `</current-message>`: an attachment's
- * file name or content type (#220). Everything after the closing tag sits on
- * one line of ` ---- image|file|artifact_id: <...>` segments that the reader
- * takes as this message's attachments, and the reader is a model, not a byte
- * parser: anything that looks like a segment counts. So a value the sender
- * chose is normalized before it is shown (Lucy note 560783 该-1):
+ * A sender-written value rendered next to attachment segments: an attachment's
+ * file name or content type (#220), after `</current-message>` or in a quoted
+ * message's `<replying-to>`. The reader is a model, not a byte parser, so the
+ * value is normalized before it is shown (Lucy note 560783 该-1):
  *   1. NFKC, so full-width forms (－ ： ＂ ＜) become the ASCII the rules below see;
- *   2. no control or format characters (Cc, Cf: line breaks, zero-width space,
- *      soft hyphen, direction marks) and no line / paragraph separators;
- *   3. every dash-like character (Pd, U+2212 minus, box-drawing U+2500–U+257F)
- *      is a `-`, and a run of them is one `-` (`my-file.png` keeps its `-`);
+ *   2. no control or format characters (Cc, Cf) and no line / paragraph separators;
+ *   3. dash-like characters (Pd, U+2212 minus, box-drawing U+2500–U+257F) are a
+ *      `-`, and a run of them is one `-` (`my-file.png` keeps its `-`);
  *   4. no double quotes, straight or curly (one ends the quoted value);
- *   5. no `:` and no colon look-alike (∶ ꞉ ː …), so no `image:` / `file:` /
- *      `artifact_id:` / `reply via:` can be spelled; letters that look like a
- *      dash (ー, 一) are left alone: they are text in real file names;
- *   6. `<` `>` escaped as everywhere else (escapeXml).
- * Only these fields need it: ids and local paths are ours (attachmentSaveName
- * keeps the extension to letters and digits).
+ *   5. `:` and the listed colon look-alikes become `_`; letters that look like a
+ *      dash (ー, 一) are left alone: they are text in real file names.
+ * This is best effort: the look-alike lists are not complete. The gate is the
+ * reader check in references/as-operations.md step 4 (an attachment is read
+ * only when it matches the message's attachments from the platform).
+ * senderAttr also escapes `<` `>` (escapeXml) after normalizing; senderText is
+ * for text escaped later as a whole (the quote block).
  */
-const SENDER_DROP = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}"\u201C\u201D\u201E\u201F\u2033\u2036]/gu;
-// `:` and the colon look-alikes NFKC leaves as they are (ː ˸ ։ ׃ ∶ ꞉ ︓; ﹕ ： are folded by NFKC, listed anyway)
-const SENDER_COLON = /[:\u02D0\u02F8\u0589\u05C3\u2236\uA789\uFE13\uFE55\uFF1A]/gu;
-const SENDER_DASH = /[\p{Pd}\u2212\u2500-\u257F]+/gu;
-function senderAttr(v) {
+// also tatweel (U+0640, a kashida: dropping it keeps Arabic names readable) and the quote look-alikes U+02BA, U+3003
+const SENDER_DROP = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}"“”„‟″‶ʺ〃ـ]/gu;
+// `:` and the colon look-alikes NFKC leaves as they are (ː ˸ ։ ׃ ∶ ꞉ ︓; ﹕ ： are folded by NFKC, listed anyway) (plus U+1361 U+205A U+1804 U+2982 U+A4FD U+0703)
+const SENDER_COLON = /[:ː˸։׃∶꞉︓﹕：፡⁚᠄⦂ꓽ܃]/gu;
+// dash-like: Pd, minus, box drawing, and U+23AF U+2796 U+2043 U+02D7 U+1173 U+31D0
+const SENDER_DASH = /[\p{Pd}−─-╿⎯➖⁃˗ᅳ㇐]+/gu;
+export function senderText(v) {
   if (v === undefined || v === null) return '';
-  const s = String(v).normalize('NFKC').replace(SENDER_DROP, '').replace(SENDER_DASH, '-')
+  return String(v).normalize('NFKC').replace(SENDER_DROP, '').replace(SENDER_DASH, '-')
     .replace(SENDER_COLON, '_');
-  return escapeXml(s);
+}
+function senderAttr(v) {
+  return escapeXml(senderText(v));
 }
 
 // Same rule as delivery-session.js DELIVERY_SESSION_PATTERN (not imported:

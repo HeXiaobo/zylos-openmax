@@ -17,12 +17,21 @@ import { downloadMedia } from '../cli/as.js';
 // its tail into the path; anything else saves without an extension.
 const SAFE_EXT = /^\.[A-Za-z0-9]{1,16}$/;
 
+// An artifact id as the platform issues it (UUIDs today). The id is written
+// into the saved path and the envelope, so anything else is not fetched:
+// fail closed, the attachment shows as unavailable (#220).
+const SAFE_ARTIFACT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+export function isSafeArtifactId(id) {
+  return typeof id === 'string' && SAFE_ARTIFACT_ID.test(id);
+}
+
 export function attachmentSaveName(artifactId, fileName) {
   const ext = typeof fileName === 'string' ? path.extname(fileName) : '';
   return artifactId + (SAFE_EXT.test(ext) ? ext : '');
 }
 
 export function downloadInboundAttachment(orgConfig, artifactId, fileName, { download = downloadMedia } = {}) {
+  if (!isSafeArtifactId(artifactId)) return Promise.reject(new Error('unexpected artifact id format'));
   return download(artifactId, attachmentSaveName(artifactId, fileName), orgConfig.org_id);
 }
 
@@ -41,7 +50,8 @@ export async function collectInboundMedia(orgConfig, attachments, { shouldDownlo
     const a = (att && typeof att === 'object') ? att : {};
     const attId = a.artifact_id;
     const attFileName = a.file_name;
-    if (!attId) {
+    if (!isSafeArtifactId(attId)) {
+      if (attId) warn('media skipped, unexpected artifact id format');
       mediaItems.push({ fileName: attFileName, contentType: a.content_type });
       continue;
     }
