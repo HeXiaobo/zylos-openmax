@@ -2005,7 +2005,8 @@ async function runConfirmPrepare() {
     actions: out,
     meta: { actions: metaActions },
   };
-  const operatorName = metaActions.length ? await memberDisplayName(orgId, requester) : null;
+  // External IM: the requester is an IM id, not a Workspace member, so /members would 404; the chat sender name is used below.
+  const operatorName = metaActions.length && !ext ? await memberDisplayName(orgId, requester) : null;
   if (metaActions.length) res.operator = confirmOperator(requester, operatorName);
   if (metaActions.length && ext) {
     let requestRow = null;
@@ -2017,9 +2018,9 @@ async function runConfirmPrepare() {
       id: rec.id, channel: rec.channel, endpoint: rec.endpoint, prepared_at: rec.askedAt,
       confirm_by: new Date(Date.parse(rec.askedAt) + CONNECTOR_CONFIRM_TTL_MS).toISOString(),
     };
-    // An external requester is often not a Workspace member: name them as the chat does.
-    if (!operatorName && rec.requesterSender) res.operator = confirmOperator(requester, rec.requesterSender);
-    res.instruction = `External IM: no card. In that chat (same thread), list each action in plain words, state the operator with this line verbatim: "${res.operator.line}", and ask the requester to reply to confirm. End the turn. `
+    // An external requester is not a Workspace member: name them as the chat does.
+    res.operator = confirmOperator(requester, rec.requesterSender);
+    res.instruction = `External IM: no card. In that chat (same thread), list each action in plain words, state the operator with this line verbatim: ${JSON.stringify(res.operator.line)}, and ask the requester to reply to confirm. End the turn. `
       + 'After they reply (within 30 minutes), call conn.invoke for each action with EXACTLY the same params and '
       + `confirmation={"external":true,"id":"${rec.id}","by":"<who replied>","at":"<when>","text":"<their exact reply>"}. `
       + `The requester's LATEST message in that chat / thread after this prepare must be exactly text (the current message only, not quoted or earlier text) and come from the request's sender (${rec.requesterSender}); `
@@ -2038,10 +2039,10 @@ async function runConfirmPrepare() {
       .map(({ x, i }) => ({ digest: x.digest, params: paramsOf[i], where: `actions[${i}]` })));
     // A one-question form only the requester can answer (OPENM-1667): in a
     // group, the platform refuses anyone else's submit and the card stays open.
-    res.card = confirmCardTemplate(requester, metaActions, original ? { reconfirm: { sentAt: original.askedAt } } : {});
+    res.card = confirmCardTemplate(requester, metaActions, { operatorLine: res.operator.line, ...(original ? { reconfirm: { sentAt: original.askedAt } } : {}) });
     const answer = original ? '继续执行' : '确认执行';
     res.instruction = 'Send ONE [CARD] with this kind / askedOf / answerers (the requester) / fields / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
-      + `The summary MUST include the operator line verbatim: "${res.operator.line}". `
+      + `The card's summary is prefilled with the operator line ${JSON.stringify(res.operator.line)}: keep it verbatim (you may add text after it); a card without it is refused. `
       + `Then end the turn; after the requester submits ${answer} (whenever that is), run conn.confirm_actions {"card":"<card message id>"} and call conn.invoke for each action with confirmation=<card message id> and EXACTLY the params it returns.`;
     if (original) res.reconfirm_of = { card: String(original.cardMessageId), sent_at: original.askedAt };
     if (refused.length) {

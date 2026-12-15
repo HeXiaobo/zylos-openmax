@@ -433,7 +433,7 @@ test('conn.confirm_prepare: a gated action without requesterMemberId → 400 req
   });
 });
 
-test('conn.confirm_prepare: the card instruction names the operator (requester display name, else member id); template unchanged', async () => {
+test('conn.confirm_prepare: the card instruction names the operator (requester display name, else member id); summary prefilled', async () => {
   const home = setupHome({ confirm: ALL_ON });
   const actions = [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: '写入 A1' }];
   await withServer(async (url) => {
@@ -442,7 +442,8 @@ test('conn.confirm_prepare: the card instruction names the operator (requester d
     const out = JSON.parse(r.stdout);
     assert.deepEqual(out.operator, { member_id: 'u-req', name: '林店主', line: '操作人：林店主' });
     assert.ok(out.instruction.includes('"操作人：林店主"'), out.instruction);
-    assert.deepEqual(Object.keys(out.card).sort(), ['answerers', 'askedOf', 'fields', 'kind', 'meta']);
+    assert.deepEqual(Object.keys(out.card).sort(), ['answerers', 'askedOf', 'fields', 'kind', 'meta', 'summary']);
+    assert.equal(out.card.summary, '操作人：林店主', 'the summary is prefilled with the operator line');
   }, { routes: { '/members/u-req': { display_name: '林店主' } } });
   await withServer(async (url) => {
     const r = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions }, url);

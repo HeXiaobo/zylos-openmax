@@ -1384,6 +1384,14 @@ New `conn.invoke` params:
    `confirm`, `required: true`, `allow_other: false`, options `确认执行` /
    `取消` — and `meta`) and `instruction`. Put all writes of one task in one
    call, so they go on one card.
+   It also returns `operator` `{member_id, name, line}`: who performs the
+   actions (the requester; display name from `GET /members/{id}`, else the
+   member id; on external IM the chat sender name). `line` is
+   `操作人：<name>` (control characters removed, name capped at 64
+   characters). The card's `summary` comes prefilled with that line: keep it
+   verbatim (text may follow it). A `connector.write_confirm` card whose
+   `summary` lacks `操作人：` is refused before it is posted. On external IM
+   (no card) state the same line in the chat.
    The params of the actions that need confirmation are stored on this host
    by digest, in ONE place: `confirm-params.json` beside
    `pending-questions.json` (mode 0600, compact JSON). The card record keeps

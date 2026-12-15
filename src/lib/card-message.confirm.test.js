@@ -28,7 +28,7 @@ const confirmCard = (extra = {}) => ({
   askedOf: 'u-req',
   answerers: ['u-req'],
   title: '请确认：Shopify 改价 1 个商品',
-  summary: '连接：Shopify · lin-store',
+  summary: '操作人：林店主\n连接：Shopify · lin-store',
   blocks: [{ type: 'markdown', text: '· 夏季亚麻衬衫 价格 ¥199.00 → ¥179.10' }],
   fields: [confirmField()],
   meta: { actions: [action()] },

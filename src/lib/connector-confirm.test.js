@@ -204,7 +204,7 @@ test('irreversible: confirmation_required names the marker; a valid card lets it
 
 test('confirmCardProblem: well-formed card passes; each broken field is named', () => {
   const field = (o = {}) => ({ key: 'confirm', label: 'Q', required: true, allow_other: false, options: CONFIRM_OPTIONS.map((label) => ({ label })), ...o });
-  const ok = { askedOf: 'u-req', meta: { actions: [A(P1)] }, card: { answerers: ['u-req'], fields: [field()] } };
+  const ok = { askedOf: 'u-req', meta: { actions: [A(P1)] }, card: { summary: '操作人：林店主\n改库存', answerers: ['u-req'], fields: [field()] } };
   const withField = (o) => ({ ...ok, card: { ...ok.card, fields: [field(o)] } });
   assert.equal(confirmCardProblem(ok), null);
   assert.equal(confirmCardProblem({ ...ok, interactionType: 'form' }), null);
@@ -214,6 +214,9 @@ test('confirmCardProblem: well-formed card passes; each broken field is named', 
   assert.match(confirmCardProblem({ ...ok, card: { ...ok.card, answerers: undefined } }), /answerers must be exactly/);
   assert.match(confirmCardProblem({ ...ok, card: { ...ok.card, answerers: ['u-2'] } }), /answerers must be exactly/);
   assert.match(confirmCardProblem({ ...ok, card: { ...ok.card, group: { id: 'g', index: 1, total: 2 } } }), /group/);
+  // INT acceptance C7/C11: the card itself names the operator.
+  assert.match(confirmCardProblem({ ...ok, card: { ...ok.card, summary: undefined } }), /summary must name the operator/);
+  assert.match(confirmCardProblem({ ...ok, card: { ...ok.card, summary: '改库存' } }), /summary must name the operator/);
   assert.match(confirmCardProblem(withField({ options: [{ label: '取消' }, { label: '确认执行' }] })), /options/);
   assert.match(confirmCardProblem(withField({ options: [{ label: '确认执行' }] })), /options/);
   assert.match(confirmCardProblem(withField({ key: 'x' })), /key "confirm"/);
@@ -236,7 +239,8 @@ test('confirmCardProblem: well-formed card passes; each broken field is named', 
 });
 
 test('confirmCardTemplate: the card conn.confirm_prepare returns passes the shape check as is', () => {
-  const t = confirmCardTemplate('u-req', [A(P1)]);
+  const t = confirmCardTemplate('u-req', [A(P1)], { operatorLine: '操作人：林店主' });
+  assert.equal(t.summary, '操作人：林店主');
   const { kind, askedOf, meta, ...rest } = t;
   assert.equal(kind, CONNECTOR_CONFIRM_KIND);
   assert.deepEqual(t.answerers, ['u-req']);
@@ -248,6 +252,10 @@ test('confirmOperator: the card summary\'s 操作人 line names the requester, f
   assert.deepEqual(confirmOperator('u-req', ' 林店主 '), { member_id: 'u-req', name: '林店主', line: '操作人：林店主' });
   assert.deepEqual(confirmOperator('u-req', null), { member_id: 'u-req', name: 'u-req', line: '操作人：u-req' });
   assert.equal(confirmOperator('u-req', '  ').line, '操作人：u-req');
+  // A name cannot change the instruction's structure: control / line-separator
+  // characters become spaces and the name is capped at 64 characters.
+  assert.equal(confirmOperator('u-req', 'a"\n\r\tb\u2028c').name, 'a" b c');
+  assert.equal([...confirmOperator('u-req', '店'.repeat(100)).name].length, 64);
 });
 
 // --- gate ---------------------------------------------------------------------
@@ -888,7 +896,7 @@ test('tapped 3 days after the send → the tap is recorded (not expired); the ga
 });
 
 test('the re-confirmation card (继续执行 / 取消) passes the shape check; 继续执行 → the same params run; 取消 → nothing', () => {
-  const template = confirmCardTemplate('u-req', [A(P1)], { reconfirm: { sentAt: iso(T0) } });
+  const template = confirmCardTemplate('u-req', [A(P1)], { reconfirm: { sentAt: iso(T0) }, operatorLine: '操作人：林店主' });
   assert.deepEqual(template.fields[0].options.map((o) => o.label), [...RECONFIRM_OPTIONS]);
   assert.match(template.fields[0].label, /^这张卡发出已超过 30 分钟（发出时间 .+），是否仍按以下内容执行？$/);
   assert.equal(confirmCardProblem({ interactionType: 'form', askedOf: 'u-req', meta: template.meta, card: template }), null);

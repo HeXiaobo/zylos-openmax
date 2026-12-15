@@ -126,13 +126,15 @@ export function reconfirmFieldLabel(sentAt) {
 
 /**
  * The card conn.confirm_prepare returns for the Agent to send unchanged
- * (plus a title, summary and blocks). `reconfirm: {sentAt}` builds the
+ * (plus a title and blocks; the summary keeps `operatorLine`, which it is
+ * prefilled with, and may add text after it). `reconfirm: {sentAt}` builds the
  * re-confirmation card for a stale tap (OPENM-1668): the question names the
  * original card's send time and the options are 继续执行 / 取消.
  */
-export function confirmCardTemplate(requesterMemberId, metaActions, { reconfirm } = {}) {
+export function confirmCardTemplate(requesterMemberId, metaActions, { reconfirm, operatorLine } = {}) {
   return {
     kind: CONNECTOR_CONFIRM_KIND,
+    ...(operatorLine ? { summary: operatorLine } : {}),
     askedOf: requesterMemberId,
     answerers: [requesterMemberId],
     fields: [{
@@ -153,8 +155,22 @@ export function confirmCardTemplate(requesterMemberId, metaActions, { reconfirm 
  */
 export function confirmOperator(requesterMemberId, name) {
   const id = String(requesterMemberId || '');
-  const shown = (typeof name === 'string' && name.trim()) ? name.trim() : id;
-  return { member_id: id, name: shown, line: `操作人：${shown}` };
+  const clean = operatorNameText(name);
+  const shown = clean || id;
+  return { member_id: id, name: shown, line: `${CONFIRM_OPERATOR_PREFIX}${shown}` };
+}
+
+/** The marker every connector.write_confirm card summary must carry. */
+export const CONFIRM_OPERATOR_PREFIX = '操作人：';
+const OPERATOR_NAME_MAX = 64;
+
+// A display name goes into the agent's instruction and the card summary: drop
+// control / line-separator characters, collapse whitespace and cap the length
+// so a name cannot change the instruction's structure.
+function operatorNameText(name) {
+  if (typeof name !== 'string') return '';
+  const flat = name.replace(/[\p{Cc}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim();
+  return [...flat].slice(0, OPERATOR_NAME_MAX).join('');
 }
 
 /** What the agent tells the user when a card's parameters no longer match. */
@@ -374,6 +390,9 @@ export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}
     return `answerers must be exactly ["${asked}"] (the requester, the same member as askedOf), so no one else can answer the card`;
   }
   if (card.group !== undefined) return 'must not carry `group`: a confirmation is one card';
+  if (typeof card.summary !== 'string' || !card.summary.includes(CONFIRM_OPERATOR_PREFIX)) {
+    return `summary must name the operator with the line conn.confirm_prepare returns in \`operator.line\` ("${CONFIRM_OPERATOR_PREFIX}<name>")`;
+  }
   const fields = Array.isArray(card.fields) ? card.fields : [];
   const f = fields[0];
   if (fields.length !== 1 || !isObj(f) || f.key !== CONFIRM_FIELD_KEY) {
