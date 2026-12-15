@@ -837,7 +837,6 @@ them except `signed_request_redirected` nothing was sent; the CLI error carries
 | `CONNECT_SIGNING_NOT_ENABLED` | 422 | The local credential disagrees with the server: `conn.clear_cache` for that connection and retry once; report if it persists. |
 | `request_signing_unsupported_path` | 422 | `_download`, `request_spec` actions other than a single `multipart_form` or `media` upload, and the Meta page-token exchange are not supported on these connections yet. |
 | `request_signing_unsupported_auth` | 422 | The connection places its credential in the URL query, which cannot be combined with signing. Report it; do not retry. |
-| `request_signing_unsupported` | 501 | The server does not support signing yet (usually the platform is not upgraded yet). Tell the user; do not retry. |
 | `request_signing_expired` | 502 | The server returned an already-expired signature twice. This host's clock may be wrong; report it. |
 | `request_signing_invalid_response` | 502 | The server's signing answer was malformed. Report it; do not retry in a loop. |
 | `signed_request_redirected` | 502 | The request **was delivered** and the provider answered with a redirect (not followed for signed requests). Do **not** retry a write action — it may already have taken effect; check its result first. Report it. |
@@ -1083,7 +1082,6 @@ Errors (exit 1, JSON on stderr):
 | `file_not_regular` / `file_empty` | 400 | A directory/device, or a 0-byte file — pass a real file with content. |
 | `file_too_large` | 400 | Over 500MB — use a smaller file or a public https URL. |
 | `file_changed` | 409 | The file was replaced or shrank while being read — stop whatever changes it, then retry. |
-| `local_file_upload_unsupported` | 400 | This environment's server has no upload endpoint yet — pass a public direct https URL instead. |
 | `CONNECT_CONNECTION_NOT_FOUND` (or another server code) | 404 | The upload-slot call itself was refused — handle like the same error from execute. |
 | `CONNECT_FILE_UPLOAD_SLOT_UNAVAILABLE` | 503 | Upload temporarily unavailable on the server — retry later (not in a tight loop), or pass a public https URL. |
 | `CONNECT_FILE_UPLOAD_RATE_LIMITED` | 429 | Too many uploads for this connection / org — back off before trying again; do not retry in parallel. |

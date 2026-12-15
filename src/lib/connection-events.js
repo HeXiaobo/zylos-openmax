@@ -554,13 +554,11 @@ export function buildConnectionAuthorizedNotice(orgConfig, info = {}) {
 /**
  * The DM a POST /conversations/dm answered. cws-core answers
  * {conversation: {id, type, …}, created} (findOrCreateDMResult; the client only
- * strips the outer `data`), as comm.create_dm and auto-upgrade read it; a flat
- * {id} is still accepted.
+ * strips the outer `data`), as comm.create_dm and auto-upgrade read it.
  */
 function dmConversation(res) {
-  const conv = res?.conversation ?? res;
-  const id = conv?.id || conv?.conversation_id;
-  return { conv, id: id || undefined };
+  const conv = res?.conversation;
+  return { conv, id: conv?.id || undefined };
 }
 
 /**

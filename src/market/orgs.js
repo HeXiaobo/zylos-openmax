@@ -1,6 +1,5 @@
 export const SUSPENDED_PROBE_MS = 60 * 60 * 1000;
 export const REASON_SUSPENDED = 'member_suspended';
-export const REASON_DEPARTED = 'member_departed';
 
 export function membershipMessage(orgId, state, primary) {
   const where = primary ? `primary org ${orgId}` : `org ${orgId}`;

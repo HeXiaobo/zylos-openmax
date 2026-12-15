@@ -27,8 +27,6 @@ import path from 'node:path';
 
 import { evalTemplate, isMissing } from './request-spec/template.js';
 
-export const EFFECTS = Object.freeze(['read', 'write', 'outbound_message']);
-
 /**
  * Actions that send something to a third party, matched as a suffix of the
  * action name. Shopify has two: REST `shopify-draft-orders/send-invoice` and

@@ -29,8 +29,6 @@ export const ENV_FIELDS = [
 
 export const REQUIRED_ENV = ['COCO_BFF_URL', 'COCO_API_KEY', 'COCO_ORG_ID', 'COCO_MEMBER_ID'];
 
-export const SECRET_ENV = new Set(['COCO_API_KEY']);
-
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
 const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error']);
 

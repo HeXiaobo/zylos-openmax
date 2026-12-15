@@ -249,12 +249,6 @@ const CONFIRM_OPTION_SETS = Object.freeze(Object.values(CONFIRM_TEXTS)
  * The question's key and its fixed settings; its label is free text.
  */
 export const CONFIRM_FIELD_KEY = 'confirm';
-export const CONFIRM_FIELD_LABEL = CONFIRM_TEXTS.zh.question;
-
-/** The question of a re-confirmation card, naming when the original card was sent. */
-export function reconfirmFieldLabel(sentAt, lang) {
-  return reconfirmField(sentAt, lang).label;
-}
 
 // cws-comm caps a form field label at 80 characters (description 200, option
 // 64). Chinese keeps its one-line question with the send time, as before;

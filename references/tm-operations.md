@@ -90,7 +90,7 @@ When the CLI fails, it outputs `{"error":"...","status":<httpStatus>}` to stderr
 
 ### Issue (14 commands)
 
-The write path uses the flat path `/issues/{id}`, not `/projects/{pid}/issues/{id}`. Each state change is a semantic action with invariant validation and side effects; the generic `POST /issues/{id}/transition` and the old acceptance-rejection interface have been removed.
+The write path uses the flat path `/issues/{id}`, not `/projects/{pid}/issues/{id}`. Each state change is a semantic action with invariant validation and side effects.
 
 | Status | Command | Description | Parameters | Endpoint |
 | --- | --- | --- | --- | --- |

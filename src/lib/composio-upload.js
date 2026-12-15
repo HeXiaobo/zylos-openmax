@@ -434,14 +434,8 @@ export async function uploadOne(file, { action }, deps) {
   } catch (err) {
     // Any server error code (e.g. CONNECT_CONNECTION_NOT_FOUND,
     // CONNECT_FILE_UPLOAD_SLOT_UNAVAILABLE, CONNECT_FILE_UPLOAD_RATE_LIMITED)
-    // is surfaced on the error with its status. Only a 404 WITHOUT a code (the
-    // route does not exist on an older server) means local upload is unsupported.
+    // is surfaced on the error with its status.
     const code = errorBodyCode(err?.body);
-    if (err && err.status === 404 && !code) {
-      throw Object.assign(fail(400, 'local_file_upload_unsupported',
-        'local-file upload is not supported on this environment yet (the server has no files/upload-slot endpoint) — pass a public direct https URL for the file parameter instead'),
-      { cause: err });
-    }
     if (err && code) err.code = code;
     throw err;
   }

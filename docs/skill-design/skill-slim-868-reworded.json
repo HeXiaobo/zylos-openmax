@@ -68,5 +68,60 @@
     "file": "references/conn-guardrails.md",
     "text": "2. Send ONE `[CARD]` exactly as its `instruction` says: its `card.kind` / `askedOf` / `answerers` / `fields` / `meta`, unchanged, and its prefilled `summary` line `操作人：<name>` (in `lang`, e.g. `Operator: <name>`) kept verbatim (text may follow; a card without it is refused), plus a title and a body listing each action. It is a one-question form only the requester can answer (in a group, others cannot submit it). End the turn. Do not poll.",
     "why": "PR #461 (TikTok Shop CB INT acceptance C7/C11): the write-confirm card's summary is prefilled with the operator line 操作人：<name>, which must be kept (a card without it is refused); PR #464: confirmation card in the requester's language (lang)"
+  },
+  {
+    "rule": "R-114",
+    "old": "e751c20bc4cb",
+    "removed": true,
+    "why": "Cleanup 2026-12-16 (H6): cws-core always returns agent_name (null when unknown) and agent_deleted on usage rows; the \"older Core can omit them\" note is gone; the line's \"unknown Agents.\" start moved to the R-115 line"
+  },
+  {
+    "rule": "R-115",
+    "old": "ec53e38da8fb",
+    "file": "references/usage-operations.md",
+    "text": "unknown Agents. On 409, discard collected pages and restart the fixed",
+    "why": "Cleanup 2026-12-16 (H6): cws-core always returns agent_name (null when unknown) and agent_deleted on usage rows; the \"older Core can omit them\" note is gone: the 409 rule now follows \"unknown Agents.\" without the pointer"
+  },
+  {
+    "rule": "R-173",
+    "old": "94fc87e6d27e",
+    "file": "references/reply-cards.md",
+    "text": "- **A card in a conversation nothing routed you to** (a question you open yourself) is the same `[CARD]` body, sent through `c4-send.js` to that conversation's endpoint — see \"Session Groups and Sending\" below for which thread sends it. `comm.ask` / `comm.ask_card` (and `comm.send` / `comm.send_card`) are **deprecated**: they still send with a warning, will be removed in a later release, and leave no row in the C4 conversation log, so a card asked that way is invisible to the history Memory Sync reads. Do not use them.",
+    "why": "Cleanup 2026-12-16 (H7): the deprecated comm send verbs and legacy thread endpoints still work at 2.42.0 (CHANGELOG 2.36.0 deferred the refusal), so the text no longer names 2.36.0: deprecated, removed in a later release"
+  },
+  {
+    "rule": "R-257",
+    "old": "90c9f2898d93",
+    "file": "SKILL.md",
+    "text": "🔴 **Every message you send goes through `c4-send.js openmax '<endpoint>'`** — text, `[MEDIA:…]`, `[CARD]`, `[STRUCTURED]`. It records the message in C4 and checks which thread owns the conversation. `comm.send` / `comm.send_card` / `comm.ask` / `comm.ask_card` are deprecated and will be removed in a later release. The other `comm.*` commands (create a DM or group, history, members, `comm.answered`, `comm.pending`, …) are unchanged.",
+    "why": "Cleanup 2026-12-16 (H7): the deprecated comm send verbs and legacy thread endpoints still work at 2.42.0 (CHANGELOG 2.36.0 deferred the refusal), so the text no longer names 2.36.0: deprecated, removed in a later release (same line in references/session-groups.md; same length, SKILL.md body size unchanged)"
+  },
+  {
+    "rule": "R-270",
+    "old": "e91e53eae8e0",
+    "file": "references/session-groups.md",
+    "text": "- **Legacy thread endpoints** (`<id>|thread:…|parent:…`, `[OPENMAX THREAD]/…`, e.g. in an old scheduled task or a note) are sent to the leading conversation as an ordinary message, with a warning; they are deprecated and will be refused in a later release: OpenMax has no threads any more. Rewrite them to the conversation id.",
+    "why": "Cleanup 2026-12-16 (H7): the deprecated comm send verbs and legacy thread endpoints still work at 2.42.0 (CHANGELOG 2.36.0 deferred the refusal), so the text no longer names 2.36.0: deprecated, removed in a later release"
+  },
+  {
+    "rule": "R-585",
+    "old": "b6befae76495",
+    "file": "references/common-mistakes.md",
+    "text": "`kb.page_create` answered 404 with `code: \"KB_NOT_FOUND\"` means the knowledge base was deleted, doesn't exist or is no longer accessible to you (for example your access was revoked), and nothing was written. When you passed a parent folder, a 404 with another code can also mean the parent folder is gone; the KB CLI then adds `kbId` and a `hint` that asks you to run `kb.get {kbId}` first: 404 there means the knowledge base is gone or not accessible to you, otherwise only the parent folder is. A 404 without a cws-core error body is not this answer (it can come from a proxy or a wrong server URL); the `hint` then asks you to check with `kb.get {kbId}` before telling anyone the knowledge base is gone. A Project's or Issue's recorded KB can be deleted while the Project still points to it. When the knowledge base is gone or no longer accessible:",
+    "why": "Cleanup 2026-12-16 (H2): cws-core answers a page_create into a missing knowledge base with 404 KB_NOT_FOUND; the \"plain 404 from a cws-core without that code\" case and the CLI hint for it are gone"
+  },
+  {
+    "rule": "R-679",
+    "old": "36a025a0e9e2",
+    "file": "references/core-operations.md",
+    "text": "A page write into it answered 404 `KB_NOT_FOUND`",
+    "why": "Cleanup 2026-12-16 (H2): cws-core answers a page_create into a missing knowledge base with 404 KB_NOT_FOUND; the \"plain 404 from a cws-core without that code\" case and the CLI hint for it are gone"
+  },
+  {
+    "rule": "R-680",
+    "old": "faa9119cae22",
+    "file": "references/core-operations.md",
+    "text": "means that KB was deleted, doesn't exist or is no longer",
+    "why": "Cleanup 2026-12-16 (H2): cws-core answers a page_create into a missing knowledge base with 404 KB_NOT_FOUND; the \"plain 404 from a cws-core without that code\" case and the CLI hint for it are gone (line split kept so the next two rule lines stay verbatim)"
   }
 ]

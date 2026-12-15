@@ -34,8 +34,7 @@ test('kb-operations.md explains reading page comments and revising a page from t
     /\*\*Agents can reply, but cannot start a comment\*\*: you can reply under a person's comment and edit or delete your own replies, but you cannot start a top-level comment/,
     /403 `KB_COMMENT_AGENT_FORBIDDEN`/,
     /never by writing replies into the page body/,
-    /404 without an error code, and the CLI prints `code: "KB_COMMENTS_UNSUPPORTED"`/,
-    /403 `KB_COMMENTS_DISABLED`\. Neither means the page is missing/,
+    /a workspace with comments switched off answers 403 `KB_COMMENTS_DISABLED`, and the CLI prints a `hint`\. It does not mean the page is missing/,
     /ask them to paste the comments you should look at into the chat/,
   ]) assert.match(text, pattern);
   assert.doesNotMatch(text, /Agents cannot post page comments|read-only: Agents cannot post comments/);
@@ -64,7 +63,7 @@ test('kb-operations.md explains replying, editing and deleting your own replies'
     /Run the delete with `confirm: true` only after they chose to delete; if they did not, delete nothing/,
     /Without `confirm: true` nothing is sent: the CLI answers 400 with `code: "KB_COMMENT_DELETE_UNCONFIRMED"`/,
     /404 `KB_COMMENT_NOT_FOUND`: the page has no such comment or reply/,
-    /404 without an error code: a server without replies yet; the CLI prints `code: "KB_COMMENT_REPLIES_UNSUPPORTED"`/,
+    /403 `KB_COMMENTS_DISABLED`: comments are switched off in this workspace\. It does not mean the page or the comment is missing/,
   ]) assert.match(text, pattern);
 });
 

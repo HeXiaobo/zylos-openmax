@@ -4,7 +4,7 @@
 
 > The reply-form rule — **decide the form first: if what you need back is one of a few fixed options, ask it as a card; then the path: every message you send goes through `c4-send` — text as text, a card as `[CARD]{…}`, a structured message as `[STRUCTURED]{…}`** — lives in `SKILL.md` ("Replying: decide the FORM first, then the path", always loaded) with the details in [Reply Cards](reply-cards.md); which thread sends into which conversation is [Session Groups](session-groups.md). This Layer-3 doc covers the mechanics.
 >
-> 🔴 **`comm.send`, `comm.send_card`, `comm.ask` and `comm.ask_card` are deprecated.** They still send in openmax 2.35.x and print a warning; from 2.36.0 they refuse. They bypass C4 (no conversation-log row, no check of which thread owns the conversation). Their replacements: plain text or `[STRUCTURED]{…}` for `comm.send`, a display `[CARD]{…}` for `comm.send_card`, a question `[CARD]{…}` for `comm.ask` / `comm.ask_card` — all through `c4-send.js openmax '<endpoint>'`. Their parameters are documented below only as the payload fields of those bodies.
+> 🔴 **`comm.send`, `comm.send_card`, `comm.ask` and `comm.ask_card` are deprecated.** They still send and print a warning; they will be removed in a later release. They bypass C4 (no conversation-log row, no check of which thread owns the conversation). Their replacements: plain text or `[STRUCTURED]{…}` for `comm.send`, a display `[CARD]{…}` for `comm.send_card`, a question `[CARD]{…}` for `comm.ask` / `comm.ask_card` — all through `c4-send.js openmax '<endpoint>'`. Their parameters are documented below only as the payload fields of those bodies.
 
 **When to load this document**:
 
@@ -85,7 +85,7 @@ Manage group membership **after** creation. cws-core derives the caller from the
 
 | Status | Command | Description | Input | Real Endpoint |
 | --- | --- | --- | --- | --- |
-| ⚠️ deprecated | `comm.send` | Send a message (warning in 2.35.x, refused from 2.36.0) — use `c4-send` with text or `[STRUCTURED]{…}` | `{conversationId, content, type?, attachments?, replyTo?, clientMsgId?, mentions?, metadata?, fallback_text?, noRun?, sourceMessageId?}` | `POST /api/v1/conversations/{id}/messages` |
+| ⚠️ deprecated | `comm.send` | Send a message (deprecated: warns; will be removed in a later release) — use `c4-send` with text or `[STRUCTURED]{…}` | `{conversationId, content, type?, attachments?, replyTo?, clientMsgId?, mentions?, metadata?, fallback_text?, noRun?, sourceMessageId?}` | `POST /api/v1/conversations/{id}/messages` |
 | ✅ | `comm.get_messages` | Pull the historical message list (seq-based range) | `{conversationId, afterSeq?, beforeSeq?, limit?}` | `GET /api/v1/conversations/{id}/messages` |
 | ✅ | `comm.get_message` | Get details of a single message (expands content) | `{conversationId, messageId}` | `GET /api/v1/conversations/{id}/messages/{message_id}` |
 

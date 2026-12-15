@@ -11,8 +11,6 @@ const cliPath = fileURLToPath(new URL('./kb.js', import.meta.url));
 const PAGE = '66666666-6666-6666-6666-666666666666';
 const COMMENTS_URL = `/api/v1/pages/${PAGE}/comments`;
 
-const UNSUPPORTED_MESSAGE = 'This server does not support page comments yet (it has no page comments route), so no comments were read.';
-
 // A cws-core stand-in: `respond(req, url)` returns [status, payload, contentType?].
 async function withServer(t, respond) {
   const requests = [];
@@ -250,21 +248,6 @@ test('all: a server that does not move the cursor on is not followed in a loop',
   const stopped = await empty.run({ pageId: PAGE, all: true });
   assert.equal(stopped.code, 0, stopped.stderr);
   assert.equal(empty.requests.length, 1);
-});
-
-test('an older server without the comments route (404 without a code) is reported as not supported, not as a missing page', async t => {
-  for (const [payload, type] of [['404 page not found\n', 'text/plain'], [{ error: { status: 404, title: 'Not Found', detail: 'Not Found' } }]]) {
-    const { run } = await withServer(t, () => [404, payload, type]);
-    const out = await run({ pageId: PAGE, all: true });
-    assert.equal(out.code, 1);
-    const err = errorPayload(out.stderr);
-    assert.equal(err.error, UNSUPPORTED_MESSAGE);
-    assert.equal(err.status, 404);
-    assert.equal(err.code, 'KB_COMMENTS_UNSUPPORTED');
-    assert.match(err.hint, /This server does not support page comments yet/);
-    assert.match(err.hint, /The page itself is not missing: do not report it as not found and do not retry/);
-    assert.match(err.hint, /ask them to paste the comments you should look at into the chat/);
-  }
 });
 
 test('403 KB_COMMENTS_DISABLED says comments are switched off here, not that the page is missing', async t => {

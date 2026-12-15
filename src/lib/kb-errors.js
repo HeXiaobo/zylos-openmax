@@ -5,8 +5,7 @@
  * Since cws-kb !290, creating a page in a knowledge base that does not exist
  * or was deleted (trashed) is refused with NotFound; a knowledge base the
  * caller can no longer see (e.g. access revoked) answers the same. cws-core
- * answers it on `kb.page_create` as 404 `KB_NOT_FOUND` with `meta.kb_id`; a
- * cws-core without that code answers a plain 404 (`KB_ERROR`). Either way it is
+ * answers it on `kb.page_create` as 404 `KB_NOT_FOUND` with `meta.kb_id`. It is
  * an answer about the knowledge base, never "gateway not connected": the Agent
  * must stop writing there and ask the owner to restore its access, pick or
  * re-create a knowledge base, or update the project's / automation's knowledge
@@ -19,22 +18,17 @@
  * large before cws-core checked the page (a 413 without that code: a lower
  * transport cap or a proxy) each get a hint too.
  *
- * Reading page comments (`kb.page_comments`) on a server without them is not
- * "page not found": an older cws-core has no comments route and answers a
- * 404 without an error code (chi's "404 page not found"), and a workspace with
- * comments switched off answers 403 `KB_COMMENTS_DISABLED`. Both get a hint
- * that the server cannot show comments yet; the route-missing 404 also gets
- * the CLI's own code `KB_COMMENTS_UNSUPPORTED` and a message of its own (see
- * commentsRouteMissing). A 404 with a code is about the page itself.
+ * Reading page comments (`kb.page_comments`) in a workspace with comments
+ * switched off answers 403 `KB_COMMENTS_DISABLED`, which gets a hint that the
+ * comments cannot be shown there yet; it is not "page not found". A 404 from
+ * cws-core is about the page itself.
  *
  * Replying to a comment, editing or deleting one (`kb.page_comment_reply` /
  * `_edit` / `_delete`) adds: 404 `KB_COMMENT_NOT_FOUND` (the comment or reply
  * is not on the page, or a reply was named where a top-level comment is
  * needed), 403 `KB_COMMENT_NOT_AUTHOR` (only the author may edit or delete),
  * 403 `KB_COMMENT_AGENT_FORBIDDEN` (an Agent cannot start a top-level
- * comment), a 422 on the input, and a 404 without an error code: a server
- * without these routes, reported with the CLI's own code
- * `KB_COMMENT_REPLIES_UNSUPPORTED`. A delete without `confirm: true` is refused
+ * comment) and a 422 on the input. A delete without `confirm: true` is refused
  * before sending with the CLI's own code `KB_COMMENT_DELETE_UNCONFIRMED`
  * (deleteUnconfirmedError).
  *
@@ -50,16 +44,11 @@ export const KB_NOT_FOUND = 'KB_NOT_FOUND';
 export const KB_PAGE_CONTENT_TOO_LARGE = 'KB_PAGE_CONTENT_TOO_LARGE';
 export const KB_HTML_DISABLED = 'KB_HTML_DISABLED';
 export const KB_COMMENTS_DISABLED = 'KB_COMMENTS_DISABLED';
-// Not a cws-core code: the CLI's name for a server without the page comments
-// route (a 404 without an error code on kb.page_comments).
-export const KB_COMMENTS_UNSUPPORTED = 'KB_COMMENTS_UNSUPPORTED';
 export const KB_COMMENT_NOT_FOUND = 'KB_COMMENT_NOT_FOUND';
 export const KB_COMMENT_NOT_AUTHOR = 'KB_COMMENT_NOT_AUTHOR';
 export const KB_COMMENT_AGENT_FORBIDDEN = 'KB_COMMENT_AGENT_FORBIDDEN';
-// Not cws-core codes: the CLI's names for a server without the reply / edit /
-// delete routes (a 404 without an error code on those commands), and for a
-// delete refused before sending because it was not confirmed.
-export const KB_COMMENT_REPLIES_UNSUPPORTED = 'KB_COMMENT_REPLIES_UNSUPPORTED';
+// Not a cws-core code: the CLI's name for a delete refused before sending
+// because it was not confirmed.
 export const KB_COMMENT_DELETE_UNCONFIRMED = 'KB_COMMENT_DELETE_UNCONFIRMED';
 
 // The commands that write page comments (an Agent never starts a top-level one).
@@ -149,29 +138,13 @@ const TRANSPORT_TOO_LARGE_HINT = 'The server refused the request as too large be
   + '(its request size limit is below the 10 MiB page limit: a server without HTML page support, or a proxy). Nothing was written. '
   + 'Do not retry the same body: make the page smaller or split it, and tell the owner if a page of this size should fit.';
 
-// Message for the route-missing 404; the server's own text there is chi's
-// "404 page not found", which reads as if the KB page did not exist.
-export const COMMENTS_UNSUPPORTED_MESSAGE = 'This server does not support page comments yet (it has no page comments route), so no comments were read.';
-
 const COMMENTS_NOT_AVAILABLE = 'The page itself is not missing: do not report it as not found and do not retry. '
   + 'Tell the person you cannot read the page\'s comments here yet and ask them to paste the comments you should look at into the chat.';
 
-const COMMENTS_UNSUPPORTED_HINT = 'This server does not support page comments yet (an older server without the comments route), so no comments were read. '
-  + COMMENTS_NOT_AVAILABLE
-  + ' (If other KB commands also fail without a cws-core error body, it is a connection or configuration problem instead.)';
-
 const COMMENTS_DISABLED_HINT = 'Page comments are not switched on in this workspace yet, so no comments were read. ' + COMMENTS_NOT_AVAILABLE;
-
-// Message for the route-missing 404 on a reply / edit / delete (chi's "404
-// page not found" reads as if the KB page did not exist).
-export const COMMENT_WRITES_UNSUPPORTED_MESSAGE = 'This server does not support replying to, editing or deleting page comments yet (it has no route for it), so nothing was changed.';
 
 const COMMENT_WRITE_NOT_AVAILABLE = 'The page and the comment are not missing: do not report them as not found and do not retry. '
   + 'Answer the person in the chat instead.';
-
-const COMMENT_REPLIES_UNSUPPORTED_HINT = 'This server does not support replying to, editing or deleting page comments yet (an older server without these routes), so nothing was changed. '
-  + COMMENT_WRITE_NOT_AVAILABLE
-  + ' (If other KB commands also fail without a cws-core error body, it is a connection or configuration problem instead.)';
 
 const COMMENTS_DISABLED_WRITE_HINT = 'Page comments are not switched on in this workspace yet, so nothing was posted or changed. ' + COMMENT_WRITE_NOT_AVAILABLE;
 
@@ -223,17 +196,6 @@ function commentWriteHint(command, code, status) {
   }
 }
 
-function errorCode(err) {
-  const envelope = err?.body?.error && typeof err.body.error === 'object' ? err.body.error : null;
-  return str(envelope?.code);
-}
-
-// kb.page_comments answered 404 without a cws-core error code: the server has
-// no comments route (an older cws-core), not a missing page.
-export function commentsRouteMissing(err) {
-  return err?.status === 404 && !errorCode(err);
-}
-
 export function kbErrorDetails(command, params, err) {
   const envelope = err?.body?.error && typeof err.body.error === 'object' ? err.body.error : null;
   const code = str(envelope?.code);
@@ -242,16 +204,6 @@ export function kbErrorDetails(command, params, err) {
 
   if (code === KB_COMMENTS_DISABLED) {
     out.hint = COMMENT_WRITES.has(command) ? COMMENTS_DISABLED_WRITE_HINT : COMMENTS_DISABLED_HINT;
-    return out;
-  }
-  if (command === 'kb.page_comments' && commentsRouteMissing(err)) {
-    out.code = KB_COMMENTS_UNSUPPORTED;
-    out.hint = COMMENTS_UNSUPPORTED_HINT;
-    return out;
-  }
-  if (COMMENT_WRITES.has(command) && commentsRouteMissing(err)) {
-    out.code = KB_COMMENT_REPLIES_UNSUPPORTED;
-    out.hint = COMMENT_REPLIES_UNSUPPORTED_HINT;
     return out;
   }
   const commentHint = commentWriteHint(command, code, err?.status);
@@ -300,9 +252,10 @@ export function kbErrorDetails(command, params, err) {
   if (command === 'kb.page_create') {
     if (kbId) out.kbId = kbId;
     const parentId = str(params?.parentId) ?? str(params?.parentNodeId);
-    // Without a parent folder, cws-kb's NotFound can only be the knowledge
-    // base. With one, an older cws-core cannot say which is missing.
-    out.hint = parentId ? parentHint(kbId, parentId) : kbGoneHint(kbId);
+    // A missing knowledge base is KB_NOT_FOUND (above). With a parent folder,
+    // another 404 can be that folder, or a knowledge base cws-core could not
+    // read back.
+    if (parentId) out.hint = parentHint(kbId, parentId);
     return out;
   }
   if (command === 'kb.page_restore_trash') {

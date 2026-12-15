@@ -172,10 +172,10 @@ to resolve this uncertainty. Preserve the terminal-run safeguards below.
    preserve a verified existing output location; consult the bound Project only
    when no prior output location exists. An inaccessible recorded KB is a blocker,
    not permission to switch to another KB.
-   A `kb.page_create` into the recorded KB answered 404 `KB_NOT_FOUND` (or a
-   plain 404; the KB CLI adds `kbId` and `hint`) means that knowledge base was
-   deleted, does not exist or is no longer accessible to the Agent; the Project
-   can still point to a deleted KB.
+   A `kb.page_create` into the recorded KB answered 404 `KB_NOT_FOUND` (the KB
+   CLI adds `kbId` and `hint`) means that knowledge base was deleted, does not
+   exist or is no longer accessible to the Agent; the Project can still point to
+   a deleted KB.
    This is that blocker, not "gateway not connected" or a temporary outage: do
    not retry it or write elsewhere. Finish the run truthfully (`failed`, or
    `partial` only under step 4's rules) and say in the result that the knowledge

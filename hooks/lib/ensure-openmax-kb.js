@@ -159,6 +159,3 @@ export function ensureOpenmaxKb(deps = {}) {
     error(`[openmax] ⚠ ${FAQ_NAME} ensure failed unexpectedly (non-fatal): ${errDetail(e)}`);
   }
 }
-
-// Clearer alias for the new behavior; ensureOpenmaxKb stays the name callers import.
-export const ensureOpenmaxProductFaq = ensureOpenmaxKb;

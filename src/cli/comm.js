@@ -488,7 +488,7 @@ function withLocalMessageTimes(result) {
 }
 
 
-// The four send verbs are deprecated (2.35.x warns, 2.36.0 refuses): every
+// The four send verbs are deprecated (they warn; a later release removes them): every
 // send goes through c4-send, which records it in C4 and routes it to the
 // thread that owns the conversation. One line on stderr; stdout stays the
 // command's JSON.
@@ -499,7 +499,7 @@ const SEND_REPLACEMENT = {
   'comm.ask_card':  'c4-send.js openmax \'<endpoint>\' with [CARD]{…} (options, kind + askedOf)',
 };
 function warnDeprecatedSend(verb) {
-  console.error(`[comm] DEPRECATED: ${verb} is deprecated and will stop working in openmax 2.36.0 — `
+  console.error(`[comm] DEPRECATED: ${verb} is deprecated and will be removed in a later openmax release — `
     + `send with ${SEND_REPLACEMENT[verb]} (see SKILL.md "Session Groups and Sending")`);
 }
 
@@ -1137,7 +1137,7 @@ the conversation; see SKILL.md "Session Groups and Sending"):
   c4-send.js openmax '<endpoint>' '[STRUCTURED]{type?, content, mentions?, metadata?, fallback_text?}'
                                                                  # comm.send's body: explicit mentions, metadata,
                                                                  #   uploaded attachments; one message, never split
-  DEPRECATED (warning in 2.35.x, refused from 2.36.0): comm.send, comm.send_card, comm.ask, comm.ask_card
+  DEPRECATED (warns; will be removed in a later release): comm.send, comm.send_card, comm.ask, comm.ask_card
 
 Messages
   comm.send                 {conversationId, content, type?, attachments?, replyTo?, clientMsgId?, mentions?, metadata?, fallback_text?, noRun?, sourceMessageId?}

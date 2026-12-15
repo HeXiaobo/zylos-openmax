@@ -116,9 +116,7 @@ Present names to the user, not a table of bare UUIDs:
 
 An unresolved identity returns `agent_name: null, agent_deleted: false`; it is
 unknown, not proof of deletion or current membership. Ungrouped rows also use
-null/false, but represent aggregates rather than unknown Agents. Older Core
-deployments may omit both fields: preserve the row and use the unknown-name
-fallback instead of guessing deletion from a failed directory lookup. Name
+null/false, but represent aggregates rather than unknown Agents. Name
 lookup service failure is a query error, not an empty or zero-usage result.
 
 Keep `agent_identity_id` as the grouping/filter identity. Different Agents can
@@ -197,6 +195,5 @@ usage. Prefer returned `agent_name`; append `已删除` / `deleted` only when
 `agent_deleted` is explicitly true. Missing names use `Unknown Agent` plus
 `agent_identity_id`; a lookup miss is not proof of deletion. Keep unknown/deleted
 usage and distinguish same-name Agents by ID. Ungrouped rows are aggregates, not
-unknown Agents. Older Core deployments can omit the additive fields; see
-`references/usage-operations.md`. On 409, discard collected pages and restart the fixed
+unknown Agents. On 409, discard collected pages and restart the fixed
 query without its cursor. Report 503 as service/projection unavailable, never as zero usage.

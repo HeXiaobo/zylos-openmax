@@ -273,14 +273,6 @@ test('signing: another server code (e.g. NOT_AUTHORIZED 403) keeps its status an
   assert.equal(calls.length, 0);
 });
 
-test('signing: a sign route missing on an older server (404 without code) → request_signing_unsupported', async () => {
-  const { impl, calls } = fakeFetch();
-  const signer = fakeSigner([httpError(404, '', 'Not Found')]);
-  await assert.rejects(() => invoke({}, { fetchImpl: impl, signRequest: signer.fn }),
-    (e) => e.code === 'request_signing_unsupported' && e.status === 501);
-  assert.equal(calls.length, 0);
-});
-
 test('signing: a transient failure (503 / network) is retried once', async () => {
   const { impl, calls } = fakeFetch();
   const signer = fakeSigner([httpError(503, '', 'unavailable')]);

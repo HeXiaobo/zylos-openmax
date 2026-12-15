@@ -93,7 +93,7 @@ Org (organization, the scope unit)
 | ✅ | `kb.node_rename` | Change a node's display name | `{kbId, nodeId, name}` | `PATCH /api/v1/kbs/{kb_id}/tree/nodes/{node_id}/rename` |
 | ✅ | `kb.node_delete` | Delete a node (a folder must be empty first; page / file go through their respective trash → delete) | `{kbId, nodeId}` | `DELETE /api/v1/kbs/{kb_id}/tree/nodes/{node_id}` |
 
-Node ID form: `tn-{uuid}`. A Page indirectly creates its corresponding tree node via `kb.page_create`, not through folder_create.
+Node IDs are plain UUIDs. A Page indirectly creates its corresponding tree node via `kb.page_create`, not through folder_create.
 
 **⚠️ page_id ≠ node_id — when assembling a KB page link, the `?node=` parameter must use node_id, not page_id.** See the dedicated [Frontend Link Assembly](#frontend-link-assembly-agent-error-prone-must-read) section below.
 
@@ -101,17 +101,17 @@ Node ID form: `tn-{uuid}`. A Page indirectly creates its corresponding tree node
 
 | Status | Command | Description | Input | Real Endpoint |
 | --- | --- | --- | --- | --- |
-| ✅ | `kb.pages` | List pages (can filter by parent, paginated) | `{kbId, parentId?, cursor?, limit?, offset?}` | `GET /api/v1/pages` |
+| ✅ | `kb.pages` | List pages (paginated; there is no knowledge base or parent filter) | `{cursor?, limit?, offset?}` | `GET /api/v1/pages` |
 | ✅ | `kb.page_get` | Get page metadata (`format`, title, `current_revision_id`, …). With `includeBody: true` it also returns the current body exactly as stored (`body`) and the `revision_id` it belongs to; `saveTo` writes that body to a local file instead and prints `body_file` / `body_bytes` | `{pageId, includeBody?, saveTo?}` | `GET /api/v1/pages/{page_id}` (+ `GET /api/v1/pages/{page_id}/content` for the body) |
 | ✅ | `kb.page_create` | Create a page and return its page metadata, `node_id` and `read_url` (the page's reading link). `format`: `markdown` (default) / `plain_text` / `html`. Body inline (`body`) or from a local UTF-8 file (`bodyFile`; `-` reads stdin) | `{kbId, title, parentId?, format?, body? \| bodyFile?, message?}` | `POST /api/v1/kbs/{kb_id}/pages` |
 | ✅ | `kb.page_update` | Rename a page (title only; the body is written with `kb.page_content_write`, the parent is changed with `kb.node_move`) | `{pageId, title}` | `PATCH /api/v1/pages/{page_id}` |
-| ✅ | `kb.page_delete` | Permanent delete (physical delete); the page must first be in the `trashed` state, otherwise 404 | `{pageId}` | `DELETE /api/v1/pages/{page_id}` |
+| ✅ | `kb.page_delete` | Permanent delete (physical delete); the page must first be in the `trashed` state, otherwise 409 | `{pageId}` | `DELETE /api/v1/pages/{page_id}` |
 | ✅ | `kb.page_content` | Get the page's current body, exactly as stored, and its `revision_id`; `saveTo` writes the body to a local file | `{pageId, saveTo?}` | `GET /api/v1/pages/{page_id}/content` |
 | ✅ | `kb.page_content_write` | Replace the page body (a new revision; the format stays). Body inline (`body`) or from a local file (`bodyFile`; `-` reads stdin). Returns the new `revision_id`, `read_url` and `body_bytes` (the body itself is not echoed back); optional optimistic concurrency | `{pageId, body \| bodyFile, message?, baseRevisionId?, autoSave?}` | `PUT /api/v1/pages/{page_id}/content` |
 | ✅ | `kb.page_revisions` | List all revisions of a page | `{pageId, limit?, offset?}` | `GET /api/v1/pages/{page_id}/revisions` |
 | ✅ | `kb.page_revision` | Get the snapshot content of a specified revision; `saveTo` writes its body to a local file | `{pageId, revisionId, saveTo?}` | `GET /api/v1/pages/{page_id}/revisions/{rev_id}` |
-| ✅ | `kb.page_diff` | The diff between two revisions (unified format) | `{pageId, fromRevisionId, toRevisionId}` | `GET /api/v1/pages/{page_id}/diff` |
-| ✅ | `kb.page_restore` | Roll back page content to an old revision (status unchanged, **not** trash-restore); prints the new revision with `body_bytes`, not the body | `{pageId, revisionId}` | `POST /api/v1/pages/{page_id}/restore-version` |
+| ✅ | `kb.page_diff` | The diff between two revisions (unified format) | `{pageId, fromRevisionId, toRevisionId}` | `GET /api/v1/pages/{page_id}/revisions/diff` |
+| ✅ | `kb.page_restore` | Roll back page content to an old revision (status unchanged, **not** trash-restore); prints the new revision with `body_bytes`, not the body | `{pageId, revisionId}` | `POST /api/v1/pages/{page_id}/revisions/{revision_id}/restore` |
 | ✅ | `kb.page_trash` | Soft delete (status → `trashed`, goes to the recycle bin) | `{pageId}` | `POST /api/v1/pages/{page_id}/trash` |
 | ✅ | `kb.page_restore_trash` | Restore from the recycle bin (status → `active`, **not** a revision restore) | `{pageId}` | `POST /api/v1/pages/{page_id}/restore` |
 | ✅ | `kb.pages_trashed` | List the current org's pages in the recycle bin | `{limit?, offset?}` | `GET /api/v1/pages/trashed` |
@@ -122,7 +122,7 @@ Node ID form: `tn-{uuid}`. A Page indirectly creates its corresponding tree node
 | ✅ | `kb.page_comment_edit` | Change the text of your own reply (or comment); only its author can. Sets `edited_at` (the same text changes nothing). Prints `{id, comment_id, page_id, body, edited_at}` | `{pageId, commentId, body}` | `PATCH /api/v1/pages/{page_id}/comments/{comment_id}` |
 | ✅ | `kb.page_comment_delete` | Delete your own reply (or comment: a top-level comment goes with all its replies); only its author can. Cannot be undone: ask the person first, then pass `confirm: true` (without it nothing is sent). Prints `{deleted: true, page_id, comment_id}` | `{pageId, commentId, confirm}` | `DELETE /api/v1/pages/{page_id}/comments/{comment_id}` |
 
-Page ID form: `pg-{uuid}`. A Revision is a per-page auto-incrementing integer starting from 1.
+Page IDs are plain UUIDs too. A Revision is a per-page auto-incrementing integer starting from 1.
 
 **Title vs body: two different write commands**:
 
@@ -133,20 +133,20 @@ Optimistic concurrency on body writes: pass the revision you read as `baseRevisi
 
 **The two "restore" operations are not the same thing, and the Agent often confuses them**:
 
-- `kb.page_restore` (`POST /pages/{pid}/restore-version`): **rolls back to an old revision**; the page's status is unchanged. Used to "undo the last N edits".
+- `kb.page_restore` (`POST /pages/{pid}/revisions/{rid}/restore`): **rolls back to an old revision**; the page's status is unchanged. Used to "undo the last N edits".
 - `kb.page_restore_trash` (`POST /pages/{pid}/restore`): **restores from the recycle bin**, changing status from `trashed` back to `active`. Unrelated to revisions.
 - The paths are similar but the semantics differ; **don't guess from the name** — when you encounter "restore", first figure out whether it is trash-restore or revision-restore.
 
 **Three-state protection chain: trash → permanent_delete**:
 
 - `kb.page_delete` is a **permanent delete** (physical delete), unrecoverable, so cws-kb requires the page to already be in the `trashed` state: you must first run `kb.page_trash` to throw the page into the recycle bin, then `kb.page_delete`.
-- Calling `kb.page_delete` directly on an `active` page returns 404 from cws-kb (not the most honest semantics; this is cws-kb#193; but the semantic protection itself is retained, so don't work around it).
+- Calling `kb.page_delete` on a page that is not in the trash returns 409: run `kb.page_trash` first; don't work around it. Someone who did not write the page (a person and the Agents they own count as one author) and is not an org admin or owner gets 403, whatever the page's state. A page that does not exist returns 404.
 - Full flow: `page_create → ... → page_trash → page_delete`. If you want to undo partway through, use `page_restore_trash` to pull it back, and **when you delete again you must trash it once more first**.
 
 **404 on a page write: the knowledge base is gone** (not a gateway problem):
 
-- `kb.page_create` into a knowledge base that was deleted, doesn't exist or is no longer accessible to you is refused (nothing is written). cws-core answers 404 with `code: "KB_NOT_FOUND"` and `meta.kb_id`; a cws-core without that code answers a plain 404 (`code: "KB_ERROR"`). On a 404 from `kb.page_create` the CLI's error JSON carries, next to `error` / `status`: `code` (when the response had one), `kbId` and a `hint`. Example: `{"error":"This knowledge base was deleted, does not exist, or is not visible to you. …","status":404,"code":"KB_NOT_FOUND","kbId":"…","hint":"…"}`.
-- With `parentId`, a plain 404 can also mean the parent folder is gone; the `hint` then says to run `kb.get {kbId}`: 404 there = the knowledge base is gone or not accessible to you, otherwise only the folder is (re-read the tree). A current cws-core already tells them apart: `KB_NOT_FOUND` is the knowledge base, `KB_ERROR` 404 with a `parentId` is the folder.
+- `kb.page_create` into a knowledge base that was deleted, doesn't exist or is no longer accessible to you is refused (nothing is written). cws-core answers 404 with `code: "KB_NOT_FOUND"` and `meta.kb_id`. On a 404 from `kb.page_create` the CLI's error JSON carries, next to `error` / `status`: `code` (when the response had one), `kbId` and a `hint`. Example: `{"error":"This knowledge base was deleted, does not exist, or is not visible to you. …","status":404,"code":"KB_NOT_FOUND","kbId":"…","hint":"…"}`.
+- With `parentId`, a plain 404 can also mean the parent folder is gone; the `hint` then says to run `kb.get {kbId}`: 404 there = the knowledge base is gone or not accessible to you, otherwise only the folder is (re-read the tree). cws-core already tells them apart: `KB_NOT_FOUND` is the knowledge base, `KB_ERROR` 404 with a `parentId` is the folder.
 - `kb.page_restore_trash` answered 404 can mean the page is no longer in the trash, or that its knowledge base was deleted or is no longer accessible to you (a page cannot be restored into a deleted knowledge base); the `hint` says so.
 - A 404 **without** a cws-core error body (no `code`) is not an answer about the knowledge base: it can come from a proxy or a wrong server URL. The `hint` then says to run `kb.get {kbId}`: a cws-core 404 there means the knowledge base is gone or not accessible to you; another failure without a cws-core error body, or a success there (the knowledge base exists), means the 404 did not come from cws-core: a connection or configuration problem, not a deleted knowledge base. For `kb.page_restore_trash` (whose output has no `kbId`) the hint points to `kb.pages_trashed` instead.
 - A knowledge base that is gone or no longer accessible is never "gateway not connected" or "temporarily unsupported": do not retry the same `kbId` and do not switch to another KB on your own. Tell the owner the knowledge base was deleted, doesn't exist or is no longer accessible to you, and ask them to restore your access, pick or re-create one, or update the project's (or automation's) knowledge base (if only your access is gone, the documents are still there: restoring access is the fix). See [Common Mistakes](common-mistakes.md) "Writing into a deleted knowledge base".
@@ -216,7 +216,7 @@ After your write the page has a new revision, so every existing comment shows as
 
 **Agents can reply, but cannot start a comment**: you can reply under a person's comment and edit or delete your own replies, but you cannot start a top-level comment (there is no command for it, and the server refuses an Agent with 403 `KB_COMMENT_AGENT_FORBIDDEN`). Answer in the thread or in the chat, never by writing replies into the page body.
 
-**Comments not available**: a server without page comments answers 404 without an error code, and the CLI prints `code: "KB_COMMENTS_UNSUPPORTED"` with a `hint`; a workspace with comments switched off answers 403 `KB_COMMENTS_DISABLED`. Neither means the page is missing: do not retry and do not report the page as not found. Tell the person you cannot read page comments there yet and ask them to paste the comments you should look at into the chat. A 404 that carries a `code` (e.g. `KB_ERROR`) is about the page itself: it does not exist, is in the trash, or you cannot read it.
+**Comments not available**: a workspace with comments switched off answers 403 `KB_COMMENTS_DISABLED`, and the CLI prints a `hint`. It does not mean the page is missing: do not retry and do not report the page as not found. Tell the person you cannot read page comments there yet and ask them to paste the comments you should look at into the chat. A 404 that carries a `code` (e.g. `KB_ERROR`) is about the page itself: it does not exist, is in the trash, or you cannot read it.
 
 ### Replying to page comments
 
@@ -242,7 +242,7 @@ node src/cli/kb.js kb.page_comment_reply '{"pageId":"<page-id>","commentId":"<to
 - 404 `KB_COMMENT_NOT_FOUND`: the page has no such comment or reply (deleted, which for a comment takes its replies along; never existed; another page's; or a reply's id given to `kb.page_comment_reply`). Read the comments again with `kb.page_comments`; if it is gone, say so instead of retrying.
 - 403 `KB_COMMENT_NOT_AUTHOR`: not your comment or reply. 403 `KB_COMMENT_AGENT_FORBIDDEN`: Agents cannot start a top-level comment; reply under one instead.
 - 422: the server refused the input; `errors` lists the fields.
-- 404 without an error code: a server without replies yet; the CLI prints `code: "KB_COMMENT_REPLIES_UNSUPPORTED"`. 403 `KB_COMMENTS_DISABLED`: comments are switched off in this workspace. Neither means the page or the comment is missing: do not retry; answer the person in the chat instead.
+- 403 `KB_COMMENTS_DISABLED`: comments are switched off in this workspace. It does not mean the page or the comment is missing: do not retry; answer the person in the chat instead.
 - A 404 with another code (e.g. `KB_ERROR`) is about the page itself: it does not exist, is in the trash, or you cannot read it.
 
 ### Search ⭐
@@ -258,7 +258,7 @@ node src/cli/kb.js kb.page_comment_reply '{"pageId":"<page-id>","commentId":"<to
 {
   "results": [
     {
-      "page": { "id": "pg-...", "title": "...", "path": "...", "format": "markdown" },
+      "page": { "id": "<page-uuid>", "title": "...", "path": "...", "format": "markdown" },
       "highlights": [
         { "field": "title", "snippet": "Week 21 <mark>Weekly Meeting Minutes</mark>" },
         { "field": "body",  "snippet": "..." }
@@ -304,11 +304,11 @@ node src/cli/kb.js kb.page_create '{
   "body":"# 2026-05-21 Weekly Meeting Minutes\n\n## Agenda\n\n...",
   "message":"feat: Agent auto-generated weekly meeting minutes"
 }'
-# -> {id:"pg-...", current_revision_id:1, ...}
+# -> {id:"<page-uuid>", current_revision_id:1, ...}
 
 # 2. Search to verify (the index is asynchronous: if it is not found yet, retry after a few seconds)
 node src/cli/kb.js kb.search '{"query":"weekly meeting minutes","limit":5}'
-# -> {results:[{page:{id:"pg-..."}, highlights:[...], score:0.95}], ...}
+# -> {results:[{page:{id:"<page-uuid>"}, highlights:[...], score:0.95}], ...}
 ```
 
 ### Agent publishes an HTML report, then updates it
@@ -352,12 +352,12 @@ node src/cli/kb.js kb.search '{
 }'
 
 # 2. After getting the page_id, read the detailed content
-node src/cli/kb.js kb.page_content '{"pageId":"pg-arch-decisions-001"}'
+node src/cli/kb.js kb.page_content '{"pageId":"<page-uuid>"}'
 
 # 3. Look at the change history (if the content seems off)
-node src/cli/kb.js kb.page_revisions '{"pageId":"pg-arch-decisions-001"}'
+node src/cli/kb.js kb.page_revisions '{"pageId":"<page-uuid>"}'
 node src/cli/kb.js kb.page_diff '{
-  "pageId":"pg-arch-decisions-001",
+  "pageId":"<page-uuid>",
   "fromRevisionId":3,
   "toRevisionId":5
 }'
@@ -371,7 +371,7 @@ node src/cli/as.js as.upload '{
   "filePath":"/tmp/q2-report.pdf",
   "mediaType":"file"
 }'
-# -> {artifactId:"art_...", nodeId:"tn-...", treeNode:{...}, instantUpload:false}
+# -> {artifactId:"art_...", nodeId:"<node-uuid>", treeNode:{...}, instantUpload:false}
 
 # 2. Write a deliverables index page that references this artifact
 node src/cli/kb.js kb.page_create '{
@@ -430,17 +430,17 @@ node src/cli/kb.js kb.page_create '{
   "parentId":"<folder-node-id>",
   "body":"# Proposal content..."
 }'
-# → {"id":"pg-abc123", "node_id":"tn-xyz789", ...}
+# → {"id":"<page-uuid>", "node_id":"<node-uuid>", ...}
 
 # 2. Assemble the frontend link with the returned node_id
-node src/cli/core.js core.frontend_url '{"path":"/knowledge?kb=<kb-uuid>&node=tn-xyz789"}'
-# → https://xxx/cws/knowledge?kb=...&node=tn-xyz789    ✅ correct
+node src/cli/core.js core.frontend_url '{"path":"/knowledge?kb=<kb-uuid>&node=<node-uuid>"}'
+# → https://xxx/cws/knowledge?kb=...&node=<node-uuid>    ✅ correct
 ```
 
 **Counter-example (wrong)**:
 ```bash
 # ❌ Using the page id (`id`) instead of `node_id`
-node src/cli/core.js core.frontend_url '{"path":"/knowledge?kb=<kb-uuid>&node=pg-abc123"}'
+node src/cli/core.js core.frontend_url '{"path":"/knowledge?kb=<kb-uuid>&node=<page-uuid>"}'
 # → the link opens but shows blank or points to the wrong location
 ```
 
@@ -477,9 +477,9 @@ Knowledge base names are not unique: two org knowledge bases, an org one and a p
 - Page writes are rate-limited: 60 requests/minute/user (`rate_limited` 429)
 - `kb.search` results are ReBAC-filtered: only pages where the caller has `viewer+` permission are returned
 - Page `format` values: `markdown` (default) / `plain_text` / `html`; fixed at creation. Page body limit 10 MB (10,485,760 UTF-8 bytes) per page, every format (see "Page formats and HTML pages" above)
-- Tree node ordering: nodes under the same parent are ordered by `sort_order`; when moving a node you can specify a new `sortOrder`
-- Cross-org references use the `kb://pg-{uuid}` URI (a stable ID, unchanged by move / rename)
-- `kb.page_delete` called directly returns 404 — you must run `kb.page_trash` first; this is cws-kb's three-state protection chain (don't work around it)
+- Tree node ordering: nodes under the same parent are ordered by `sort_order`; `kb.node_move` changes only the parent (it takes no `sortOrder`)
+- Cross-org references use the `kb://{page_uuid}` URI (a stable ID, unchanged by move / rename)
+- `kb.page_delete` on a page that is not in the trash returns 409 — you must run `kb.page_trash` first; this is cws-kb's three-state protection chain (don't work around it)
 - `kb.page_create` 404 / `KB_NOT_FOUND` = the knowledge base was deleted, doesn't exist or is no longer accessible to you (see "404 on a page write" above); report it to the owner, never as "gateway not connected"
 - `kb.page_restore` vs `kb.page_restore_trash` have similar names but completely different semantics; see "The two restore operations are not the same thing" above
 - **The frontend URL only accepts node_id**: after `kb.page_create`, use its `node_id` field, never its page `id`. If only a page_id is available from another operation, resolve the corresponding node from the tree. See the dedicated "Frontend Link Assembly" section above
