@@ -35,7 +35,7 @@ const intake = boundedSection(skill, '### New-Issue Intake', '### Simple Task Fl
 const cardRule = boundedSection(skill,
   'is what I need back one of a few fixed options?',
   '🔴 **Never merge a text answer with an unrelated card.**');
-const frontmatter = flat(rawSkill.split('\n---')[0]);
+const frontmatter = rawSkill.split('\n---')[0];
 
 function bullet(section, label) {
   const start = section.indexOf(`- **${label}**`);
@@ -187,15 +187,21 @@ test('explicit decisions and the no-repeat rule are unchanged', () => {
   assert.ok(intake.includes('**The intake is its own card.**'));
 });
 
-test('frontmatter description no longer sends every new task through intake', () => {
-  assert.ok(frontmatter.includes('finish quickly'));
-  assert.ok(frontmatter.includes('do it directly, no Issue card'));
-  assert.ok(frontmatter.includes('or when the human asks to track it, resolve the missing Issue-creation'));
-  assert.ok(frontmatter.includes('do not skip that flow for tracked work.'));
-  assert.ok(!frontmatter.includes('do not skip the flow and just start working'));
-  assert.ok(frontmatter.includes('spans time'));
-  assert.ok(!frontmatter.includes('if it is a new task, resolve'));
-  assert.ok(frontmatter.includes('before generic Issue intake'), 'automation handoffs still route first');
+test('description gives loading triggers and the skill body gives Issue intake instructions', () => {
+  const descriptionBlock = /^description: >-\n((?: {2}[^\n]+\n)+)/m.exec(frontmatter);
+  assert.ok(descriptionBlock, 'missing folded skill description');
+  const description = flat(descriptionBlock[1]).trim();
+  assert.doesNotMatch(description, /if it is a new task, resolve/i);
+  assert.doesNotMatch(description, /do not skip the flow and just start working/i);
+  const classificationInstructions = /\b(?:finish quickly|no issue card|intake|spans time|issue[- ]creation|classify (?:the )?(?:work|task|request)|do not skip (?:that|the) flow)\b/i;
+  assert.doesNotMatch(description, classificationInstructions);
+
+  assert.ok(trigger.includes('**Quick single-Agent work** → do it directly in the conversation; **no intake card**'));
+  assert.ok(trigger.includes('**Cross-team or cross-time work** → New-Issue Intake'));
+  assert.ok(trigger.includes('several Agents (splitting, dispatching, handoffs); or it spans time'));
+  assert.ok(intake.includes('or when the human asks to track something'));
+  assert.ok(skill.includes('Before any action on Issue-backed work'));
+  assert.ok(skill.includes('### Automation creation form handoff (before Issue intake)'));
 });
 
 test('Simple Task Flow is introduced as Issue-backed work, not every research report', () => {
