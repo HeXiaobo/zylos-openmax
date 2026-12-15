@@ -280,8 +280,8 @@ create-by-agent guardrails (enforced by cws-work, violations error out directly)
 
 ```bash
 # 0) Context assembly: search KB for reference material, collect page IDs
-node src/cli/kb.js kb.search '{"query":"competitive pricing","folderId":"tn-projects-growth"}'
-# -> hits pg-pricing-ref-001, pg-market-overview-002
+node src/cli/kb.js kb.search '{"query":"competitive pricing","folderId":"<folder-node-id>"}'
+# -> hits <page-id-1>, <page-id-2>
 
 # 1) Create an Issue for immediate planning/execution
 node src/cli/tm.js issue.create '{

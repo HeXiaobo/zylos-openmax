@@ -216,7 +216,7 @@ After your write the page has a new revision, so every existing comment shows as
 
 **Agents can reply, but cannot start a comment**: you can reply under a person's comment and edit or delete your own replies, but you cannot start a top-level comment (there is no command for it, and the server refuses an Agent with 403 `KB_COMMENT_AGENT_FORBIDDEN`). Answer in the thread or in the chat, never by writing replies into the page body.
 
-**Comments not available**: a workspace with comments switched off answers 403 `KB_COMMENTS_DISABLED`, and the CLI prints a `hint`. It does not mean the page is missing: do not retry and do not report the page as not found. Tell the person you cannot read page comments there yet and ask them to paste the comments you should look at into the chat. A 404 that carries a `code` (e.g. `KB_ERROR`) is about the page itself: it does not exist, is in the trash, or you cannot read it.
+**Comments not available**: an older server (for example a test environment) may answer 403 `KB_COMMENTS_DISABLED` (comments switched off there), and the CLI prints a `hint`. It does not mean the page is missing: do not retry and do not report the page as not found. Tell the person you cannot read page comments there yet and ask them to paste the comments you should look at into the chat. A 404 that carries a `code` (e.g. `KB_ERROR`) is about the page itself: it does not exist, is in the trash, or you cannot read it. A 404 **without** a `code` on a comment command does not come from the KB service (a proxy, a wrong server URL, or an older test server without these routes): do not report the page or the comment as missing; check the page with `kb.page_get` first, and if that works, tell the person comments cannot be reached there.
 
 ### Replying to page comments
 
@@ -242,7 +242,8 @@ node src/cli/kb.js kb.page_comment_reply '{"pageId":"<page-id>","commentId":"<to
 - 404 `KB_COMMENT_NOT_FOUND`: the page has no such comment or reply (deleted, which for a comment takes its replies along; never existed; another page's; or a reply's id given to `kb.page_comment_reply`). Read the comments again with `kb.page_comments`; if it is gone, say so instead of retrying.
 - 403 `KB_COMMENT_NOT_AUTHOR`: not your comment or reply. 403 `KB_COMMENT_AGENT_FORBIDDEN`: Agents cannot start a top-level comment; reply under one instead.
 - 422: the server refused the input; `errors` lists the fields.
-- 403 `KB_COMMENTS_DISABLED`: comments are switched off in this workspace. It does not mean the page or the comment is missing: do not retry; answer the person in the chat instead.
+- 403 `KB_COMMENTS_DISABLED` (only an older server sends it): comments are switched off there. It does not mean the page or the comment is missing: do not retry; answer the person in the chat instead.
+- A 404 without a `code`: not from the KB service (a proxy, a wrong server URL, or an older test server); nothing was changed. Do not report the page or the comment as missing; check the page with `kb.page_get` first.
 - A 404 with another code (e.g. `KB_ERROR`) is about the page itself: it does not exist, is in the trash, or you cannot read it.
 
 ### Search ⭐

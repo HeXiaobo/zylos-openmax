@@ -18,10 +18,11 @@
  * large before cws-core checked the page (a 413 without that code: a lower
  * transport cap or a proxy) each get a hint too.
  *
- * Reading page comments (`kb.page_comments`) in a workspace with comments
- * switched off answers 403 `KB_COMMENTS_DISABLED`, which gets a hint that the
- * comments cannot be shown there yet; it is not "page not found". A 404 from
- * cws-core is about the page itself.
+ * Reading page comments (`kb.page_comments`) on an older server with comments
+ * switched off answers 403 `KB_COMMENTS_DISABLED` (current servers no longer
+ * send it; the handling stays for older test environments), which gets a hint
+ * that the comments cannot be shown there yet; it is not "page not found". A
+ * 404 from cws-core is about the page itself.
  *
  * Replying to a comment, editing or deleting one (`kb.page_comment_reply` /
  * `_edit` / `_delete`) adds: 404 `KB_COMMENT_NOT_FOUND` (the comment or reply
