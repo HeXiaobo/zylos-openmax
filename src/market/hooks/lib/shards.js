@@ -39,7 +39,7 @@ export function installShards({
     }
     if (sandboxed) {
       log('[openmax market] each sandboxed OpenMax upgrade containing script hooks needs owner approval.');
-      log('[openmax market] after upgrading from v2.41.0, run the following on the host before approving the template shards. It removes matching legacy declarations. Core resolves the same shard names on the next SessionStart.');
+      log('[openmax market] Core 1.1.1 and later automatically remove matching legacy declarations during upgrade. Only on Core 1.1.0, run the following on the host before approving the template shards. Core resolves the same shard names on the next SessionStart.');
       log(hostCleanupCommand());
       log('[openmax market] approve each template shard from the host. Use all to cover every session group.');
       for (let n = 1; n <= SLOT_COUNT; n++) {

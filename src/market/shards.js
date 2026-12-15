@@ -62,6 +62,7 @@ export function declaration(n) {
   return { name: shardName(n), order: ORDER_BASE + n, emitter: emitterRel(n), budget: { ...SHARD_BUDGET } };
 }
 
+// When this minimum reaches 1.1.1 or later, remove hostCleanupCommand(), its message, and the corresponding tests.
 export const MIN_SHARD_CORE_VERSION = '1.1.0';
 
 export function manifestCoreVersion(zylosDir, env = process.env) {
