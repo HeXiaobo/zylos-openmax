@@ -173,6 +173,37 @@ function attrValue(v) {
   return String(v).replace(/[<>"\r\n\u2028\u2029]/g, '').trim();
 }
 
+/**
+ * A sender-written value rendered after `</current-message>`: an attachment's
+ * file name or content type (#220). Everything after the closing tag sits on
+ * one line of ` ---- image|file|artifact_id: <...>` segments that the reader
+ * takes as this message's attachments, and the reader is a model, not a byte
+ * parser: anything that looks like a segment counts. So a value the sender
+ * chose is normalized before it is shown (Lucy note 560783 该-1):
+ *   1. NFKC, so full-width forms (－ ： ＂ ＜) become the ASCII the rules below see;
+ *   2. no control or format characters (Cc, Cf: line breaks, zero-width space,
+ *      soft hyphen, direction marks) and no line / paragraph separators;
+ *   3. every dash-like character (Pd, U+2212 minus, box-drawing U+2500–U+257F)
+ *      is a `-`, and a run of them is one `-` (`my-file.png` keeps its `-`);
+ *   4. no double quotes, straight or curly (one ends the quoted value);
+ *   5. no `:` and no colon look-alike (∶ ꞉ ː …), so no `image:` / `file:` /
+ *      `artifact_id:` / `reply via:` can be spelled; letters that look like a
+ *      dash (ー, 一) are left alone: they are text in real file names;
+ *   6. `<` `>` escaped as everywhere else (escapeXml).
+ * Only these fields need it: ids and local paths are ours (attachmentSaveName
+ * keeps the extension to letters and digits).
+ */
+const SENDER_DROP = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}"\u201C\u201D\u201E\u201F\u2033\u2036]/gu;
+// `:` and the colon look-alikes NFKC leaves as they are (ː ˸ ։ ׃ ∶ ꞉ ︓; ﹕ ： are folded by NFKC, listed anyway)
+const SENDER_COLON = /[:\u02D0\u02F8\u0589\u05C3\u2236\uA789\uFE13\uFE55\uFF1A]/gu;
+const SENDER_DASH = /[\p{Pd}\u2212\u2500-\u257F]+/gu;
+function senderAttr(v) {
+  if (v === undefined || v === null) return '';
+  const s = String(v).normalize('NFKC').replace(SENDER_DROP, '').replace(SENDER_DASH, '-')
+    .replace(SENDER_COLON, '_');
+  return escapeXml(s);
+}
+
 // Same rule as delivery-session.js DELIVERY_SESSION_PATTERN (not imported:
 // delivery-session.js → session-group.js → this file would be a cycle).
 const DELIVERY_SESSION_NAME = /^svc-[a-z0-9][a-z0-9-]{0,47}$/;
@@ -486,24 +517,24 @@ When uncertain, prefer NOT to reply. Reply with exactly [SKIP] to stay silent.
     for (const item of current.mediaItems) {
       if (item.localPath) {
         line += ` ---- ${kind}: ${escapeXml(item.localPath)}`;
-        if (item.fileName) line += ` name="${escapeXml(item.fileName)}"`;
+        if (item.fileName) line += ` name="${senderAttr(item.fileName)}"`;
       } else if (item.id) {
         line += ` ---- artifact_id: ${escapeXml(item.id)}`;
-        if (item.fileName) line += ` name="${escapeXml(item.fileName)}"`;
+        if (item.fileName) line += ` name="${senderAttr(item.fileName)}"`;
         if (item.downloadFailed) line += ` ${UNAVAILABLE_ATTACHMENT}`;
       } else {
         // No artifact id to fetch it by: say so, so the message is never blank.
         line += ` ---- ${UNAVAILABLE_ATTACHMENT}`;
-        if (item.fileName) line += ` name="${escapeXml(item.fileName)}"`;
-        if (item.contentType) line += ` content_type="${escapeXml(item.contentType)}"`;
+        if (item.fileName) line += ` name="${senderAttr(item.fileName)}"`;
+        if (item.contentType) line += ` content_type="${senderAttr(item.contentType)}"`;
       }
     }
   } else if (current?.mediaLocalPath) {
     line += ` ---- ${kind}: ${escapeXml(current.mediaLocalPath)}`;
-    if (current.mediaFileName) line += ` name="${escapeXml(current.mediaFileName)}"`;
+    if (current.mediaFileName) line += ` name="${senderAttr(current.mediaFileName)}"`;
   } else if (current?.mediaId) {
     line += ` ---- artifact_id: ${escapeXml(current.mediaId)}`;
-    if (current.mediaFileName) line += ` name="${escapeXml(current.mediaFileName)}"`;
+    if (current.mediaFileName) line += ` name="${senderAttr(current.mediaFileName)}"`;
   }
   if (chatHistory) {
     const before = parts.slice(0, historySlot).join('');

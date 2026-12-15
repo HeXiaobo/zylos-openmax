@@ -11,8 +11,15 @@
 import path from 'node:path';
 import { downloadMedia } from '../cli/as.js';
 
+// The extension kept from the sender's file name: letters and digits only
+// (#220). The saved path is written into the envelope after
+// `</current-message>`, so a name like `a.x ---- file: <path>` must not carry
+// its tail into the path; anything else saves without an extension.
+const SAFE_EXT = /^\.[A-Za-z0-9]{1,16}$/;
+
 export function attachmentSaveName(artifactId, fileName) {
-  return artifactId + (fileName ? path.extname(fileName) : '');
+  const ext = typeof fileName === 'string' ? path.extname(fileName) : '';
+  return artifactId + (SAFE_EXT.test(ext) ? ext : '');
 }
 
 export function downloadInboundAttachment(orgConfig, artifactId, fileName, { download = downloadMedia } = {}) {
