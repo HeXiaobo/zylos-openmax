@@ -306,3 +306,64 @@ test('merged turn: the lead\'s own picks decide skill_in_context (msg2 leads, it
   // Used in msg1's part of the turn (before msg2 was inserted): the turn's skills are the lead's → listed.
   assert.deepEqual(run([skillRec('天气查询')]), { complete: true, skillIds: [WEATHER, 'local:weekly-report'], reasons: [] });
 });
+
+// d518 「不适用」: the Agent read a picked skill, found it does not apply, said so and ran the marker.
+const decline = (skill, cli = '~/zylos/.claude/skills/openmax/src/cli/skills.js') => toolRec('Bash', { command: `node ${cli} decline ${skill}` });
+const readWeather = () => toolRec('Read', { file_path: '/home/x/zylos/.claude/skills/market--weather/SKILL.md' });
+
+test('decline: a read then the mark → the skill leaves the list (没用到, complete); other skills stay', () => {
+  for (const arg of [WEATHER, 'market--weather', '"market--weather"']) {
+    const host = makeHost();
+    const read = toolRec('Read', { file_path: path.join(host.zylosDir, '.claude/skills/market--weather/SKILL.md') });
+    const { out } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), read, skillRec('weekly-report'), decline(arg), sendRec(), turnEnd()]);
+    assert.deepEqual(out, { complete: true, skillIds: ['local:weekly-report'], reasons: [] }, arg);
+  }
+});
+
+test('decline: a formal Skill call after the mark lists it again; a read or a script run after it does not', () => {
+  let host = makeHost();
+  let r = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), readWeather(), decline(WEATHER), skillRec('天气查询'), turnEnd()]);
+  assert.deepEqual(r.out, { complete: true, skillIds: [WEATHER], reasons: [] });
+  host = makeHost();
+  const run = toolRec('Bash', { command: 'python3 ~/zylos/.claude/skills/market--weather/scripts/fetch.py' });
+  r = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), skillRec('天气查询'), decline('market--weather'), run, turnEnd()]);
+  assert.deepEqual(r.out, COMPLETE_NONE);
+});
+
+test('decline: only removes — a decline of an unused or unknown skill adds nothing; unmarked turns are unchanged', () => {
+  const host = makeHost();
+  const { out } = turnAfter(host, [userRec('hi'), turnEnd()],
+    [userRec(inbound()), skillRec('weekly-report'), decline('openmax-product-faq'), decline('no-such-skill'), turnEnd()], { selected: [WEATHER, FAQ] });
+  assert.deepEqual(out, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+  // Not the marker: another CLI's decline, a mention in an echo.
+  for (const command of ['node /tmp/other.js decline market--weather', 'echo "node src/cli/skills.js decline market--weather"']) {
+    const h = makeHost();
+    const recs = [userRec(inbound()), skillRec('天气查询'), toolRec('Bash', { command }), turnEnd()];
+    assert.deepEqual(turnAfter(h, [userRec('hi'), turnEnd()], recs).out, { complete: true, skillIds: [WEATHER], reasons: [] }, command);
+  }
+});
+
+test('decline: a pick loaded in an earlier turn and marked this turn is a definite 没用到, not skill_in_context; an earlier turn\'s mark does not count', () => {
+  let host = makeHost();
+  let r = turnAfter(host, EARLIER_WEATHER, [userRec(inbound()), decline(WEATHER), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, COMPLETE_NONE);
+  assert.deepEqual(r.reg.scan.ctx, { status: 'skipped' }, 'nothing to look back for');
+  host = makeHost();
+  r = turnAfter(host, [...EARLIER_WEATHER.slice(0, 2), decline(WEATHER), turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, IN_CONTEXT);
+});
+
+test('decline in a merged turn: the head\'s mark goes to the lead with the turn\'s skills', () => {
+  const host = makeHost();
+  appendLog(host, EARLIER_WEATHER);
+  for (const [id, selected] of [[S, []], [S2, [WEATHER]]]) assert.equal(register(host, { id, selected }), true);
+  appendLog(host, [userRec(inbound()), readWeather(), decline(WEATHER), queued(inbound(S2)), skillRec('weekly-report'), sendRec(S2), turnEnd()]);
+  for (const id of [S, S2]) assert.equal(advance(host, id).ended, true, id);
+  planFirstReply({ sourceMessageId: S2, convId: CONV, dir: host.stateDir }).settle('ok', '7913960000000000002');
+  const runStore = createRunStore({ dir: host.runsDir });
+  const head = readSkillTurn(S, { dir: host.stateDir });
+  resolveTurnOutcome(head, { dir: host.stateDir, now: head.scan.ended_at + 6 * 60 * 1000, runStore });
+  const lead = readSkillTurn(S2, { dir: host.stateDir });
+  assert.deepEqual(resolveTurnOutcome(lead, { dir: host.stateDir, now: lead.scan.ended_at, runStore }).outcome,
+    { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+});

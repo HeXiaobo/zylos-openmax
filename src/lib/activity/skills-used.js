@@ -92,7 +92,7 @@
  * confidence. So the whole log before the anchor counts: a load before a
  * boundary still means "in context" (better 已指定 than a wrong 没用到).
  * The look-back runs once the turn_end is seen, only when a pick is left
- * unused, over the anchored log from its start to the anchor line, within
+ * neither used nor declined (below), over the anchored log from its start to the anchor line, within
  * the scan's per-tick byte budget (the report waits for it); it reads nothing
  * when the anchor is more than CONTEXT_LOOKBACK_BYTES into the log. It is
  * `partial` — every pick left unused then counts as in context — in that
@@ -127,6 +127,16 @@
  * a Bash command running one (`node …/scripts/y.js`, `python3 …/z.py`,
  * `bash …/x.sh`, `…/scripts/x.sh`) (PRD v0.3.43 §6.5); writes, edits, copies,
  * grep and ls are not.
+ *
+ * 「不适用」 (d518, PRD v0.3.43 §6.5): having read a picked skill and found it
+ * does not apply, the Agent runs `node …/src/cli/skills.js decline <skill_id
+ * | dir>` (a no-op CLI; references/message-context.md). That command in the
+ * turn takes the skill out of the turn's list: a read before it is not a use
+ * after all. It only removes: a Skill call of the skill after it lists it
+ * again (later reads or runs do not), a decline of a skill the turn did not
+ * use changes nothing, and an unknown name is ignored. A declined pick is a
+ * definite 没用到 even when it was loaded in an earlier turn (no
+ * skill_in_context). Marks of earlier turns do not count.
  *
  * skill_id: a market-installed skill lives in skills/market--<slug>/ with a
  * `.market-managed` file naming its skill_id; any other skill directory is
@@ -231,6 +241,8 @@ const SKILL_FILE_RE = /([^\s"'`;|&()<>]*skills)\/([^./\s"'`;|&()<>][^/\s"'`;|&()
 const BASH_READ_VERBS = new Set(['cat', 'head', 'tail', 'sed', 'less', 'more', 'awk', 'bat', 'nl', 'view']);
 // Interpreters whose first operand is the script they run (`node x.js`, `python3 -u x.py`).
 const SCRIPT_RUNNERS = new Set(['node', 'python', 'python3', 'bash', 'sh', 'zsh', 'ruby', 'perl', 'php', 'bun', 'deno', 'tsx', 'ts-node']);
+// The 「不适用」 marker CLI (src/cli/skills.js decline <skill>).
+const DECLINE_CLI_RE = /(^|\/)src\/cli\/skills\.js$/;
 // Words before a command's verb that only change how it runs.
 const COMMAND_PREFIXES = new Set(['sudo', 'command', 'env', 'nohup', 'exec', 'time']);
 // Inputs that start or enter a turn (an `enqueue` only queues a message).
@@ -604,7 +616,7 @@ const inputSegments = (ev) => (Array.isArray(ev.segments) && ev.segments.length 
 function freshTurnFields() {
   return {
     bg_calls: [], bg_done: [], bg_tasks: {}, bg_agents: [], bg_untracked: false, bg_failed: false, whole_turn: false,
-    members: [], merged: false,
+    members: [], merged: false, declined: [],
   };
 }
 
@@ -746,6 +758,7 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
       return;
     }
     if (!acc.ids.includes(id)) acc.ids.push(id);
+    if (acc.declined) acc.declined = acc.declined.filter((d) => d !== id);
     return;
   }
   if (defersWork(ev)) {
@@ -756,12 +769,20 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
   }
   // A synchronous subagent: finalizeScan decides (PRD v0.3.35 §6.5).
   if (DELEGATE_TOOLS.has(ev.name)) { acc.delegated = true; return; }
-  // A read or run of a non-system skill's file is a use of that skill.
+  // A read or run of a non-system skill's file is a use of that skill —
+  // unless the skill was declined in this turn.
   for (const dir of skillFilesUsed(ev, isLocalSkillsDir)) {
     if (isSystemSkillDir(dir)) continue;
     const id = resolveDir(dir);
     if (!id) { why('unrecognized_skill'); continue; }
-    if (!acc.ids.includes(id)) acc.ids.push(id);
+    if (!acc.ids.includes(id) && !(acc.declined || []).includes(id)) acc.ids.push(id);
+  }
+  // 「不适用」: the skill leaves the turn's list.
+  for (const arg of declinedArgs(ev)) {
+    // A skill dir or name maps to its id; anything else is taken as the id itself.
+    const id = resolveDir(arg) || resolve(arg) || arg;
+    acc.ids = acc.ids.filter((x) => x !== id);
+    if (!(acc.declined ||= []).includes(id)) acc.declined.push(id);
   }
 }
 
@@ -1023,6 +1044,20 @@ function isHostSkillsDir(raw, { homeDir, zylosDir, skillsDir }) {
 }
 
 /**
+ * The skills a Bash call declines (「不适用」): the operand of each
+ * `node …/src/cli/skills.js decline <skill>` in it, quotes stripped.
+ */
+function declinedArgs(ev) {
+  if (ev.name !== 'Bash' || typeof ev.input?.command !== 'string') return [];
+  const out = [];
+  for (const simple of splitShellCommands(ev.input.command)) {
+    const w = commandWords(simple).map((x) => x.replace(/^(["'])(.*)\1$/, '$2'));
+    if (w[0] === 'node' && DECLINE_CLI_RE.test(w[1] || '') && w[2] === 'decline' && w[3]) out.push(w[3]);
+  }
+  return out;
+}
+
+/**
  * Skill dirs this tool call reads a file of (Read, or a Bash read: SKILL.md,
  * references/…, any file under skills/<dir>/) or runs a file of (a Bash
  * command running a script there, bashRunArgs), kept only where
@@ -1281,10 +1316,14 @@ function addReason(scan, r) {
 
 // ── picked skills already in context (skill_in_context) ──────────────────────
 
-/** The picks of `reg` that `turn` ({ ids }) did not use: the ones the session's context decides. */
+/**
+ * The picks of `reg` that `turn` ({ ids, declined }) neither used nor
+ * declined: the ones the session's context decides.
+ */
 function openPicks(reg, turn) {
   const ids = Array.isArray(turn?.ids) ? turn.ids : [];
-  return (reg.selected_skill_ids || []).filter((id) => !ids.includes(id));
+  const declined = Array.isArray(turn?.declined) ? turn.declined : [];
+  return (reg.selected_skill_ids || []).filter((id) => !ids.includes(id) && !declined.includes(id));
 }
 
 /**
@@ -1350,7 +1389,7 @@ function advanceLookback(reg, { budget, ctx }) {
 // The turn state advanceScan carries between ticks (feedTurnEvents works on a copy).
 const SCAN_FIELDS = [
   'ids', 'reasons', 'delegated', 'bg_calls', 'bg_done', 'bg_tasks', 'bg_agents', 'bg_untracked', 'bg_failed', 'whole_turn',
-  'members', 'merged',
+  'members', 'merged', 'declined',
 ];
 function pickScanFields(o) {
   const out = {};
@@ -1429,7 +1468,7 @@ export function finalizeScan(reg, { runStore, verdict } = {}) {
     // A pick not used this turn but loaded earlier in the session (or not
     // known not to be): 已指定, never 没用到. A lead's own picks decide. Only
     // added to an otherwise complete turn (another reason already says 已指定).
-    if (reasons.length === 0 && pickInContext(reg, { ids })) reasons.push('skill_in_context');
+    if (reasons.length === 0 && pickInContext(reg, { ids, declined: turn.declined })) reasons.push('skill_in_context');
   }
   const complete = reasons.length === 0;
   return { complete, skillIds: complete ? [...ids] : [], reasons };
@@ -1503,7 +1542,7 @@ function settleMergedHead(reg, { dir, now }) {
   for (const m of scan.members) {
     if (!fs.existsSync(regPath(dir, m))) continue;
     const verdict = m === lead
-      ? { lead: true, head: reg.source_message_id, ids: [...scan.ids], reasons: [], delegated: scan.delegated === true }
+      ? { lead: true, head: reg.source_message_id, ids: [...scan.ids], reasons: [], delegated: scan.delegated === true, declined: [...(scan.declined || [])] }
       : { lead: false, head: reg.source_message_id };
     try { writeJson(mergedPath(dir, m), verdict); } catch { return false; }
   }
