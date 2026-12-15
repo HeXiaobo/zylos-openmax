@@ -8,6 +8,7 @@ import { readSlots, writeSlots } from './shards.js';
 import { createCredentialAlert, credentialUnavailable } from './dashboard.js';
 import { sessionMode, usesSessionGroups } from './zylos-mode.js';
 import { createGroupActivation } from './group-activation.js';
+import { compareCoreVersions, readCoreVersion } from '../lib/core-version.js';
 
 // Template content reaches the Agent only through the session-start shards, so a written template takes effect when a
 // session next starts. The client asks for a new session itself once the Agent is idle, confirms from the shard
@@ -19,6 +20,13 @@ export const ACTIVATION_CHECK_MS = 30 * 1000;
 export const IDLE_MIN_SECONDS = 300;
 // Idle time enough to ask for a session at once when a starter message waits on the write.
 export const QUICK_IDLE_SECONDS = 30;
+// Idle time enough, at the hire itself, to ask for a session at once for the starter message of a just hired Agent, on
+// zylos-core 1.x: none. There the runtime status stays busy until the turn ends (SessionActivity), so idle means the turn
+// is over. On 0.9.x (or an unknown Core) the status turns idle after 3 s without a tool or a transcript write, inside a
+// turn too, so the hire keeps QUICK_IDLE_SECONDS there.
+export const HIRE_IDLE_SECONDS = 0;
+// The first Core whose runtime status is busy for the whole turn (SupervisorLegacyStatus, from SessionActivity).
+export const TURN_STATUS_MIN_CORE_VERSION = '1.0.0';
 // An older status file says nothing about the runtime now.
 export const STATUS_MAX_AGE_MS = 60 * 1000;
 export const REQUEST_COOLDOWN_MS = 30 * 60 * 1000;
@@ -162,11 +170,11 @@ const isList = Array.isArray;
 // api_error_refunds lists the times a request was given back after a model API problem (DAILY_API_ERROR_REFUNDS).
 // im: the openmax IM (available(), openTurn()); flush(): sends the urgent reconcile queue; control: the control queue;
 // mode(): the zylos session mode (sessionMode); dashboard: the Dashboard client used on zylos-core 1.x
-// (createGroupActivation).
+// (createGroupActivation); coreVersion(): the installed zylos-core version, or null.
 export function createActivation({
   state, dataDir, zylosDir, logger, im = null, flush = async () => null, now = Date.now,
   statusFile = defaultStatusFile(zylosDir), control = createControl(zylosDir), mode = () => sessionMode(zylosDir), dashboard = null,
-  sessionGroups, refreshMode,
+  sessionGroups, refreshMode, coreVersion = () => readCoreVersion({ env: { ...process.env, ZYLOS_DIR: zylosDir } }),
 }) {
   const iso = () => new Date(now()).toISOString();
   const times = (x) => (isList(x) ? x.filter((t) => Number.isFinite(Date.parse(t))) : []);
@@ -281,7 +289,7 @@ export function createActivation({
   }
 
   // True when the Agent may be asked for a new session: the runtime status (fresh) shows it healthy and idle for
-  // minIdle seconds with no tool running, and no OpenMax turn is open: a run openmax still lists in its active index
+  // minIdle seconds, not thinking, with no tool running, and no OpenMax turn is open: a run openmax still lists in its active index
   // (open, or closed on its reply while its turn lasts, 10 minutes at most). A turn that has ended is no longer listed,
   // and without the openmax CLI, or with no active index, no turn is seen; then only the runtime status decides.
   // The control queue holds requests while the runtime is not healthy.
@@ -289,7 +297,7 @@ export function createActivation({
   async function idleState(minIdle) {
     const s = readRuntimeStatus(statusFile, now());
     if (!s) return 'unknown';
-    if (s.state !== 'idle' || s.active_tools !== 0 || !(Number(s.idle_seconds) >= minIdle) || (s.health ?? 'ok') !== 'ok') return 'busy';
+    if (s.state !== 'idle' || s.thinking === true || s.active_tools !== 0 || !(Number(s.idle_seconds) >= minIdle) || (s.health ?? 'ok') !== 'ok') return 'busy';
     if (!im?.available()) {
       if (!imWarned) logger.info('activation: openmax CLI not found; OpenMax turns are not checked before a new session is requested');
       imWarned = true;
@@ -304,6 +312,12 @@ export function createActivation({
     }
   }
   const idle = async (minIdle) => (await idleState(minIdle)) === 'idle';
+  // HIRE_IDLE_SECONDS where the runtime status shows the turn has ended (zylos-core 1.x), else QUICK_IDLE_SECONDS.
+  const hireIdleSeconds = () => {
+    let v = null;
+    try { v = coreVersion(); } catch { /* unknown: the 0.9.x floor */ }
+    return (compareCoreVersions(v, TURN_STATUS_MIN_CORE_VERSION) ?? -1) >= 0 ? HIRE_IDLE_SECONDS : QUICK_IDLE_SECONDS;
+  };
 
   // The interval since the last request of the list has passed and neither its daily nor its hourly cap is reached.
   const BUDGETS = {
@@ -726,9 +740,9 @@ export function createActivation({
     },
     // For a starter message of a just written adoption; returns the time the message may wait until, or null to send it
     // as before. The message is held until the record is confirmed (WELCOME_MAX_HOLD_MS at most), so it never comes
-    // before the template is in a session. A request still in flight is joined. Otherwise, when the Agent has been idle
-    // QUICK_IDLE_SECONDS with no open turn, a new session is requested at once on the starter budget, not the automatic
-    // one. When the Agent is busy, the budget does not allow it (WELCOME_REQUEST_INTERVAL_MS since the last one, or
+    // before the template is in a session. A request still in flight is joined. Otherwise, when the Agent is idle with no
+    // tool running and no open turn (hireIdleSeconds: none on zylos-core 1.x, QUICK_IDLE_SECONDS on 0.9.x), a new session
+    // is requested at once on the starter budget, not the automatic one. When the Agent is busy, the budget does not allow it (WELCOME_REQUEST_INTERVAL_MS since the last one, or
     // DAILY_WELCOME_REQUESTS reached), or a joined request brings no session within CONFIRM_WAIT_MS, the check asks for
     // the session once the Agent is idle and a rule allows it. When the runtime or turn state cannot be read, or the
     // enqueue was refused, no session could be asked for, so the message is not held.
@@ -747,7 +761,7 @@ export function createActivation({
       refundApiError(p);
       let st = 'joined';
       if (!inFlight(read().pending)) {
-        st = await idleState(QUICK_IDLE_SECONDS);
+        st = await idleState(hireIdleSeconds());
         if (st === 'unknown') return null;
         if (st === 'idle') {
           const r = await request('starter message', 'welcome');

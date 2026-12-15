@@ -30,7 +30,7 @@ const problem = (status, code) => ({ status, problem: { status, code } });
 // The activation with a fake runtime status file, a fake control queue, a fake openmax turn check and the real urgent
 // reconcile path against the fake market.
 // The fake control queue delivers a request at once unless `deliver` is false; `statuses` maps control id to state.
-async function harness(t, { turn = () => false, imAvailable = true, enqueueError = null, deliver = true, state: wrap = (s) => s } = {}) {
+async function harness(t, { turn = () => false, imAvailable = true, enqueueError = null, deliver = true, state: wrap = (s) => s, core = '0.9.6' } = {}) {
   const h = await pullHarness(t, { orgs: {} });
   const statusFile = path.join(tmpHome(), 'agent-status.json');
   const controls = [];
@@ -50,7 +50,7 @@ async function harness(t, { turn = () => false, imAvailable = true, enqueueError
   };
   const withEnqueue = (enqueue) => ({ ...control, enqueue });
   const make = (state = wrap(h.state), extra = {}) => createActivation({
-    state, dataDir: h.dataDir, zylosDir: tmpHome(), logger: h.logger, im, flush: () => reconcile.flushUrgent(), now: h.now, statusFile, control, ...extra,
+    state, dataDir: h.dataDir, zylosDir: tmpHome(), logger: h.logger, im, flush: () => reconcile.flushUrgent(), now: h.now, statusFile, control, coreVersion: () => core, ...extra,
   });
   // Writes the status file, modified ageMs before the fake now.
   const status = (over = {}, ageMs = 1000) => {
@@ -531,13 +531,41 @@ test('welcome: an Agent idle 30 s with no open turn is asked at once and the mes
   assert.equal(a.isPending(A2), false);
 });
 
+test('welcome: on zylos-core 1.x a just hired Agent idle 0 s (its turn ended, none open, no tool running) is asked at once, without the 30 s wait', async (t) => {
+  const f = await harness(t, { core: '1.1.0' });
+  const a = f.make();
+  written(f, a);
+  f.status({ idle_seconds: 0 });
+  assert.equal(await a.welcome(A1), f.clock.t + WELCOME_MAX_HOLD_MS);
+  assert.equal(f.controls.length, 1);
+  assert.equal(f.state.read('activation', null).welcome_requests.length, 1);
+});
+
+// On 0.9.x the runtime status turns idle 3 s into a pause inside a turn, so the hire keeps the 30 s floor there.
+for (const [name, core] of [['0.9.x', '0.9.6'], ['a 1.0.0 pre-release', '1.0.0-beta.3'], ['an unknown Core', null]]) {
+  test(`welcome: on ${name} a just hired Agent idle 29 s is not asked now (the message is held); idle 30 s it is`, async (t) => {
+    const f = await harness(t, { core });
+    const a = f.make();
+    written(f, a);
+    f.status({ idle_seconds: QUICK_IDLE_SECONDS - 1 });
+    assert.equal(await a.welcome(A1), f.clock.t + WELCOME_MAX_HOLD_MS);
+    assert.deepEqual(f.controls, []);
+    assert.deepEqual(f.pending().welcome, [A1]);
+    f.status({ idle_seconds: QUICK_IDLE_SECONDS });
+    await a.welcome(A1);
+    assert.equal(f.controls.length, 1);
+  });
+}
+
 for (const [name, over, opts] of [
-  ['idle under 30 s', { idle_seconds: 29 }],
   ['busy', { state: 'busy' }],
-  ['an open turn', {}, { turn: () => true }],
+  ['busy, idle 0 s', { state: 'busy', idle_seconds: 0 }],
+  ['a tool running', { active_tools: 1, idle_seconds: 0 }],
+  ['an open turn', { idle_seconds: 0 }, { turn: () => true }],
+  ['thinking', { thinking: true }],
 ]) {
-  test(`welcome: ${name} means no request now; the message is held until the template is in a session`, async (t) => {
-    const f = await harness(t, opts);
+  test(`welcome: ${name} means no request now (zylos-core 1.x); the message is held until the template is in a session`, async (t) => {
+    const f = await harness(t, { core: '1.1.0', ...opts });
     const a = f.make();
     written(f, a);
     f.status(over);
@@ -546,6 +574,17 @@ for (const [name, over, opts] of [
     assert.deepEqual(f.pending().welcome, [A1]);
   });
 }
+
+// On 0.9.x too a status that says thinking is busy, though idle 30 s.
+test('welcome: on zylos-core 0.9.x an Agent idle 30 s but thinking is not asked now; the message is held until the template is in a session', async (t) => {
+  const f = await harness(t, { core: '0.9.6' });
+  const a = f.make();
+  written(f, a);
+  f.status({ idle_seconds: QUICK_IDLE_SECONDS, thinking: true });
+  assert.equal(await a.welcome(A1), f.clock.t + WELCOME_MAX_HOLD_MS);
+  assert.deepEqual(f.controls, []);
+  assert.deepEqual(f.pending().welcome, [A1]);
+});
 
 for (const [name, opts, write] of [
   ['no runtime status', {}, false],
@@ -563,6 +602,23 @@ for (const [name, opts, write] of [
     assert.equal(f.pending().welcome, undefined);
   });
 }
+
+test('tick: a held starter message is asked for only once the Agent is idle 30 s, on zylos-core 1.x too', async (t) => {
+  const f = await harness(t, { core: '1.1.0' });
+  const a = f.make();
+  written(f, a);
+  f.status({ state: 'busy' });
+  await a.welcome(A1);
+  assert.deepEqual(f.controls, []);
+  f.status({ idle_seconds: QUICK_IDLE_SECONDS - 1 });
+  await a.tick();
+  assert.deepEqual(f.controls, []);
+  f.advance(ACTIVATION_CHECK_MS);
+  f.status({ idle_seconds: QUICK_IDLE_SECONDS });
+  await a.tick();
+  assert.equal(f.controls.length, 1);
+  assert.equal(f.state.read('activation', null).welcome_requests.length, 1);
+});
 
 test('welcome: an adoption without a pending write is not held', async (t) => {
   const f = await harness(t);

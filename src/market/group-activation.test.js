@@ -973,14 +973,17 @@ test('starter message: sent at once when its DM group is not running; held while
   assert.equal(f.alerts()[WELCOME_ALERT], undefined);
 });
 
-test('starter message: a busy DM group is checked every 5 s while the message is held and restarted once idle', async (t) => {
+test('starter message: a busy DM group is checked at the first hold tick, then every 5 s while the message is held, and restarted once idle', async (t) => {
   const f = await harness(t);
   f.dash.groups.set(DM, idle(DM, { stateKind: 'working' }));
   const a = f.make();
   await f.write(a);
   assert.ok(await a.welcome(A1, { conversationId: 'cv-1' }));
   const checks = () => f.dash.calls.filter((c) => c[0] === 'group' && c[1] === DM).length;
-  const n = checks();
+  let n = checks();
+  await a.holdTick();
+  assert.equal(checks(), n + 1, 'checked at once, not 5 s after the hold');
+  n = checks();
   f.advance(DM_RESTART_CHECK_MS - 1);
   await a.holdTick();
   assert.equal(checks(), n);
@@ -995,6 +998,42 @@ test('starter message: a busy DM group is checked every 5 s while the message is
   await a.holdTick();
   assert.deepEqual(f.restarted(), [DM]);
 });
+
+test('starter message: the DM group of a just hired Agent, idle 0 s with nothing running or queued, is restarted at the first hold tick; other groups keep the 5 s idle rule', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(DM, idle(DM, { duration: 0 }));
+  f.dash.groups.set(OTHER, idle(OTHER, { duration: 0 }));
+  const a = f.make();
+  await f.write(a);
+  assert.deepEqual(f.restarted(), [], 'idle 0 s: not restarted by the write check');
+  assert.ok(await a.welcome(A1, { conversationId: 'cv-1' }));
+  await a.holdTick();
+  assert.deepEqual(f.restarted(), [DM]);
+  f.dash.groups.set(OTHER, idle(OTHER, { duration: 5 }));
+  await a.tick();
+  assert.deepEqual(f.restarted(), [DM, OTHER]);
+});
+
+for (const [name, over] of [
+  ['working', { stateKind: 'working' }],
+  ['a tool running', { tool: 'Bash' }],
+  ['queued work', { flags: ['queued'] }],
+  ['blocked', { flags: ['blocked'] }],
+  ['a stale status', { stale: true }],
+]) {
+  test(`starter message: the DM group of a just hired Agent with ${name} is not restarted, idle 0 s or not`, async (t) => {
+    const f = await harness(t);
+    f.dash.groups.set(DM, idle(DM, { duration: 0, ...over }));
+    const a = f.make();
+    await f.write(a);
+    assert.ok(await a.welcome(A1, { conversationId: 'cv-1' }));
+    for (let i = 0; i < 3; i++) {
+      await a.holdTick();
+      f.advance(DM_RESTART_CHECK_MS);
+    }
+    assert.deepEqual(f.restarted(), []);
+  });
+}
 
 test('starter message: released after 5 minutes without its marker, with the alert naming the group, the restart and the wait', async (t) => {
   const f = await harness(t);
