@@ -16,19 +16,22 @@ import test from 'node:test';
 const cliDir = path.dirname(fileURLToPath(import.meta.url));
 const CLIS = ['as', 'comm', 'conn', 'core', 'kb', 'tm'];
 
-// Preloaded into the CLI: every stdout / stderr write completes on a later
-// turn of the event loop, as on an asynchronous pipe. A process.exit() right
-// after printing then loses the output, whatever the platform's pipe buffer.
-const ASYNC_STDIO = `data:text/javascript,${encodeURIComponent(`
-for (const stream of [process.stdout, process.stderr]) {
+// Preloaded into the CLI: every stdout / stderr write completes later, as on
+// an asynchronous pipe. A process.exit() right after printing then loses the
+// output, whatever the platform's pipe buffer. One stream (`slow`) completes
+// 20 ms after the other, so waiting for only one of the two is caught too.
+const asyncStdio = (slow) => `data:text/javascript,${encodeURIComponent(`
+for (const [stream, name] of [[process.stdout, 'stdout'], [process.stderr, 'stderr']]) {
   const write = stream.write.bind(stream);
-  stream.write = (chunk, encoding, cb) => { setImmediate(() => write(chunk, encoding, cb)); return true; };
+  const later = name === ${JSON.stringify(slow)} ? (fn) => setTimeout(fn, 20) : setImmediate;
+  stream.write = (chunk, encoding, cb) => { later(() => write(chunk, encoding, cb)); return true; };
 }`)}`;
+const SLOW = ['stdout', 'stderr'];
 
-function run(t, cli, args, { asyncStdio = false } = {}) {
+function run(t, cli, args, { slow = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-help-pipe-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const nodeArgs = asyncStdio ? ['--import', ASYNC_STDIO] : [];
+  const nodeArgs = slow ? ['--import', asyncStdio(slow)] : [];
   return new Promise((resolve) => {
     execFile(process.execPath, [...nodeArgs, path.join(cliDir, `${cli}.js`), ...args], {
       // An empty HOME: no agent config, no token, nothing reaches the network.
@@ -48,26 +51,26 @@ test('comm.js help arrives whole through a pipe (more than 8192 bytes, up to the
   assert.match(out.stdout, /COCO_API_PREFIX/, 'the Environment section at the very end is there');
 });
 
-for (const cli of CLIS) {
-  test(`${cli}.js: help and an unknown command are flushed before exit on an asynchronous pipe`, async (t) => {
+for (const cli of CLIS) for (const slow of SLOW) {
+  test(`${cli}.js: help and an unknown command are flushed before exit on an asynchronous pipe (slower ${slow})`, async (t) => {
     const plain = await run(t, cli, ['help']);
     assert.equal(plain.code, 0, plain.stderr);
     assert.match(plain.stdout, /COCO_API_PREFIX/);
 
-    const help = await run(t, cli, ['help'], { asyncStdio: true });
+    const help = await run(t, cli, ['help'], { slow });
     assert.equal(help.code, 0, help.stderr);
     assert.equal(help.stdout, plain.stdout, 'the whole help, not a cut one');
 
-    const unknown = await run(t, cli, ['no_such.command'], { asyncStdio: true });
+    const unknown = await run(t, cli, ['no_such.command'], { slow });
     assert.equal(unknown.code, 1);
     assert.match(unknown.stderr, /Unknown command: no_such\.command/);
     assert.equal(unknown.stdout, plain.stdout, 'the usage follows the unknown-command line');
   });
 }
 
-test('an error JSON on stderr is flushed before exit 1 on an asynchronous pipe', async (t) => {
+for (const slow of SLOW) test(`an error JSON on stderr is flushed before exit 1 on an asynchronous pipe (slower ${slow})`, async (t) => {
   // No conversationId: the handler throws before any request.
-  const out = await run(t, 'comm', ['comm.get_messages', '{}'], { asyncStdio: true });
+  const out = await run(t, 'comm', ['comm.get_messages', '{}'], { slow });
   assert.equal(out.code, 1);
   // [rpc] lines go to stdout until #474; nothing else may.
   assert.deepEqual(out.stdout.split('\n').filter((line) => line && !line.startsWith('[rpc]')), []);
@@ -93,7 +96,7 @@ test('a failed request exits at once with the error JSON last, even while anothe
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const started = Date.now();
   const out = await new Promise((resolve) => {
-    execFile(process.execPath, ['--import', ASYNC_STDIO, path.join(cliDir, 'kb.js'), 'kb.page_get', JSON.stringify({ pageId: 'p1', includeBody: true })], {
+    execFile(process.execPath, ['--import', asyncStdio('stderr'), path.join(cliDir, 'kb.js'), 'kb.page_get', JSON.stringify({ pageId: 'p1', includeBody: true })], {
       env: { ...process.env, HOME: home, COCO_ORG_ID: 'org-test', COCO_API_URL: `http://127.0.0.1:${server.address().port}`,
         COCO_AUTH_TOKEN: 'kb-test-token', COCO_USER_TOKEN: '', COCO_RPC_LOG: '1', COCO_RPC_LOG_FILE: '' },
       timeout: 20000,
