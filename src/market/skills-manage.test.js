@@ -421,6 +421,22 @@ test('a revoked enabled skill asks for a new session once; a revoked disabled on
   assert.deepEqual(changes.map((c) => c.op), ['revoke', 'disable']);
 });
 
+test('a revoked skill whose copy already left the skills directory but whose record still says enabled asks for a new session', async (t) => {
+  const h = await skillHarness(t);
+  const changes = [];
+  const s = h.make(h.state, { onSkillsChanged: (c) => changes.push(c) });
+  await h.queue(['install', 1]);
+  assert.deepEqual(await s.runRound(), ['succeeded']);
+  // A crash after the move and before the request: the copy is gone, the record was not updated.
+  fs.rmSync(h.target, { recursive: true, force: true });
+  h.state.write('revoked', { skill_version_id: [VID(1)] });
+  assert.equal(s.enforceRevocations(), 1);
+  assert.equal(h.state.read('installs', {})[SKILL].state, 'revoked_disabled');
+  assert.deepEqual(changes.map((c) => [c.skillId, c.op]), [[SKILL, 'revoke']]);
+  assert.equal(s.enforceRevocations(), 0);
+  assert.equal(changes.length, 1);
+});
+
 test('a failing new-session request never stops a revocation: the copy is quarantined and the record revoked', async (t) => {
   const h = await skillHarness(t);
   const s = h.make(h.state, { onSkillsChanged: () => { throw new Error('state locked'); } });

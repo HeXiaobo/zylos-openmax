@@ -582,8 +582,9 @@ export function createSkills({
         if (m?.skill_id !== skillId || m.package_sha256 !== rec.package_sha256) continue;
         if (quarantine(d, rec, skillId) && w === 'enabled') leftSkills = true;
       }
-      // An enabled copy left the skills directory: the running session still lists it (also when a crash left it there).
-      if (leftSkills) left('revoke', skillId);
+      // An enabled copy left the skills directory, or the record still says enabled (a crash after the move lost the
+      // request): the running session still lists it.
+      if (leftSkills || rec.state === 'enabled') left('revoke', skillId);
       if (rec.state === 'revoked_disabled') continue;
       // Queued before the record changes, so a crash in between queues it again (the same key) on the next sweep.
       onRevoked?.(skillId, rec);

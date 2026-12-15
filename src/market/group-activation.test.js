@@ -1160,7 +1160,7 @@ test('on 1.x the legacy record is left alone and holds nothing', async (t) => {
   assert.ok(f.state.read('activation', null).pending, 'kept for a return to the legacy path');
 });
 
-// A market skill turned off or uninstalled, then the next activation check (which hands it to the session groups).
+// A market skill turned off, uninstalled or revoked, then the next activation check (which hands it to the session groups).
 const skillChange = async (f, a) => {
   a.recordSkillChange({ at: new Date(f.clock.t).toISOString() });
 };

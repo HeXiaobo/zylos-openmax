@@ -185,7 +185,7 @@ export function createRuntime({
         const e = revokedEntry(skillId, rec);
         if (e) enqueueUrgent(state, [e], { logger });
       },
-      // A skill turned off or uninstalled: the running session is renewed once the Agent is idle.
+      // A skill turned off, uninstalled or revoked: the running session is renewed once the Agent is idle.
       onSkillsChanged: ({ at }) => activation?.recordSkillChange({ at }),
     });
     let templates = null;

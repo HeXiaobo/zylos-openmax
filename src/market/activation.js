@@ -14,7 +14,7 @@ import { compareCoreVersions, readCoreVersion } from '../lib/core-version.js';
 // session next starts. The client asks for a new session itself once the Agent is idle, confirms from the shard
 // marker (injected.json) that the session was given the template, and reports template_activated to the market.
 // On zylos-core 1.x (a session mode is set) all of this is left to group-activation.js instead.
-// A market skill turned off or uninstalled is taken out of the skills directory, but a running session keeps the skill
+// A market skill turned off, uninstalled or revoked is taken out of the skills directory, but a running session keeps the skill
 // it already listed; the same mechanism asks for a new session for it (recordSkillChange).
 
 export const ACTIVATION_CHECK_MS = 30 * 1000;
@@ -48,7 +48,7 @@ export const UPDATE_REQUEST_WINDOW_MS = 60 * 60 * 1000;
 // ... and this many per UTC day. Past these the change waits for the automatic rules (IDLE_MIN_SECONDS,
 // REQUEST_COOLDOWN_MS, DAILY_REQUESTS).
 export const DAILY_UPDATE_REQUESTS = 12;
-// A market skill turned off or uninstalled (recordSkillChange) is asked for the same way, on a budget of its own: at
+// A market skill turned off, uninstalled or revoked (recordSkillChange) is asked for the same way, on a budget of its own: at
 // least this long between two (changes closer together share one request), ...
 export const SKILLS_REQUEST_INTERVAL_MS = 2 * 60 * 1000;
 // ... and at most this many per UTC day (loop protection). At most MAX_REQUESTS requests per change.
@@ -72,7 +72,7 @@ export const STUCK_ALERT = 'template_activation_stuck';
 export const PENDING_ALERT = 'template_activation_pending_24h';
 export const NEW_SESSION_TEXT = 'Agent Market templates were updated and the market client has verified, from the injected template hashes, '
   + 'that the current session does not match them. Start a new session now with the new-session skill. Do not check whether one is needed.';
-export const SKILLS_SESSION_TEXT = 'An Agent Market skill of this Agent was turned off or uninstalled, and the current session still lists it. '
+export const SKILLS_SESSION_TEXT = 'An Agent Market skill of this Agent was turned off, uninstalled or revoked, and the current session still lists it. '
   + 'Start a new session now with the new-session skill. Do not check whether one is needed.';
 export const CONTROL_TIMEOUT_MS = 15_000;
 // The control queue gives up a request not delivered (or left running) after this; passed as its ack deadline. With
@@ -180,7 +180,7 @@ const isList = Array.isArray;
 // those made for starter messages, update_requests those made for user-ordered writes, retry_requests automatic ones
 // made while no session followed the last request; each has its own budget and none counts against another.
 // api_error_refunds lists the times a request was given back after a model API problem (DAILY_API_ERROR_REFUNDS).
-// skills is the one record of market skills turned off or uninstalled, {since, changed_at, requested_at, request_count,
+// skills is the one record of market skills turned off, uninstalled or revoked, {since, changed_at, requested_at, request_count,
 // control_id, delivered_at, stuck_at} or null: changes close together share it (changed_at is the latest), each
 // request is counted in skills_requests. It ends once a session started after changed_at (on zylos-core 1.x once it
 // was handed to group-activation.js as a write event), or SKILLS_MAX_WAIT_MS after changed_at.
@@ -672,7 +672,7 @@ export function createActivation({
     }
     if (!mayRequest(read(), 'skills')) return 'waiting';
     if (!(await idle(QUICK_IDLE_SECONDS))) return 'busy';
-    const r = await request('market skill turned off or uninstalled', 'skills');
+    const r = await request('market skill turned off, uninstalled or revoked', 'skills');
     return r === 'requested' || r === 'enqueue_failed' ? r : 'waiting';
   }
 
@@ -828,7 +828,7 @@ export function createActivation({
         q.removed = [...q.removed.filter((x) => x !== adoptionId), adoptionId];
       });
     },
-    // A market skill was turned off or uninstalled at `at`: the running session still lists it, so a new session is
+    // A market skill was turned off, uninstalled or revoked at `at`: the running session still lists it, so a new session is
     // asked for once the Agent is idle (see skillsStep; on zylos-core 1.x each running session group is restarted once
     // idle). Changes before the next check share one record, and so one session. Never throws.
     recordSkillChange({ at = iso() } = {}) {
@@ -847,7 +847,7 @@ export function createActivation({
           delete k.stuck_at;
         });
         state.clearAlert(SKILLS_STUCK_ALERT);
-        logger.info('activation: a market skill was turned off or uninstalled; a new session is asked for once the Agent is idle');
+        logger.info('activation: a market skill was turned off, uninstalled or revoked; a new session is asked for once the Agent is idle');
         return 'pending';
       } catch (err) {
         logger.warn(`activation: market skill change not recorded (${err.message}); the skill stays listed until the next session`);

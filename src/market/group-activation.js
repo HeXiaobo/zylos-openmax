@@ -15,7 +15,7 @@ import { StateError } from './state.js';
 // in memory only. A starter message whose DM group is running waits for that group's marker to show the template,
 // CONFIRM_WAIT_MS at most. The template loop never waits for a restart: a starter message waits WELCOME_LIST_WAIT_MS at
 // most for the running groups to be listed, and is held when they are not listed by then.
-// A market skill turned off or uninstalled (recordSkills) is a write event of its own kind, 'skills': the running
+// A market skill turned off, uninstalled or revoked (recordSkills) is a write event of its own kind, 'skills': the running
 // groups whose session started before it are restarted the same way, so their next session no longer lists the skill.
 
 export const CONFIRM_WAIT_MS = 5 * 60 * 1000;
@@ -491,7 +491,7 @@ export function createGroupActivation({
   }
 
   return {
-    // Market skills turned off or uninstalled, the latest at `at`: one write event that restarts the running groups whose
+    // Market skills turned off, uninstalled or revoked, the latest at `at`: one write event that restarts the running groups whose
     // session started before it. No starter message follows.
     recordSkills({ at }) {
       start({ kind: 'skills', at: Number.isFinite(Date.parse(at)) ? Date.parse(at) : now(), adoptionId: null, sha: null, removed: false });
