@@ -1443,8 +1443,10 @@ New `conn.invoke` params:
    options `继续执行` / `取消`.
 2. **Send the card**, as a `[CARD]` through the reply command (see
    comm-operations.md "Asking a question you intend to act on"). Copy `kind`,
-   `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. Add a
-   `title`, `summary` and `blocks` listing every action in plain words; put
+   `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. Keep
+   the prefilled `summary` line `操作人：<name>` verbatim (you may add text
+   after it; a summary without it is refused). Add a `title` and `blocks`
+   listing every action in plain words; put
    any outside effect (e.g. an invoice email to the customer) in its own
    quote block. The card is a one-question form that only the requester can
    answer: in a group, other members see it greyed out with
