@@ -23,6 +23,15 @@ import { agentTimeZone, isValidTimeZone, canonicalTimeZone, nextWallClockTime, d
 const [command, ...rest] = process.argv.slice(2);
 const params = rest.length ? JSON.parse(rest.join(' ')) : {};
 
+// A command's structured failure result: main() prints it on stdout and exits
+// 1 (via process.exitCode, so a piped stdout is flushed first — #475).
+class FailedResult extends Error {
+  constructor(result) {
+    super('command failed with a structured result');
+    this.result = result;
+  }
+}
+
 // Org resolution for the ORG-OWNED commands (mirrors conn.js PR#127). The backend
 // resolves the org from the JWT principal and 403s ("org membership required")
 // on an identity-only token for these routes. A bare get()/post() would silently
@@ -140,10 +149,7 @@ async function selfRename(newName) {
  */
 async function agentDomainCommand() {
   const result = await resolveAgentBaseUrl();
-  if (!result.ok) {
-    console.log(JSON.stringify(result, null, 2));
-    process.exit(1);
-  }
+  if (!result.ok) throw new FailedResult(result);
   return result;
 }
 
@@ -307,8 +313,7 @@ function selfPauseRefusal(err) {
 }
 
 function printSelfPauseRefusal(dryRun, code) {
-  console.log(JSON.stringify({ ok: false, dry_run: dryRun, code, reason: SELF_PAUSE_REASONS[code], retryable: false }, null, 2));
-  process.exit(1);
+  throw new FailedResult({ ok: false, dry_run: dryRun, code, reason: SELF_PAUSE_REASONS[code], retryable: false });
 }
 
 async function pauseSelf() {
@@ -327,8 +332,7 @@ async function pauseSelf() {
   } catch (err) {
     const refusal = selfPauseRefusal(err);
     if (!refusal) throw err;
-    console.log(JSON.stringify({ ok: false, dry_run: dryRun, ...refusal, retryable: false }, null, 2));
-    process.exit(1);
+    throw new FailedResult({ ok: false, dry_run: dryRun, ...refusal, retryable: false });
   }
   if (!data || typeof data !== 'object' || typeof data.status !== 'string' || !data.status) {
     throw new Error('core.pause_self: unexpected response from the platform (no status)');
@@ -623,24 +627,30 @@ Environment:
 async function main() {
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     printUsage();
-    process.exit(0);
+    return;
   }
   const handler = COMMANDS[command];
   if (!handler) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   try {
     const result = await handler();
     console.log(JSON.stringify(result, null, 2));
   } catch (err) {
+    if (err instanceof FailedResult) {
+      console.log(JSON.stringify(err.result, null, 2));
+      process.exitCode = 1;
+      return;
+    }
     const payload = { error: err.message };
     if (err.status) payload.status = err.status;
     const fieldErrors = err.body?.error?.errors;
     if (Array.isArray(fieldErrors) && fieldErrors.length > 0) payload.errors = fieldErrors;
     console.error(JSON.stringify(payload));
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
