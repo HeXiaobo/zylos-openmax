@@ -1753,3 +1753,93 @@ test('wsb#1053 look-back: what could not be told counts only when it could touch
     assert.deepEqual(outcome(host, reg), want, label);
   }
 });
+
+test('wsb#1053 (0T R3): xargs commands with ordinary words, code piped to an interpreter, python3 -I / -E / -O, comments, $(…) for source', () => {
+  const SK = (h) => path.join(h.zylosDir, '.claude/skills');
+  const P = (h) => path.join(SK(h), 'market--price-grab');
+  const prep = (h) => {
+    fs.mkdirSync(path.join(P(h), 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(P(h), 'scripts/grab.py'), '');
+    fs.writeFileSync(path.join(P(h), 'scripts/env.sh'), '');
+  };
+  const bash = (command, cwd) => (cwd === undefined ? toolRec('Bash', { command }) : { ...toolRec('Bash', { command }), cwd });
+  const USED = (ids) => ({ complete: true, skillIds: ids, reasons: [] });
+  const SPECIFIED = { complete: false, skillIds: [], reasons: ['cwd_unknown'] };
+  const run = (h) => `${P(h)}/scripts/grab.py`;
+  const rows = [
+    // xargs / parallel: only the command they run counts, not a later ordinary word
+    ['xargs -I{} python3 {} --since date', (h) => [bash(`find ${P(h)} -name '*.py' | xargs -I{} python3 {} --since date`)], ['sk_mkt_1'], SPECIFIED],
+    ['xargs -I{} sh -c \'echo {}; python3 {}\'', (h) => [bash(`find ${P(h)} -name '*.py' | xargs -I{} sh -c 'echo {}; python3 {}'`)], ['sk_mkt_1'], SPECIFIED],
+    ['xargs -n 1 rm is no use', () => [bash('find /tmp -name "*.log" | xargs -n 1 rm')], ['sk_mkt_1'], USED([])],
+    // code piped to an interpreter without a script is inline code (table row 24)
+    ['cat <<EOF | python3', (h) => [bash(`cat <<'EOF' | python3\nimport runpy\nrunpy.run_path('${run(h)}')\nEOF`)], ['sk_mkt_1'], SPECIFIED],
+    ['echo "…" | python3', (h) => [bash(`echo "import runpy; runpy.run_path('${run(h)}')" | python3`)], ['sk_mkt_1'], SPECIFIED],
+    ['curl … | python3 elsewhere', () => [bash('curl -s https://example.com/x.py | python3')], ['sk_mkt_1'], USED([])],
+    // python3 -I / -E / -O take no value
+    ['python3 -I', (h) => [bash(`python3 -I ${run(h)}`)], [], USED(['sk_mkt_1'])],
+    ['python3 -E', (h) => [bash(`python3 -E ${run(h)}`)], [], USED(['sk_mkt_1'])],
+    ['python3 -O', (h) => [bash(`python3 -O ${run(h)}`)], [], USED(['sk_mkt_1'])],
+    // a # inside a word is no comment (table row 38)
+    ['echo ${#x}; run', (h) => [bash(`echo \${#x}; python3 ${run(h)}`)], [], USED(['sk_mkt_1'])],
+    ['echo a#b; run', (h) => [bash(`echo a#b; python3 ${run(h)}`)], [], USED(['sk_mkt_1'])],
+    // source / . of a file from a command substitution
+    ['source $(find …)', (h) => [bash(`source $(find ${P(h)} -name env.sh)`)], ['sk_mkt_1'], SPECIFIED],
+    // a cd after a background & runs in the shell itself
+    ['sleep 1 & cd P; run', (h) => [bash(`sleep 1 & cd ${P(h)}; python3 scripts/grab.py`)], [], USED(['sk_mkt_1'])],
+    // cd with no argument goes home
+    ['cd; a path relative to home', (h) => [bash(`cd; python3 ${path.relative(h.home, run(h))}`)], [], USED(['sk_mkt_1'])],
+    // a dir run: its entry file, a file of the skill
+    ['node . in the skill dir', (h) => [bash('node .', P(h))], [], USED(['sk_mkt_1'])],
+    // a relative glob
+    ['cat scripts/*.py in the skill dir', (h) => [bash('cat scripts/*.py', P(h))], [], USED(['sk_mkt_1'])],
+    // the fallback leaves system skills out: an unclassified command inside one is no use
+    ['uv run inside a system skill', (h) => [bash('uv run scripts/x.py', path.join(SK(h), 'openmax'))], ['sk_mkt_1'], USED([])],
+  ];
+  for (const [label, mk, selected, want] of rows) {
+    const host = makeHost();
+    prep(host);
+    const { out } = runTurn(host, [userRec(inbound()), ...mk(host), turnEnd()], { selected });
+    assert.deepEqual(out, want, label);
+  }
+  // A long cd && chain stays linear (each cd's list end is precomputed).
+  const host = makeHost();
+  const chain = Array.from({ length: 40000 }, () => 'cd /tmp').join(' && ');
+  const t0 = Date.now();
+  const { out } = runTurn(host, [userRec(inbound()), toolRec('Bash', { command: chain }), turnEnd()]);
+  const ms = Date.now() - t0;
+  assert.ok(ms < 20000, `${ms} ms`);
+  assert.equal(out.complete, true);
+});
+
+test('wsb#1053 (0T R3) look-back: a command whose file is not on its line, .., a large pick', () => {
+  const SK = (h) => path.join(h.zylosDir, '.claude/skills');
+  const P = (h) => path.join(SK(h), 'market--price-grab');
+  const IN_CONTEXT = { complete: false, skillIds: [], reasons: ['skill_in_context'] };
+  const cases = [
+    // from an unknown dir, make / npm run / node . may touch any skill (PRD v0.3.49)
+    ['cd "$D" && make', () => [toolRec('Bash', { command: 'cd "$D" && make' })], IN_CONTEXT],
+    ['cd "$D" && npm run grab', () => [toolRec('Bash', { command: 'cd "$D" && npm run grab' })], IN_CONTEXT],
+    ['cd "$D" && node .', () => [toolRec('Bash', { command: 'cd "$D" && node .' })], IN_CONTEXT],
+    // .. from an unknown dir may reach any skill
+    ['cd "$D"; cat ../<skill>/SKILL.md', () => [toolRec('Bash', { command: 'cd "$D"; cat ../market--price-grab/SKILL.md' })], IN_CONTEXT],
+    // a pick too large to walk: any relative path may be its
+    ['a pick with more than 5000 files', (h) => {
+      const many = path.join(P(h), 'data');
+      fs.mkdirSync(many, { recursive: true });
+      for (let i = 0; i <= 5000; i++) fs.writeFileSync(path.join(many, `f${i}`), '');
+      return [toolRec('Bash', { command: 'cd "$D"; python3 scripts/nothere.py' })];
+    }, IN_CONTEXT],
+  ];
+  for (const [label, mk, want] of cases) {
+    const host = makeHost();
+    fs.mkdirSync(path.join(P(host), 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(P(host), 'scripts/grab.py'), '');
+    appendLog(host, [userRec('older turn'), ...mk(host), turnEnd()]);
+    assert.equal(register(host, { selected: ['sk_mkt_1'] }), true);
+    appendLog(host, [userRec(inbound()), sendRec(), turnEnd()]);
+    const { reg, ended } = advance(host);
+    assert.equal(ended, true);
+    assert.deepEqual(outcome(host, reg), want, label);
+  }
+});
+

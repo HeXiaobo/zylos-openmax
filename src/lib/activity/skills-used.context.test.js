@@ -397,3 +397,17 @@ test('decline in a merged turn: the head\'s mark goes to the lead with the turn\
   assert.deepEqual(resolveTurnOutcome(lead, { dir: host.stateDir, now: lead.scan.ended_at, runStore }).outcome,
     { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
 });
+
+test('wsb#1053 merged turn: a cwd_unknown in msg1\'s part reaches the lead (msg2 leads, its pick not seen used) → 已指定', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  for (const [id, selected] of [[S, []], [S2, [WEATHER]]]) assert.equal(register(host, { id, selected }), true);
+  appendLog(host, [userRec(inbound()), toolRec('Bash', { command: 'cd "$D"; python3 scripts/weather.py' }), queued(inbound(S2)), sendRec(S2), turnEnd()]);
+  for (const id of [S, S2]) assert.equal(advance(host, id).ended, true, id);
+  planFirstReply({ sourceMessageId: S2, convId: CONV, dir: host.stateDir }).settle('ok', '7913960000000000002');
+  const runStore = createRunStore({ dir: host.runsDir });
+  const head = readSkillTurn(S, { dir: host.stateDir });
+  assert.equal(resolveTurnOutcome(head, { dir: host.stateDir, now: head.scan.ended_at + 6 * 60 * 1000, runStore }).action, 'go');
+  const lead = readSkillTurn(S2, { dir: host.stateDir });
+  assert.deepEqual(resolveTurnOutcome(lead, { dir: host.stateDir, now: lead.scan.ended_at, runStore }).outcome, { complete: false, skillIds: [], reasons: ['cwd_unknown'] });
+});

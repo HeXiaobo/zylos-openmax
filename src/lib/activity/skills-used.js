@@ -283,11 +283,19 @@ const PREFIX_VALUE_OPTS = {
   sudo: ['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U'], nice: ['-n'], ionice: ['-c', '-n', '-p'],
   timeout: ['-s', '-k', '--signal', '--kill-after'], env: ['-u', '-C', '-S', '--unset', '--chdir', '--split-string'],
 };
-// Interpreter options that take a separate value (`python3 -X utf8 a.py`, `node -r dotenv/config a.js`).
-const RUNNER_VALUE_OPTS = new Set([
-  '-X', '-W', '-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions',
-  '--env-file', '--input-type', '-I', '-E', '--title', '-O', '--compiler-options', '--config', '--cwd',
-]);
+// Interpreter options that take a separate value, per interpreter (`python3 -X utf8 a.py`,
+// `node -r dotenv/config a.js`); `python3 -I / -E / -O` take none.
+const RUNNER_VALUE_OPTS = {
+  python: ['-X', '-W', '--check-hash-based-pycs'],
+  node: ['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--env-file', '--input-type', '--title', '--inspect-port'],
+  ruby: ['-r', '-I', '-E', '-C'],
+  bash: ['-o', '-O'],
+  'ts-node': ['-r', '--require', '-O', '--compiler-options', '-P', '--project'],
+  tsx: ['-r', '--require', '--import', '--tsconfig'],
+  bun: ['-r', '--preload', '--cwd', '--config'],
+  deno: ['--config', '--import-map', '--env-file'],
+};
+const runnerValueOpts = (verb) => RUNNER_VALUE_OPTS[/^python/.test(verb) ? 'python' : ['sh', 'zsh'].includes(verb) ? 'bash' : verb] || [];
 // Interpreter options known to take no value; any other option before the script makes its operand unsure.
 const RUNNER_FLAG_RE = /^(-[uBOsSqbvdiEItwW]+|-OO|--[\w-]+=.*|--(no-warnings|trace-warnings|enable-source-maps|inspect|inspect-brk|watch|experimental-[\w-]+|no-deprecation|trace-uncaught|preserve-symlinks|abort-on-uncaught-exception|unbuffered|verbose|quiet)|-x|-e|-v|--)$/;
 // Inputs that start or enter a turn (an `enqueue` only queues a message).
@@ -1135,7 +1143,7 @@ function bashRunArgs(simple) {
   if ((verb === 'deno' || verb === 'bun') && words[k] === 'run') k++;
   while (k < words.length && words[k].startsWith('-') && words[k] !== '-' && !words[k].startsWith('<')) {
     if (/^-(c|e|m|p|-eval|-print)$/.test(words[k]) && !(verb === 'bash' && words[k] === '-e')) return []; // inline code or a module, no script
-    if (RUNNER_VALUE_OPTS.has(words[k])) k++;
+    if (runnerValueOpts(verb).includes(words[k])) k++;
     else if (!RUNNER_FLAG_RE.test(words[k])) loose = true;
     k++;
   }
@@ -1170,17 +1178,35 @@ function cdTarget(words, cwd, homeDir) {
 }
 
 // A separator after which the shell's dir cannot be told: a subshell or
-// command substitution (the split does not track where it ends), `||`, a
-// pipe or a background `&` (each side of a pipe, an `&` list, runs in a subshell).
-const UNTRACKED_SEP_RE = /[(`|]|(^|[^&])&($|[^&])/;
+// command substitution (the split does not track where it ends), `||` or a
+// pipe (each side of a pipe runs in a subshell). After a background `&` the
+// shell goes on in its own dir (`sleep 1 & cd P` moves it); the `&` list
+// itself runs in a subshell (bgSep).
+const UNTRACKED_SEP_RE = /[(`|]/;
 // The separator joins a pipe (`|`, not `||`).
 const pipeSep = (sep) => /(^|[^|])\|($|[^|])/.test(sep);
 // The separator ends a list in the background (`&`, not `&&`).
 const bgSep = (sep) => /(^|[^&])&($|[^&])/.test(sep);
 // Longest variable value followed (a value built from values can double each time).
 const MAX_VAR_LENGTH = 4096;
-// Commands that run a command with arguments read from their input.
+// Commands that run a command with arguments read from their input, and their options that take a value.
 const ARG_FEEDERS = new Set(['xargs', 'parallel']);
+const FEEDER_VALUE_OPTS = {
+  xargs: ['-I', '-n', '-P', '-L', '-l', '-s', '-d', '-E', '-e', '-a', '--arg-file', '--delimiter', '--max-args', '--max-procs', '--max-lines', '--max-chars', '--replace', '--eof'],
+  parallel: ['-j', '--jobs', '-I', '-N', '-n', '-a', '--arg-file', '-d', '--delimiter', '--colsep', '-C', '--joblog', '--results', '--tmpdir', '--workdir', '--wd', '-S', '--sshlogin'],
+};
+/**
+ * The command xargs / parallel runs (its options and their values skipped):
+ * its first word, '' when there is none (xargs's echo).
+ */
+function fedVerb(words) {
+  const opts = FEEDER_VALUE_OPTS[words[0]] || [];
+  let k = 1;
+  while (k < words.length && words[k].startsWith('-')) k += opts.includes(words[k]) ? 2 : 1;
+  if (k >= words.length) return '';
+  // A quoted template (`parallel 'python3 {}'`) is no known non-use either way.
+  return unquote(words[k]);
+}
 // Flags with which a script runner only prints its version or help.
 const VERSION_FLAGS = new Set(['-v', '-V', '--version', '-h', '--help']);
 // Compound commands whose body runs conditionally or repeatedly, and their ends.
@@ -1192,7 +1218,7 @@ const BLOCK_CLOSE = new Set(['fi', 'esac', 'done']);
  * (bashRunArgs), each with the shell's dir at that point: `cwd` (the
  * record's, where the command starts), moved by each `cd` / `pushd` in it.
  * The dir is unknown (null) from a `cd` on that comes after a subshell,
- * command substitution, `||`, pipe or background `&` (UNTRACKED_SEP_RE),
+ * command substitution, `||` or pipe (UNTRACKED_SEP_RE),
  * from a `cd` joined to a pipe or in a list run in the background, and from
  * a `cd` to a variable whose value cannot be told: one assigned inside
  * if / case / a loop, after `&&` / `||`, or twice with different values.
@@ -1209,6 +1235,11 @@ function bashFileArgs(command, cwd, homeDir) {
   let tainted = false;
   let depth = 0; // inside if / case / a loop
   const isCd = (p) => ['cd', 'pushd', 'popd'].includes(commandWords(p.text)[0]);
+  // The last part of the list (joined by && / ||) each part is in.
+  const listEnd = new Array(parts.length);
+  for (let j = parts.length - 1; j >= 0; j--) {
+    listEnd[j] = j < parts.length - 1 && /^\s*(&&|\|\|)\s*$/.test(parts[j].after) ? listEnd[j + 1] : j;
+  }
   const firstCd = parts.findIndex(isCd);
   const vars = {}; // NAME → value set earlier in the command (null: not known)
   const setVar = (name, value, conditional) => {
@@ -1242,9 +1273,7 @@ function bashFileArgs(command, cwd, homeDir) {
     if (!words[0]) continue;
     if (['cd', 'pushd', 'popd'].includes(words[0])) {
       // The list this cd is in (joined by && / ||) runs in the background.
-      let j = i;
-      while (j < parts.length - 1 && /^\s*(&&|\|\|)\s*$/.test(parts[j].after)) j++;
-      const subshell = pipeSep(before) || pipeSep(after) || bgSep(parts[j].after);
+      const subshell = pipeSep(before) || pipeSep(after) || bgSep(parts[listEnd[i]].after);
       cwd = tainted || subshell ? null : cdTarget(words, cwd, homeDir);
       continue;
     }
@@ -1258,17 +1287,20 @@ function bashFileArgs(command, cwd, homeDir) {
     const nonUse = (NON_USE_VERBS.has(words[0]) && !words.some((w) => /^-(exec|execdir|ok)$/.test(w))) // find -exec runs
       || (SCRIPT_RUNNERS.has(plain[0]) && plain.length > 1 && plain.slice(1).every((w) => VERSION_FLAGS.has(w)));
     // A read or run whose operand comes from a command substitution (`python3 $(find …)`, `cat \`ls\``): which file is unknown.
-    if (/^(\$\(|`)/.test(after) && (BASH_READ_VERBS.has(plain[0]) || SCRIPT_RUNNERS.has(plain[0]) || ['source', '.'].includes(plain[0]) || ARG_FEEDERS.has(plain[0]))) {
+    if (/^(\$\(|`)/.test(after) && (BASH_READ_VERBS.has(plain[0]) || SCRIPT_RUNNERS.has(plain[0]) || ['source', '.'].includes(plain[0]))) {
       others.push({ text: '', cwd, unknown: true });
       continue;
     }
-    // An interpreter reading its script from a heredoc: the body is inline code (`python3 <<'EOF'`).
+    // An interpreter reading its script from a heredoc, or from a pipe
+    // (`cat <<'EOF' | python3`, `echo "…" | python3`): that text is inline code.
     if (!found.length && SCRIPT_RUNNERS.has(plain[0]) && typeof heredoc === 'string') others.push({ text: heredoc, cwd });
-    if (!found.length && !nonUse && !BASH_READ_VERBS.has(words[0])
-      && !declinedArgs({ name: 'Bash', input: { command: simple } }).length) {
+    if (!found.length && SCRIPT_RUNNERS.has(plain[0]) && i > 0 && pipeSep(before)) {
+      others.push({ text: `${parts[i - 1].text}\n${parts[i - 1].heredoc ?? ''}`, cwd });
+    }
+    if (!found.length && !nonUse && !BASH_READ_VERBS.has(words[0])) {
       // xargs / parallel running anything but a known non-use: the file may
       // come from its input (`find … | xargs python3`, `… | xargs cat`), which cannot be told.
-      const fed = ARG_FEEDERS.has(plain[0]) && plain.length > 1 && !plain.slice(1).some((w) => NON_USE_VERBS.has(unquote(w).split(/\s+/)[0]));
+      const fed = ARG_FEEDERS.has(plain[0]) && fedVerb(plain) !== '' && !NON_USE_VERBS.has(fedVerb(plain));
       others.push({ text: stripOutputRedirects(words.join(' ')), cwd, unknown: fed });
     }
   }
@@ -1362,7 +1394,10 @@ function skillFilesUsed(ev, isLocal, shellDirs) {
         if (loose || (preCd && /\/|\.\w+$/.test(a))) out.maybe.push({ rel: a });
         continue;
       }
-      for (const [skills, dir] of skillFilePaths(abs)) if (isLocal(skills, cwd)) add(dir);
+      // A dir run or read (`node .`): its entry file, so a file of the skill it is in.
+      let isDir = false;
+      try { isDir = glob < 0 && fs.statSync(abs).isDirectory(); } catch {}
+      for (const [skills, dir] of skillFilePaths(isDir ? path.join(abs, '.x') : abs)) if (isLocal(skills, cwd)) add(dir);
     }
     return out;
   };
@@ -1378,8 +1413,10 @@ function skillFilesUsed(ev, isLocal, shellDirs) {
     for (const { text, cwd, unknown } of others) {
       const n = named(text, cwd);
       const inside = cwd ? named(path.join(cwd, '.x'), cwd).dirs : [];
-      if (unknown) maybe.push('any');
-      maybe.push(...n.maybe);
+      // From an unknown dir, a command whose file is not on its line (`make`,
+      // `npm run x`, `node .`) may touch any skill, not only one with that word as a path.
+      if (unknown || (!cwd && n.maybe.length)) maybe.push('any');
+      else maybe.push(...n.maybe);
       for (const dir of [...n.dirs, ...inside]) if (!isSystemSkillDir(dir)) maybe.push({ dir });
     }
   }
@@ -1687,7 +1724,8 @@ function maybeTouches(maybe, picks) {
     if (m.dir !== undefined && picks.some((p) => p.name === m.dir)) return true;
     if (m.rel === undefined) continue;
     const rel = path.normalize(m.rel).replace(/\/+$/, '');
-    if (rel.startsWith('..') || /[*?[]/.test(rel)) { if (picks.length) return true; continue; }
+    // `.` (`node .`), `..` or a glob may be any pick's.
+    if (rel === '.' || rel.startsWith('..') || /[*?[]/.test(rel)) { if (picks.length) return true; continue; }
     if (picks.some((p) => p.full || p.files.some((f) => f.endsWith(`/${rel}`)))) return true;
   }
   return false;
