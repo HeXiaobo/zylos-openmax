@@ -72,7 +72,8 @@
  *   3. not loaded earlier, not used         → not used (complete);
  *   4. not loaded earlier, used this turn   → used (listed).
  * "Loaded" is what applyWorkEvent counts as a use (a Skill call, a read of
- * a skill's file, a run of its script), in the anchored log before the anchor; the main session only
+ * a skill's file, a run of its script; no 「不适用」 decline applied, below),
+ * in the anchored log before the anchor; the main session only
  * (sidechain records are filtered out by the adapter). Skills the user did
  * not pick are not looked for (a known limitation: one the Agent answered
  * from context is not listed). The reason is added only to a turn that is
@@ -136,7 +137,10 @@
  * again (later reads or runs do not), a decline of a skill the turn did not
  * use changes nothing, and an unknown name is ignored. A declined pick is a
  * definite 没用到 even when it was loaded in an earlier turn (no
- * skill_in_context). Marks of earlier turns do not count.
+ * skill_in_context). Marks of earlier turns do not count: the look-back
+ * records loads only and applies no decline, so an earlier command that both
+ * reads a skill's file and declines it (`cat …/SKILL.md && node …/skills.js
+ * decline x`) still leaves the skill loaded.
  *
  * skill_id: a market-installed skill lives in skills/market--<slug>/ with a
  * `.market-managed` file naming its skill_id; any other skill directory is
@@ -723,7 +727,7 @@ const backgroundTaskId = (meta) => [meta?.agentId, meta?.backgroundTaskId]
  * OPENM-1734), deferred work that cannot be followed (bg_untracked), a
  * synchronous subagent (delegated).
  */
-function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => true, isLocalSkillsDir = () => true }) {
+function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => true, isLocalSkillsDir = () => true }, { loadsOnly = false } = {}) {
   const why = (r) => addReason(acc, r);
   const bg = (callId) => {
     if (typeof callId === 'string' && callId && !acc.bg_calls.includes(callId)) acc.bg_calls.push(callId);
@@ -777,7 +781,10 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
     if (!id) { why('unrecognized_skill'); continue; }
     if (!acc.ids.includes(id) && !(acc.declined || []).includes(id)) acc.ids.push(id);
   }
-  // 「不适用」: the skill leaves the turn's list.
+  // 「不适用」: the skill leaves the turn's list. Not in the look-back
+  // (loadsOnly): marks of earlier turns do not count, and a read is a load
+  // even when the same command declines the skill.
+  if (loadsOnly) return;
   for (const arg of declinedArgs(ev)) {
     // A skill dir or name maps to its id; anything else is taken as the id itself.
     const id = resolveDir(arg) || resolve(arg) || arg;
@@ -1375,7 +1382,7 @@ function advanceLookback(reg, { budget, ctx }) {
         if (!ev || ev.t === 'unknown') { c.status = 'partial'; break; }
         if (ev.t !== 'tool_start') continue;
         const probe = { ids: [], reasons: [], bg_calls: [], bg_untracked: false, delegated: false };
-        applyWorkEvent(probe, ev, ctx);
+        applyWorkEvent(probe, ev, ctx, { loadsOnly: true });
         for (const id of probe.ids) if (!c.loaded.includes(id)) c.loaded.push(id);
       }
       if (c.status !== 'reading') break;

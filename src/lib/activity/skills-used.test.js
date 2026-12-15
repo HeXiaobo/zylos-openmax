@@ -612,6 +612,9 @@ test('buildSkillIdMap.known — any name a skill dir claims, mapped or not', () 
   assert.equal(map.known('simplify'), false);
 });
 
+/** A path in `h`'s own skills dir (a host path, so only the tool / system-skill rules decide). */
+const hostSkillPath = (h, rel) => path.join(h.zylosDir, '.claude/skills', rel);
+
 /** A turn whose only tool call is `rec`: complete, listing exactly `ids` (PRD v0.3.35 §6.5: a direct SKILL.md read is a use). */
 function assertListed(host, rec, ids, label) {
   const { out } = runTurn(host, [userRec(inbound()), rec, turnEnd()]);
@@ -619,22 +622,25 @@ function assertListed(host, rec, ids, label) {
 }
 
 test('only Read / Bash reads of a non-system SKILL.md are a use of that skill', () => {
+  // Paths in this host's skills dir (hostSkillPath), so the tool / system-skill rule decides, not the host check.
   const complete = [
     // system skills: read by the runtime itself (comm-bridge before a send, Memory Sync)
-    toolRec('Read', { file_path: '/home/x/zylos/.claude/skills/comm-bridge/SKILL.md' }),
-    toolRec('Read', { file_path: '/home/x/zylos/.claude/skills/zylos-memory/SKILL.md' }),
-    toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/scheduler/SKILL.md' }),
-    toolRec('Read', { file_path: '/home/x/zylos/.claude/skills/openmax/SKILL.md' }),
-    toolRec('Read', { file_path: '/home/x/zylos/.claude/skills/Restart-Claude/SKILL.md' }),
-    toolRec('Bash', { command: 'head -40 ~/zylos/.claude/skills/upgrade-claude/SKILL.md' }),
+    (h) => toolRec('Read', { file_path: hostSkillPath(h, 'comm-bridge/SKILL.md') }),
+    (h) => toolRec('Read', { file_path: hostSkillPath(h, 'zylos-memory/SKILL.md') }),
+    () => toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/scheduler/SKILL.md' }),
+    (h) => toolRec('Read', { file_path: hostSkillPath(h, 'openmax/SKILL.md') }),
+    (h) => toolRec('Read', { file_path: hostSkillPath(h, 'Restart-Claude/SKILL.md') }),
+    () => toolRec('Bash', { command: 'head -40 ~/zylos/.claude/skills/upgrade-claude/SKILL.md' }),
     // not reads of a skill's content
-    toolRec('Grep', { pattern: 'name:', path: '/home/x/zylos/.claude/skills/weekly-report/SKILL.md' }),
-    toolRec('Glob', { pattern: 'skills/weekly-report/SKILL.md' }),
-    toolRec('Bash', { command: 'ls -la ~/zylos/.claude/skills/weekly-report/SKILL.md' }),
-    toolRec('Edit', { file_path: '/home/x/zylos/.claude/skills/weekly-report/SKILL.md', old_string: 'a', new_string: 'b' }),
+    (h) => toolRec('Grep', { pattern: 'name:', path: hostSkillPath(h, 'weekly-report/SKILL.md') }),
+    (h) => toolRec('Glob', { pattern: hostSkillPath(h, 'weekly-report/SKILL.md') }),
+    () => toolRec('Bash', { command: 'ls -la ~/zylos/.claude/skills/weekly-report/SKILL.md' }),
+    (h) => toolRec('Edit', { file_path: hostSkillPath(h, 'weekly-report/SKILL.md'), old_string: 'a', new_string: 'b' }),
   ];
-  for (const rec of complete) {
-    assertListed(makeHost(), rec, [], JSON.stringify(rec.message.content[0].input));
+  for (const mk of complete) {
+    const host = makeHost();
+    const rec = mk(host);
+    assertListed(host, rec, [], JSON.stringify(rec.message.content[0].input));
   }
   const reads = [
     [(h) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills/weekly-report/SKILL.md') }), ['local:weekly-report']],
@@ -1115,18 +1121,20 @@ test('PRD v0.3.43: reading any file of a skill or running its script is a use; w
     toolRec('Bash', { command: `cp /tmp/a.md ${W}/references/a.md && chmod +x ${W}/scripts/run.sh && mkdir -p ${W}/x/y` }),
     toolRec('Bash', { command: `sed -i 's/a/b/' ${W}/references/format.md` }),
     toolRec('Bash', { command: `bash -c "echo ${W}/scripts/run.sh"` }),
-    toolRec('Edit', { file_path: '/home/x/zylos/.claude/skills/weekly-report/references/format.md', old_string: 'a', new_string: 'b' }),
-    toolRec('Write', { file_path: '/home/x/zylos/.claude/skills/weekly-report/scripts/new.sh', content: 'x' }),
+    (h) => toolRec('Edit', { file_path: hostSkillPath(h, 'weekly-report/references/format.md'), old_string: 'a', new_string: 'b' }),
+    (h) => toolRec('Write', { file_path: hostSkillPath(h, 'weekly-report/scripts/new.sh'), content: 'x' }),
     // system skills: comm-bridge's sender, the openmax CLIs
     toolRec('Bash', { command: 'node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "openmax" "x" "hi"' }),
     toolRec('Bash', { command: 'node ~/zylos/.claude/skills/openmax/src/cli/tm.js task.list \'{}\'' }),
-    toolRec('Read', { file_path: '/home/x/zylos/.claude/skills/scheduler/references/cli.md' }),
+    (h) => toolRec('Read', { file_path: hostSkillPath(h, 'scheduler/references/cli.md') }),
     // not this host's skills dir; a dot dir is no skill
     toolRec('Bash', { command: 'node ~/zylos/workspace/repo/skills/weekly-report/scripts/gen.js' }),
     toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/.cache/x.json' }),
   ];
-  for (const rec of notUses) {
-    assertListed(makeHost(), rec, [], JSON.stringify(rec.message.content[0].input));
+  for (const r of notUses) {
+    const host = makeHost();
+    const rec = typeof r === 'function' ? r(host) : r;
+    assertListed(host, rec, [], JSON.stringify(rec.message.content[0].input));
   }
 });
 

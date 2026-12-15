@@ -10,6 +10,7 @@ import {
 } from './skills-used.js';
 import { encodeProjectDir } from './collector.js';
 import { createRunStore } from './run-store.js';
+import { MAX_LINE_BYTES } from './constants.js';
 
 // OPENM-1396, PRD v0.3.43 §6.5 (Mia 12-15): a picked skill loaded in an
 // earlier turn of the same session may be answered from context without a
@@ -206,6 +207,24 @@ test('look-back failure → 已指定, never 没用到: an unreadable record bef
   turnAfterTicks(host, (file) => fs.writeFileSync(file, ''));
 });
 
+test('look-back failure → 已指定: an over-long line before the anchor (skipped, it may have hidden a load)', () => {
+  const host = makeHost();
+  const p = appendLog(host, [userRec('hi'), turnEnd()]);
+  fs.appendFileSync(p, line(userRec('x'.repeat(MAX_LINE_BYTES + 16))));
+  appendLog(host, [userRec('again'), turnEnd()]);
+  assert.equal(register(host), true);
+  appendLog(host, [userRec(inbound()), sendRec(), turnEnd()]);
+  let r;
+  for (let i = 0; i < 10 && !r?.ended; i++) r = advance(host);
+  assert.equal(r.ended, true);
+  assert.equal(r.reg.scan.ctx.status, 'partial');
+  assert.deepEqual(outcomeOf(host, r.reg), IN_CONTEXT, 'not a complete 没用到');
+});
+
+test('look-back failure → 已指定: the log deleted while the look-back is read over ticks (cannot stat it)', () => {
+  turnAfterTicks(makeHost(), (file) => fs.unlinkSync(file));
+});
+
 /** Earlier turns, then this turn, with a tiny budget so the look-back spans ticks; `between` runs after the first tick. */
 function turnAfterTicks(host, between) {
   const before = Array.from({ length: 20 }, (_, i) => [userRec(`q${i}`), turnEnd()]).flat();
@@ -309,7 +328,8 @@ test('merged turn: the lead\'s own picks decide skill_in_context (msg2 leads, it
 
 // d518 「不适用」: the Agent read a picked skill, found it does not apply, said so and ran the marker.
 const decline = (skill, cli = '~/zylos/.claude/skills/openmax/src/cli/skills.js') => toolRec('Bash', { command: `node ${cli} decline ${skill}` });
-const readWeather = () => toolRec('Read', { file_path: '/home/x/zylos/.claude/skills/market--weather/SKILL.md' });
+// A read in the host's own skills dir (a /home/x path is no host path, so it would not be a use and the mark would remove nothing).
+const readWeather = (h) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills/market--weather/SKILL.md') });
 
 test('decline: a read then the mark → the skill leaves the list (没用到, complete); other skills stay', () => {
   for (const arg of [WEATHER, 'market--weather', '"market--weather"']) {
@@ -322,7 +342,7 @@ test('decline: a read then the mark → the skill leaves the list (没用到, co
 
 test('decline: a formal Skill call after the mark lists it again; a read or a script run after it does not', () => {
   let host = makeHost();
-  let r = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), readWeather(), decline(WEATHER), skillRec('天气查询'), turnEnd()]);
+  let r = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), readWeather(host), decline(WEATHER), skillRec('天气查询'), turnEnd()]);
   assert.deepEqual(r.out, { complete: true, skillIds: [WEATHER], reasons: [] });
   host = makeHost();
   const run = toolRec('Bash', { command: 'python3 ~/zylos/.claude/skills/market--weather/scripts/fetch.py' });
@@ -353,11 +373,19 @@ test('decline: a pick loaded in an earlier turn and marked this turn is a defini
   assert.deepEqual(r.out, IN_CONTEXT);
 });
 
+test('decline: an earlier turn\'s single command that reads the skill and marks it still leaves it loaded (marks of earlier turns do not count)', () => {
+  const host = makeHost();
+  const both = toolRec('Bash', { command: `cat ~/zylos/.claude/skills/market--weather/SKILL.md && node ~/zylos/.claude/skills/openmax/src/cli/skills.js decline ${WEATHER}` });
+  const r = turnAfter(host, [userRec('16:26 上海天气?'), both, turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, IN_CONTEXT);
+  assert.deepEqual(r.reg.scan.ctx, { status: 'whole', loaded: [WEATHER] });
+});
+
 test('decline in a merged turn: the head\'s mark goes to the lead with the turn\'s skills', () => {
   const host = makeHost();
   appendLog(host, EARLIER_WEATHER);
   for (const [id, selected] of [[S, []], [S2, [WEATHER]]]) assert.equal(register(host, { id, selected }), true);
-  appendLog(host, [userRec(inbound()), readWeather(), decline(WEATHER), queued(inbound(S2)), skillRec('weekly-report'), sendRec(S2), turnEnd()]);
+  appendLog(host, [userRec(inbound()), readWeather(host), decline(WEATHER), queued(inbound(S2)), skillRec('weekly-report'), sendRec(S2), turnEnd()]);
   for (const id of [S, S2]) assert.equal(advance(host, id).ended, true, id);
   planFirstReply({ sourceMessageId: S2, convId: CONV, dir: host.stateDir }).settle('ok', '7913960000000000002');
   const runStore = createRunStore({ dir: host.runsDir });
