@@ -38,7 +38,7 @@ import { resolveInboundContent } from './lib/inbound-content.js';
 import {
   unreadableReasonOf, routeContentFetchFailure, MAX_UNREADABLE_SKIP_CONVERSATIONS_PER_SWEEP,
 } from './lib/unreadable-message.js';
-import { formatInboundForC4, formatEndpoint, newClientMsgId } from './lib/message.js';
+import { formatInboundForC4, formatEndpoint, newClientMsgId, senderText } from './lib/message.js';
 import { isSystemSender, senderMemberFrom, inboundPriority } from './lib/system-message.js';
 import { deliverySessionOf } from './lib/delivery-session.js';
 import {
@@ -1390,7 +1390,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
         }
         const qKind = qIsImage ? 'image' : 'file';
         if (!qText && (qIsImage || qAllAtts.length > 0)) {
-          qText = qAllAtts.map(a => `[${qKind}${a?.file_name ? ': ' + a.file_name : ''}]`).join(' ') || `[${qKind}]`;
+          qText = qAllAtts.map(a => `[${qKind}${a?.file_name ? ': ' + senderText(a.file_name) : ''}]`).join(' ') || `[${qKind}]`;
         }
         for (const qAtt of qAllAtts) {
           const qMediaId = qAtt?.artifact_id;
@@ -1400,7 +1400,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
             const qPath = await downloadInboundAttachment(orgConfig, qMediaId, qOrigName);
             if (qPath) {
               qText += ` ---- ${qKind}: ${qPath}`;
-              if (qOrigName) qText += ` name="${qOrigName}"`;
+              if (qOrigName) qText += ` name="${senderText(qOrigName)}"`;
             }
           } catch (e) {
             warn('quoted media fetch failed:', qMediaId, e.message);

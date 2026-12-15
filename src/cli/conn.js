@@ -32,8 +32,8 @@ import {
   appendEffectLog, classifyEffect, paramsDigest, readEffectLog, readOnlyMarkerCandidate, summarizeEffectLog,
 } from '../lib/conn-effect.js';
 import {
-  CONFIRM_CARD_STALE_MS, CONFIRM_OPTION_INDEX, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmActionsView, confirmPolicyLoosening, createExternalConfirmRecord,
-  confirmCardTemplate, describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
+  CONFIRM_CARD_STALE_MS, CONFIRM_DEFAULT_LANG, CONFIRM_LANGS, CONFIRM_OPTION_INDEX, confirmLang, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmActionsView, confirmPolicyLoosening, createExternalConfirmRecord,
+  confirmCardTemplate, confirmOperator, describeConfirmPolicy, reconfirmBody, RECONFIRM_FALLBACK_TEXT, sameConfirmActions, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { askedOfList, findPendingQuestion, storeConfirmParamsForCards } from '../lib/pending-question.js';
@@ -1655,6 +1655,17 @@ function requesterMemberIdParam() {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined;
 }
 
+// The requester's display name for the confirmation card's 操作人 line, or
+// null when cws-core cannot tell (the caller falls back to the member id).
+async function memberProfile(orgId, memberId) {
+  try {
+    const m = await getForOrg(orgId, apiPath(`/members/${encodeURIComponent(memberId)}`), undefined, { timeoutMs: 3000, quietOnSuccess: true });
+    return { name: m?.display_name || m?.username || null, locale: typeof m?.locale === 'string' ? m.locale : null };
+  } catch {
+    return { name: null, locale: null };
+  }
+}
+
 function orgConfirmPolicy(orgId) {
   return resolveConfirmPolicy(getOrgByOrgId(orgId)?.connector_confirm);
 }
@@ -1970,11 +1981,11 @@ async function runConfirmPrepare() {
     .map(({ app, action, connectionId, summary, effect, digest }) => ({ app, action, connectionId, summary, effect, digest }));
   let requester = requesterMemberIdParam();
   if (original) {
-    // The re-confirmation asks about exactly the original card's actions.
-    const want = [...new Set((original.meta?.actions || []).map((a) => String(a?.digest)))].sort();
-    const got = [...new Set(metaActions.map((a) => a.digest))].sort();
-    if (want.length !== got.length || want.some((d, i) => d !== got[i])) {
-      throw Object.assign(bad(`reconfirmOf: the actions / params differ from card ${reconfirmOf}'s (digests must be the same set) — pass the original actions with identical params, or prepare a new card without reconfirmOf`), { code: 'digest_mismatch' });
+    // The re-confirmation asks about exactly the original card's actions:
+    // same connection, action and params digest, each as many times as on
+    // the original (the same check the send runs, so the card is not refused there).
+    if (!sameConfirmActions(original.meta?.actions, metaActions)) {
+      throw Object.assign(bad(`reconfirmOf: the actions differ from card ${reconfirmOf}'s (each connection, action and params must be the same, each exactly as many times as on that card) — pass the original actions with identical params, or prepare a new card without reconfirmOf`), { code: 'digest_mismatch' });
     }
     const was = askedOfList(original)[0];
     if (requester && was && requester !== was) {
@@ -1988,23 +1999,43 @@ async function runConfirmPrepare() {
       { code: 'requester_missing', actions: out },
     );
   }
+  // lang: the requester's language for the card's fixed wording (question,
+  // options, operator line). Order: the `lang` passed, else (re-confirmation)
+  // the original card's, else the requester's interface language (cws-core
+  // member `locale`, Workspace only), else Chinese, the wording before.
+  if (params.lang !== undefined && typeof params.lang !== 'string') throw bad('lang must be a language tag string such as "en", "de" or "pt-BR"');
+  // External IM: the requester is an IM id, not a Workspace member, so /members would 404; the chat sender name is used below.
+  const profile = metaActions.length && !ext ? await memberProfile(orgId, requester) : { name: null, locale: null };
+  // Only a recognized language is recorded on the card (meta.lang); without
+  // one the card is exactly the Chinese card it was before.
+  const cardLang = confirmLang(params.lang) || confirmLang(original?.meta?.lang) || confirmLang(profile.locale) || undefined;
+  const lang = cardLang || CONFIRM_DEFAULT_LANG;
   const res = {
     org_id: orgId,
     confirm_enabled: policy.enabled,
     actions: out,
     meta: { actions: metaActions },
   };
+  if (metaActions.length) {
+    res.operator = confirmOperator(requester, profile.name, lang);
+    res.lang = lang;
+    if (params.lang !== undefined && !confirmLang(params.lang)) {
+      res.warning = `lang ${JSON.stringify(params.lang)} is not one of ${CONFIRM_LANGS.join(', ')}: the card's fixed wording uses ${lang}.`;
+    }
+  }
   if (metaActions.length && ext) {
     let requestRow = null;
     try { requestRow = await externalC4Reader.requestRow(ext.channel, ext.endpoint); } catch { requestRow = null; }
     const rec = createExternalConfirmRecord({
-      actions: metaActions, requesterMemberId: requester, channel: ext.channel, endpoint: ext.endpoint, requestRow,
+      actions: metaActions, requesterMemberId: requester, channel: ext.channel, endpoint: ext.endpoint, requestRow, lang: cardLang,
     });
     res.external = {
       id: rec.id, channel: rec.channel, endpoint: rec.endpoint, prepared_at: rec.askedAt,
       confirm_by: new Date(Date.parse(rec.askedAt) + CONNECTOR_CONFIRM_TTL_MS).toISOString(),
     };
-    res.instruction = 'External IM: no card. In that chat (same thread), list each action in plain words and ask the requester to reply to confirm. End the turn. '
+    // An external requester is not a Workspace member: name them as the chat does.
+    res.operator = confirmOperator(requester, rec.requesterSender, lang);
+    res.instruction = `External IM: no card. In that chat (same thread), list each action in plain words, state the operator with this line verbatim: ${JSON.stringify(res.operator.line)}, and ask the requester to reply to confirm. End the turn. `
       + 'After they reply (within 30 minutes), call conn.invoke for each action with EXACTLY the same params and '
       + `confirmation={"external":true,"id":"${rec.id}","by":"<who replied>","at":"<when>","text":"<their exact reply>"}. `
       + `The requester's LATEST message in that chat / thread after this prepare must be exactly text (the current message only, not quoted or earlier text) and come from the request's sender (${rec.requesterSender}); `
@@ -2023,11 +2054,37 @@ async function runConfirmPrepare() {
       .map(({ x, i }) => ({ digest: x.digest, params: paramsOf[i], where: `actions[${i}]` })));
     // A one-question form only the requester can answer (OPENM-1667): in a
     // group, the platform refuses anyone else's submit and the card stays open.
-    res.card = confirmCardTemplate(requester, metaActions, original ? { reconfirm: { sentAt: original.askedAt } } : {});
-    const answer = original ? '继续执行' : '确认执行';
-    res.instruction = 'Send ONE [CARD] with this kind / askedOf / answerers (the requester) / fields / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
-      + `Then end the turn; after the requester submits ${answer} (whenever that is), run conn.confirm_actions {"card":"<card message id>"} and call conn.invoke for each action with confirmation=<card message id> and EXACTLY the params it returns.`;
-    if (original) res.reconfirm_of = { card: String(original.cardMessageId), sent_at: original.askedAt };
+    // A re-confirmation card repeats the original card's title, summary and
+    // body (OPENM-1668 #6): the Agent sends them as returned, and the send
+    // refuses changed blocks (confirmCardProblem). An original recorded before
+    // its body was kept gets one block per action summary instead.
+    const body = original ? reconfirmBody(original) : null;
+    res.card = confirmCardTemplate(requester, metaActions, {
+      operatorLine: res.operator.line,
+      lang: cardLang,
+      ...(original ? {
+        reconfirm: {
+          sentAt: original.askedAt, card: original.cardMessageId, title: original.title, summary: body.summary, blocks: body.blocks,
+        },
+      } : {}),
+    });
+    res.meta = res.card.meta;
+    const answer = res.card.fields[0].options[CONFIRM_OPTION_INDEX].label;
+    const then = `Then end the turn; after the requester submits ${answer} (whenever that is), run conn.confirm_actions {"card":"<card message id>"} and call conn.invoke for each action with confirmation=<card message id> and EXACTLY the params it returns.`;
+    if (original) {
+      res.instruction = 'Send ONE [CARD] with this card exactly as returned: kind / title / summary / blocks / askedOf / answerers / fields / meta. '
+        + 'The title, summary and blocks are the original card\'s: do not add, drop or change a block, do not rewrite the title or summary, and do not re-read the current state (stock, price, …) into the card; a card whose title, summary or blocks differ is refused. '
+        + (body.stored ? '' : `${RECONFIRM_FALLBACK_TEXT[body.reason]} `)
+        + then;
+      res.reconfirm_of = {
+        card: String(original.cardMessageId), sent_at: original.askedAt,
+        body: body.stored ? 'original' : 'rebuilt_from_actions', ...(body.stored ? {} : { reason: body.reason }),
+      };
+    } else {
+      res.instruction = 'Send ONE [CARD] with this kind / askedOf / answerers (the requester) / fields / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
+        + `The card's summary is prefilled with the operator line ${JSON.stringify(res.operator.line)}: keep it verbatim (you may add text after it); a card without it is refused. `
+        + then;
+    }
     if (refused.length) {
       res.params_not_stored = refused;
       res.warning = [res.warning, `params of ${refused.length} action(s) look like they carry a credential (${refused.map((r) => r.path).join(', ')}) and were NOT stored on this host: after the tap re-supply exactly the same params yourself.`].filter(Boolean).join(' ');
@@ -2879,7 +2936,7 @@ Capability cache (runtime/connect/)
                                                                  #   {external:true,id,by,at,text} with id from conn.confirm_prepare
                                                                  #   external — never in a Workspace conversation)
                                                                  #   + requesterMemberId; else 403 code/reason/hint, nothing sent
-  conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, external?:{channel, endpoint}}
+  conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang?, external?:{channel, endpoint}}
                                                                  # effect + params digest per action → meta.actions for the confirmation card
                                                                  #   (external: no card; a prepared record id for the external-IM confirmation)
                                                                  #   card: params stored locally by digest (≤64 KB each, else PARAMS_TOO_LARGE, no card)

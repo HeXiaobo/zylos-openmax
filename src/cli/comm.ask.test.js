@@ -166,7 +166,7 @@ test('comm.answered still reads a choice record written before forms (askedOf a 
 // requester can answer; a quick-reply one is refused before sending.
 const CONFIRM_ACTION = { app: 'shopify-app', action: 'p/update', connectionId: 'c1', summary: 's', digest: `sha256:${'a'.repeat(64)}` };
 const CONFIRM_FORM = {
-  conversationId: '019f0000-aaaa-7bbb-8ccc-000000000303', kind: 'connector.write_confirm', askedOf: 'm-req', answerers: ['m-req'], title: '请确认',
+  conversationId: '019f0000-aaaa-7bbb-8ccc-000000000303', kind: 'connector.write_confirm', askedOf: 'm-req', answerers: ['m-req'], title: '请确认', summary: '操作人：林店主',
   fields: [{ key: 'confirm', label: '是否执行以上操作？', required: true, allow_other: false, options: [{ label: '确认执行' }, { label: '取消' }] }],
   meta: { actions: [CONFIRM_ACTION] },
 };

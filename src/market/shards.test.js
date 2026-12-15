@@ -409,6 +409,7 @@ for (const explicitRoot of [true, false]) {
     const commandIndex = messages.findIndex((msg) => msg.startsWith('node - <<'));
     const approvalIndex = messages.findIndex((msg) => msg.includes('zylos sandbox hooks approve'));
     assert.ok(commandIndex >= 0 && approvalIndex > commandIndex, 'print host cleanup before approvals');
+    assert.match(messages[commandIndex - 1], /Core 1\.1\.1 and later automatically remove matching legacy declarations during upgrade\. Only on Core 1\.1\.0, run the following on the host before approving the template shards\./);
     assert.equal(fs.existsSync(file(1)), true);
 
     const hostEnv = { HOME: home, PATH: path.dirname(process.execPath), ...(explicitRoot ? { ZYLOS_DIR: root } : {}) };

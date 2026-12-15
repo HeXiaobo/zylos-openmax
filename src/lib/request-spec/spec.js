@@ -6,7 +6,7 @@
  * a `requires` this build does not know → 426 (assertCapabilities).
  */
 import { specError } from './errors.js';
-import { assertCapabilities, FEATURE_CAPABILITIES, REQUEST_SIGNING_MULTIPART_CAPABILITY } from './capabilities.js';
+import { assertCapabilities, FEATURE_CAPABILITIES, MULTIPART_PART_NAME_TEMPLATE_CAPABILITY, REQUEST_SIGNING_MEDIA_CAPABILITY, REQUEST_SIGNING_MULTIPART_CAPABILITY } from './capabilities.js';
 import { analyzeTemplate, parseCondition } from './template.js';
 import { MAX_FILE_BYTES, MAX_STREAM_FILE_BYTES, MAX_BODY_BYTES, FILE_SOURCES } from './files.js';
 
@@ -144,6 +144,12 @@ export function validateRequestSpec(rawSpec, actionDef = {}, catalog = null) {
         noteTemplate(part.body);
       }
       if (part.name !== undefined && (typeof part.name !== 'string' || /[\r\n\0"]/.test(part.name))) throw bad(`parts[${i}].name must be a header-safe string`);
+      // A templated name ({{name}}) is rendered per call (direct-exec.js) and
+      // re-checked there; it needs multipart_part_name_template.
+      if (typeof part.name === 'string' && part.name.includes('{{')) {
+        noteTemplate(part.name);
+        used.add(MULTIPART_PART_NAME_TEMPLATE_CAPABILITY);
+      }
       if (encoding === 'multipart_form' && typeof part.name !== 'string') throw bad(`parts[${i}].name is required for multipart_form`);
     }
     used.add('body_template');
@@ -211,12 +217,15 @@ export function validateRequestSpec(rawSpec, actionDef = {}, catalog = null) {
   if (spec.parts !== undefined && spec.body !== undefined) throw bad('use either body or parts, not both');
 
   const declared = new Set(req);
-  // Optional, not derived from the spec body: a catalog may declare it on a
-  // plain multipart_form send (the only request_spec shape a signing
-  // connection runs) to gate the action to plugin builds that sign it.
-  if (declared.has(REQUEST_SIGNING_MULTIPART_CAPABILITY) && encoding === 'multipart_form'
-      && spec.prefetch === undefined && spec.upload === undefined && spec.batch === undefined) {
+  // Optional, not derived from the spec body: a catalog may declare them on a
+  // plain multipart_form / media send (the only request_spec shapes a
+  // signing connection runs) to gate the action to plugin builds that sign it.
+  const plainSend = spec.prefetch === undefined && spec.upload === undefined && spec.batch === undefined;
+  if (declared.has(REQUEST_SIGNING_MULTIPART_CAPABILITY) && encoding === 'multipart_form' && plainSend) {
     used.add(REQUEST_SIGNING_MULTIPART_CAPABILITY);
+  }
+  if (declared.has(REQUEST_SIGNING_MEDIA_CAPABILITY) && encoding === 'media' && plainSend) {
+    used.add(REQUEST_SIGNING_MEDIA_CAPABILITY);
   }
   const missing = [...used].filter((c) => !declared.has(c));
   const extra = [...declared].filter((c) => !used.has(c));

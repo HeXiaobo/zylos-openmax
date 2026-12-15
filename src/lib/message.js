@@ -173,6 +173,39 @@ function attrValue(v) {
   return String(v).replace(/[<>"\r\n\u2028\u2029]/g, '').trim();
 }
 
+/**
+ * A sender-written value rendered next to attachment segments: an attachment's
+ * file name or content type (#220), after `</current-message>` or in a quoted
+ * message's `<replying-to>`. The reader is a model, not a byte parser, so the
+ * value is normalized before it is shown (Lucy note 560783 该-1):
+ *   1. NFKC, so full-width forms (－ ： ＂ ＜) become the ASCII the rules below see;
+ *   2. no control or format characters (Cc, Cf) and no line / paragraph separators;
+ *   3. dash-like characters (Pd, U+2212 minus, box-drawing U+2500–U+257F) are a
+ *      `-`, and a run of them is one `-` (`my-file.png` keeps its `-`);
+ *   4. no double quotes, straight or curly (one ends the quoted value);
+ *   5. `:` and the listed colon look-alikes become `_`; letters that look like a
+ *      dash (ー, 一) are left alone: they are text in real file names.
+ * This is best effort: the look-alike lists are not complete. The gate is the
+ * reader check in references/as-operations.md step 4 (an attachment is read
+ * only when it matches the message's attachments from the platform).
+ * senderAttr also escapes `<` `>` (escapeXml) after normalizing; senderText is
+ * for text escaped later as a whole (the quote block).
+ */
+// also tatweel (U+0640, a kashida: dropping it keeps Arabic names readable) and the quote look-alikes U+02BA, U+3003
+const SENDER_DROP = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}"“”„‟″‶ʺ〃ـ]/gu;
+// `:` and the colon look-alikes NFKC leaves as they are (ː ˸ ։ ׃ ∶ ꞉ ︓; ﹕ ： are folded by NFKC, listed anyway) (plus U+1361 U+205A U+1804 U+2982 U+A4FD U+0703)
+const SENDER_COLON = /[:ː˸։׃∶꞉︓﹕：፡⁚᠄⦂ꓽ܃]/gu;
+// dash-like: Pd, minus, box drawing, and U+23AF U+2796 U+2043 U+02D7 U+1173 U+31D0
+const SENDER_DASH = /[\p{Pd}−─-╿⎯➖⁃˗ᅳ㇐]+/gu;
+export function senderText(v) {
+  if (v === undefined || v === null) return '';
+  return String(v).normalize('NFKC').replace(SENDER_DROP, '').replace(SENDER_DASH, '-')
+    .replace(SENDER_COLON, '_');
+}
+function senderAttr(v) {
+  return escapeXml(senderText(v));
+}
+
 // Same rule as delivery-session.js DELIVERY_SESSION_PATTERN (not imported:
 // delivery-session.js → session-group.js → this file would be a cycle).
 const DELIVERY_SESSION_NAME = /^svc-[a-z0-9][a-z0-9-]{0,47}$/;
@@ -486,24 +519,24 @@ When uncertain, prefer NOT to reply. Reply with exactly [SKIP] to stay silent.
     for (const item of current.mediaItems) {
       if (item.localPath) {
         line += ` ---- ${kind}: ${escapeXml(item.localPath)}`;
-        if (item.fileName) line += ` name="${escapeXml(item.fileName)}"`;
+        if (item.fileName) line += ` name="${senderAttr(item.fileName)}"`;
       } else if (item.id) {
         line += ` ---- artifact_id: ${escapeXml(item.id)}`;
-        if (item.fileName) line += ` name="${escapeXml(item.fileName)}"`;
+        if (item.fileName) line += ` name="${senderAttr(item.fileName)}"`;
         if (item.downloadFailed) line += ` ${UNAVAILABLE_ATTACHMENT}`;
       } else {
         // No artifact id to fetch it by: say so, so the message is never blank.
         line += ` ---- ${UNAVAILABLE_ATTACHMENT}`;
-        if (item.fileName) line += ` name="${escapeXml(item.fileName)}"`;
-        if (item.contentType) line += ` content_type="${escapeXml(item.contentType)}"`;
+        if (item.fileName) line += ` name="${senderAttr(item.fileName)}"`;
+        if (item.contentType) line += ` content_type="${senderAttr(item.contentType)}"`;
       }
     }
   } else if (current?.mediaLocalPath) {
     line += ` ---- ${kind}: ${escapeXml(current.mediaLocalPath)}`;
-    if (current.mediaFileName) line += ` name="${escapeXml(current.mediaFileName)}"`;
+    if (current.mediaFileName) line += ` name="${senderAttr(current.mediaFileName)}"`;
   } else if (current?.mediaId) {
     line += ` ---- artifact_id: ${escapeXml(current.mediaId)}`;
-    if (current.mediaFileName) line += ` name="${escapeXml(current.mediaFileName)}"`;
+    if (current.mediaFileName) line += ` name="${senderAttr(current.mediaFileName)}"`;
   }
   if (chatHistory) {
     const before = parts.slice(0, historySlot).join('');

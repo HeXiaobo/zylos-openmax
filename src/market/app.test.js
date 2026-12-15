@@ -472,3 +472,24 @@ test('finishPendingSetup: nothing pending is a no-op; a pending setup runs the r
   assert.equal(fs.existsSync(path.join(zylosDir, '.zylos', 'shards.d')), false);
   assert.ok(logger.lines.some(([l, m]) => l === 'info' && /finishing the market setup deferred/.test(m)));
 });
+
+test('the runtime wires a skill turned off to the activation: a new session is asked for at the next check', async (t) => {
+  const { fake } = await marketHarness(t);
+  const logger = { debug() {}, info() {}, warn() {}, error() {} };
+  const config = { bff_url: fake.url, api_key: FAKE_KEY, org_id: ORG, member_id: AGENT, orgs: { [ORG]: { member_id: AGENT } } };
+  const dataDir = path.join(tmpHome(), 'd');
+  const zylosDir = path.join(tmpHome(), 'zylos');
+  const skillsDir = path.join(zylosDir, '.claude', 'skills');
+  const skillId = '0190f0f0-0000-7000-8000-000000000001';
+  const dir = path.join(skillsDir, 'market--demo');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '.market-managed'), JSON.stringify({ skill_id: skillId }));
+  const rt = createRuntime({ config, dataDir, logger, skillsDir, zylosDir });
+  t.after(() => rt.state.close());
+  rt.state.write('installs', { [skillId]: { org_id: ORG, slug: 'demo', state: 'enabled', version_no: 1, skill_version_id: skillId, package_sha256: 'a'.repeat(64) } });
+  fake.script('POST', `/api/v1/orgs/${ORG}/agents/${AGENT}/skills/${skillId}:set-enabled`, { status: 200, json: { install_id: skillId, enabled: false } });
+  assert.equal(await rt.skills.setEnabled(skillId, false), 'done');
+  assert.equal(fs.existsSync(dir), false);
+  const rec = rt.state.read('activation', null).skills;
+  assert.deepEqual([rec.request_count, rec.requested_at], [0, null]);
+});

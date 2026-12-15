@@ -10,8 +10,8 @@
     "rule": "R-294",
     "old": "8d7c4a80ece9",
     "file": "references/conn-guardrails.md",
-    "text": "1. `conn.confirm_prepare {actions:[{app|connectionId, action, params, summary}], requesterMemberId}` (`requesterMemberId` is required). Put every write of the task in this one call. `requesterMemberId` is the person who asked for this task (`<sender-context member-id>` above `<current-message>`, written in a DM, group or topic; the id in `… (<id>) said:` only when that line is absent). `summary` is one plain line the person can check, such as 「夏季亚麻衬衫 价格 199.00 → 179.10」. Write no buyer names, emails, phone numbers or addresses. The params are kept on this host (never on the card); over 64 KB for one action, or 256 KB for the whole card → `PARAMS_TOO_LARGE`, no card: tell the user the change is too large and split it into smaller batches.",
-    "why": "d276: <sender-context> is now written in groups and topics too; the said: id is only the fallback; OPENM-1668 (plan v0.3): params are kept on this host, never on the card; over 64 KB per action or 256 KB per card → PARAMS_TOO_LARGE, no card."
+    "text": "1. `conn.confirm_prepare {actions:[{app|connectionId, action, params, summary}], requesterMemberId, lang}` (`requesterMemberId` is required). `lang` is the requester's language — the one you are writing to them in, e.g. `en`, `de`, `pt-BR`, `ja` — so the card's fixed question, buttons and operator line are in that language; without it the requester's interface language is used, else Chinese. Put every write of the task in this one call. `requesterMemberId` is the person who asked for this task (`<sender-context member-id>` above `<current-message>`, written in a DM, group or topic; the id in `… (<id>) said:` only when that line is absent). `summary` is one plain line the person can check, such as 「夏季亚麻衬衫 价格 199.00 → 179.10」. Write no buyer names, emails, phone numbers or addresses. The params are kept on this host (never on the card); over 64 KB for one action, or 256 KB for the whole card → `PARAMS_TOO_LARGE`, no card: tell the user the change is too large and split it into smaller batches.",
+    "why": "d276: <sender-context> is now written in groups and topics too; the said: id is only the fallback; OPENM-1668 (plan v0.3): params are kept on this host, never on the card; over 64 KB per action or 256 KB per card → PARAMS_TOO_LARGE, no card; PR #464: confirmation card in the requester's language (lang)"
   },
   {
     "rule": "R-273",
@@ -61,5 +61,12 @@
     "file": "references/conn-guardrails.md",
     "text": "6. If any `conn.invoke` result in the task carried a `confirmation` field (on + in scope, reads included, or an `[IRREVERSIBLE]` action), end the task with a **connector operation receipt** (template in `references/conn-operations.md`), last line 「本回执由 Agent 按规则上报，不是平台审计记录。」 Without that field, add no receipt.",
     "why": "OPENM-1668 (owner decision 2026-12-11, plan v0.3): no tap deadline and no expiry notice for web confirmation cards; a stale (>30 min) tap is re-confirmed; steps renumbered after the new stale step."
+  },
+  {
+    "rule": "R-295",
+    "old": "883290506af8",
+    "file": "references/conn-guardrails.md",
+    "text": "2. Send ONE `[CARD]` exactly as its `instruction` says: its `card.kind` / `askedOf` / `answerers` / `fields` / `meta`, unchanged, and its prefilled `summary` line `操作人：<name>` (in `lang`, e.g. `Operator: <name>`) kept verbatim (text may follow; a card without it is refused), plus a title and a body listing each action. It is a one-question form only the requester can answer (in a group, others cannot submit it). End the turn. Do not poll.",
+    "why": "PR #461 (TikTok Shop CB INT acceptance C7/C11): the write-confirm card's summary is prefilled with the operator line 操作人：<name>, which must be kept (a card without it is refused); PR #464: confirmation card in the requester's language (lang)"
   }
 ]

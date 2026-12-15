@@ -15,11 +15,17 @@ import { StateError } from './state.js';
 // in memory only. A starter message whose DM group is running waits for that group's marker to show the template,
 // CONFIRM_WAIT_MS at most. The template loop never waits for a restart: a starter message waits WELCOME_LIST_WAIT_MS at
 // most for the running groups to be listed, and is held when they are not listed by then.
+// A market skill turned off, uninstalled or revoked (recordSkills) is a write event of its own kind, 'skills': the running
+// groups whose session started before it are restarted the same way, so their next session no longer lists the skill.
 
 export const CONFIRM_WAIT_MS = 5 * 60 * 1000;
 // How often a held starter message looks at its group's marker, and how often its group is checked for a restart.
 export const WELCOME_POLL_MS = 2000;
 export const DM_RESTART_CHECK_MS = 5000;
+// The DM group of a held starter message (a just hired Agent) is restarted with no idle time required: it must still be
+// idle with no tool running and nothing blocked or queued (requestBlocker), so no turn is cut into. Other groups keep
+// RESTART_IDLE_MIN_SECONDS.
+export const HIRE_IDLE_SECONDS = 0;
 export const WELCOME_LIST_WAIT_MS = 5000;
 // A partial running-groups list is read again at each tick for this long after the event. A list that could not be read
 // (other than for an unusable Dashboard) is read again at each tick for RETRY_WINDOW_MS after the event started.
@@ -97,7 +103,9 @@ export function createGroupActivation({
   const holds = new Map();
   let checkedAt = -Infinity;
   const tag = (ev) => `adoption ${ev.adoptionId}`;
-  const what = (ev) => `${ev.removed ? 'removal' : 'write'} of ${tag(ev)}`;
+  const what = (ev) => (ev.kind === 'skills' ? 'market skill change' : `${ev.removed ? 'removal' : 'write'} of ${tag(ev)}`);
+  const nextSession = (ev) => (ev.kind === 'skills' ? 'its next session lists the current market skills'
+    : ev.removed ? 'its next session no longer has the template' : 'its next session loads the template');
   const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString() : null);
 
   // The events as kept in STATE_DOC: per group its outcome ('pending' before its first check, 'given_up' past the
@@ -108,7 +116,8 @@ export function createGroupActivation({
     if (!dashboard) return;
     const doc = {
       events: events.map((ev) => ({
-        at: iso(ev.at), adoption_id: ev.adoptionId, rendered_sha256: ev.sha, removed: ev.removed, started_at: iso(ev.startedAt), listed_all: ev.listedAll,
+        at: iso(ev.at), ...(ev.kind === 'skills' ? { kind: 'skills' } : {}), adoption_id: ev.adoptionId, rendered_sha256: ev.sha, removed: ev.removed,
+        started_at: iso(ev.startedAt), listed_all: ev.listedAll,
         list_given_up_at: iso(ev.listGivenUpAt),
         groups: Object.fromEntries([...new Set([...ev.outcomes.keys(), ...ev.targets.keys()])].map((id) => {
           const tr = ev.tries.get(id);
@@ -195,7 +204,7 @@ export function createGroupActivation({
   // even if its answer did not say so: its session started after T); restarted once its detail shows it idle
   // (requestBlocker); otherwise kept for the next check. A group waiting for the retry of a restart is not checked
   // before its next try.
-  async function step(ev, id) {
+  async function step(ev, id, minIdle) {
     if (inflight.has(id) || !ev.targets.has(id)) return;
     const tr = ev.tries.get(id);
     if (tr?.nextAt && now() < tr.nextAt) return;
@@ -209,7 +218,7 @@ export function createGroupActivation({
         accepted.delete(id);
       }
       const subj = `group ${id} for the ${what(ev)}`;
-      const next = ev.removed ? 'its next session no longer has the template' : 'its next session loads the template';
+      const next = nextSession(ev);
       if (tr && now() - tr.firstAt >= RETRY_WINDOW_MS) return giveUp(ev, id, subj, next);
       const seenAt = now();
       let g;
@@ -226,7 +235,7 @@ export function createGroupActivation({
         logger.info(`activation: ${subj} runs another session than the restart sent at ${iso(last.seenAt)} was for; not restarted again`);
         return drop(ev, id, 'renewed');
       }
-      const blocker = requestBlocker(g);
+      const blocker = requestBlocker(g, minIdle === undefined ? undefined : { minIdle });
       if (blocker) {
         ev.outcomes.set(id, `waiting_${blocker}`);
         return undefined;
@@ -263,13 +272,13 @@ export function createGroupActivation({
     }
   }
 
-  // Checks the event's targets (only one when given). Stops at a Dashboard that cannot be used: 'unavailable', the
-  // targets kept for a later check.
-  async function checkTargets(ev, only = null) {
+  // Checks the event's targets (only one when given, with its own minIdle). Stops at a Dashboard that cannot be used:
+  // 'unavailable', the targets kept for a later check.
+  async function checkTargets(ev, only = null, minIdle = undefined) {
     try {
       for (const id of only ? [only] : [...ev.targets.keys()]) {
         try {
-          await step(ev, id);
+          await step(ev, id, minIdle);
         } catch (err) {
           if (credentialUnavailable(err)) {
             degrade(ev, err);
@@ -336,7 +345,8 @@ export function createGroupActivation({
       logger.info(`activation: running session groups of the ${what(ev)} still listed only in part; not listed again`);
     }
     if (!again || ev.listedAll) {
-      logger.info(`activation: template ${what(ev)}: ${ev.targets.size} of ${ev.running.size} running session group(s) to restart once idle`
+      logger.info(`activation: ${ev.kind === 'skills' ? '' : 'template '}${what(ev)}: ${ev.targets.size} of ${ev.running.size}`
+        + ' running session group(s) to restart once idle'
         + `${ev.listedAll ? '' : ' (partial list; read again later)'}`);
     }
     return null;
@@ -435,10 +445,14 @@ export function createGroupActivation({
       const at = time(raw?.at);
       const startedAt = time(raw?.started_at);
       const removed = raw?.removed === true;
-      if (!isCanonicalUuid(raw?.adoption_id) || at === null || startedAt === null || (!removed && !isSha256Hex(raw.rendered_sha256))) continue;
+      const skills = raw?.kind === 'skills';
+      if (at === null || startedAt === null) continue;
+      if (!skills && (!isCanonicalUuid(raw?.adoption_id) || (!removed && !isSha256Hex(raw.rendered_sha256)))) continue;
       const ev = blank({
-        at, adoptionId: raw.adoption_id, sha: removed ? null : raw.rendered_sha256, removed, startedAt, listedAll: raw.listed_all === true, listDone: true,
-        listGivenUpAt: time(raw.list_given_up_at),
+        at,
+        ...(skills ? { kind: 'skills', adoptionId: null, sha: null, removed: false }
+          : { adoptionId: raw.adoption_id, sha: removed ? null : raw.rendered_sha256, removed }),
+        startedAt, listedAll: raw.listed_all === true, listDone: true, listGivenUpAt: time(raw.list_given_up_at),
       });
       ev.listed = Promise.resolve();
       ev.done = Promise.resolve();
@@ -477,6 +491,13 @@ export function createGroupActivation({
   }
 
   return {
+    // Market skills turned off, uninstalled or revoked, the latest at `at`: one write event that restarts the running groups whose
+    // session started before it. No starter message follows.
+    recordSkills({ at }) {
+      start({ kind: 'skills', at: Number.isFinite(Date.parse(at)) ? Date.parse(at) : now(), adoptionId: null, sha: null, removed: false });
+      return 'pending';
+    },
+
     // A template write the market accepted, made at `at` (when the slots were changed): one write event.
     recordWrite({ adoptionId, renderedSha, at }) {
       if (!isCanonicalUuid(adoptionId) || !isSha256Hex(renderedSha)) return 'invalid';
@@ -499,7 +520,7 @@ export function createGroupActivation({
     // shows the template, cannot be named, or the Dashboard cannot be used), else {until, group} to hold it. Waits
     // WELCOME_LIST_WAIT_MS at most for the running groups to be listed, never for a restart (the event makes it).
     async welcome(adoptionId, { conversationId = null } = {}) {
-      const ev = events.findLast((e) => e.adoptionId === adoptionId && !e.removed);
+      const ev = events.findLast((e) => e.kind !== 'skills' && e.adoptionId === adoptionId && !e.removed);
       if (!ev) return null;
       let timer;
       const listed = await Promise.race([
@@ -517,7 +538,8 @@ export function createGroupActivation({
         return null;
       }
       if (confirmedIn(group, ev) || (listed && !(await dmRunning(ev, group)))) return null;
-      const hold = { group, ev, deadline: now() + CONFIRM_WAIT_MS, checkedAt: now(), running: listed ? true : null };
+      // checkedAt in the past: its group is checked at the next holdTick, not DM_RESTART_CHECK_MS later.
+      const hold = { group, ev, deadline: now() + CONFIRM_WAIT_MS, checkedAt: now() - DM_RESTART_CHECK_MS, running: listed ? true : null };
       holds.set(adoptionId, hold);
       logger.info(`activation: starter message of ${tag(ev)} waits until group ${group} has the template`
         + `${listed ? '' : ' (running session groups not listed yet)'}`);
@@ -571,7 +593,7 @@ export function createGroupActivation({
         if (!h.ev.targets.has(h.group) || now() - h.checkedAt < DM_RESTART_CHECK_MS) continue;
         h.checkedAt = now();
         try {
-          await checkTargets(h.ev, h.group);
+          await checkTargets(h.ev, h.group, HIRE_IDLE_SECONDS);
         } catch (err) {
           logger.warn(`activation: DM group ${h.group} check failed (${err.message})`);
         }
