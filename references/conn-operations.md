@@ -1453,10 +1453,22 @@ New `conn.invoke` params:
    with identical params); passed `actions` must have exactly the original
    card's digests (else 400 `digest_mismatch`) — same requester, the question
    「这张卡发出已超过 30 分钟（发出时间 X），是否仍按以下内容执行？」 and the
-   options `继续执行` / `取消`.
+   options `继续执行` / `取消`. The returned card also carries the original
+   card's body: `title` 「再次确认：」 + the original title (a leading 「确认」
+   taken off), the original `summary` and the original `blocks` verbatim,
+   and `meta.reconfirmOf`. The send path keeps each confirmation card's
+   `summary` and `blocks` on its local record for this (up to 16 KB; same
+   retention and 200-card cap as the record). For a card sent before this
+   version (no body kept) the blocks list the actions' `summary` lines
+   instead, and `reconfirm_of.body` is `rebuilt_from_actions` (else
+   `original`).
 2. **Send the card**, as a `[CARD]` through the reply command (see
    comm-operations.md "Asking a question you intend to act on"). Copy `kind`,
-   `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. Keep
+   `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. A
+   re-confirmation card (`meta.reconfirmOf`) is sent exactly as returned,
+   `title`, `summary` and `blocks` included: do not add, drop or change a
+   block and do not re-read the target's current state into it; a card whose
+   blocks differ from the original card's is refused. Otherwise keep
    the prefilled `summary` line `操作人：<name>` verbatim (you may add text
    after it; a summary without it is refused). Add a `title` and `blocks`
    listing every action in plain words; put
@@ -1471,7 +1483,10 @@ New `conn.invoke` params:
    `askedOf`, `answerers` exactly `[askedOf]`, no `group`, exactly one
    question keyed `confirm` (single choice, `required: true`,
    `allow_other: false`, options exactly `["确认执行","取消"]` — or
-   `["继续执行","取消"]` on a re-confirmation card — in that order),
+   `["继续执行","取消"]` on a re-confirmation card — in that order; each
+   option may carry the key `conn.confirm_prepare` returns, `confirm` /
+   `proceed` then `cancel`, and no other; the answer is still read by
+   position, index 0 confirms),
    and every `meta.actions[i]` carrying `app`, `action`, `connectionId`,
    `summary` and a `sha256:<hex>` `digest`. The requester must be a human
    member of the conversation (the platform refuses the send otherwise, 400). Keep the `message_id` the send prints: it
@@ -1506,7 +1521,8 @@ New `conn.invoke` params:
      original card's actions are not released (`conn.invoke` answers
      `stale_reconfirm_required`). Do not read the target's current state —
      ask the requester: `conn.confirm_prepare {"reconfirmOf":"<card id>","requesterMemberId":…}`,
-     send the re-confirmation card it returns (as in step 2), end the turn.
+     send the re-confirmation card it returns exactly as returned (step 2:
+     its title, summary and blocks are the original card's), end the turn.
      继续执行 on that card → steps 4–5 with the new card id; 取消 → do
      nothing (「已取消（未确认）」). A re-confirmation card tapped more than 30
      minutes after it was sent is asked again the same way.

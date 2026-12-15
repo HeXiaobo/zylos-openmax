@@ -538,6 +538,10 @@ function recordCard(home, id, card, { askedAt, tapAt, option = 'opt_1' } = {}) {
   recordPendingQuestion({
     kind: card.kind, askedOf: card.askedOf, conversationId: 'conv-1', cardMessageId: id, interactionType: 'form',
     fields: { confirm: ['opt_1', 'opt_2'] }, questions: { confirm: { type: 'choice' } }, askedAt, meta: card.meta,
+    // The body the send keeps for a confirmation card (OPENM-1668 #6); a card
+    // given without blocks is recorded like a card sent before that.
+    ...(card.title !== undefined ? { title: card.title } : {}),
+    ...(card.blocks !== undefined ? { summary: card.summary, blocks: card.blocks } : {}),
   }, { file });
   if (tapAt) {
     recordConfirmReceipt({
@@ -588,10 +592,16 @@ test('card tapped 3 days later → stale; confirm_actions returns the original p
     assert.equal(re.code, 0, re.stderr);
     const reprep = JSON.parse(re.stdout);
     assert.equal(reprep.meta.actions[0].digest, paramsDigest(WRITE.params), 'same digest as the original card');
-    assert.deepEqual(reprep.card.fields[0].options, [{ label: '继续执行' }, { label: '取消' }]);
+    assert.deepEqual(reprep.card.fields[0].options, [{ key: 'proceed', label: '继续执行' }, { key: 'cancel', label: '取消' }]);
     assert.match(reprep.card.fields[0].label, /这张卡发出已超过 30 分钟（发出时间 .+），是否仍按以下内容执行？/);
     assert.equal(reprep.card.askedOf, 'u-req');
     assert.equal(reprep.reconfirm_of.card, 'm-old');
+    assert.equal(reprep.card.meta.reconfirmOf, 'm-old');
+    // This original was recorded without its body (as before this version): the body lists the action summaries.
+    assert.equal(reprep.reconfirm_of.body, 'rebuilt_from_actions');
+    assert.deepEqual(reprep.card.blocks, [{ type: 'text', text: '写入 A1' }]);
+    assert.equal(reprep.card.title, '再次确认');
+    assert.match(reprep.instruction, /before its body was kept/);
 
     // 取消 on the new card → nothing runs.
     recordCard(home, 'm-no', reprep.card, { askedAt: minAgo(2), tapAt: minAgo(1), option: 'opt_2' });
@@ -605,6 +615,57 @@ test('card tapped 3 days later → stale; confirm_actions returns the original p
     assert.equal(r.code, 0, r.stderr);
     assert.equal(JSON.parse(r.stdout).confirmation.mode, 'card');
     assert.equal(executes(seen).length, 1);
+  });
+});
+
+test('OPENM-1668 #6: the re-confirmation card repeats the original title / summary / blocks; changed blocks are refused at send', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  await withServer(async (url) => {
+    const p = await runConn(home, 'conn.confirm_prepare', {
+      requesterMemberId: 'u-req', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: 'SKU-1 库存 10 → 20' }],
+    }, url);
+    assert.equal(p.code, 0, p.stderr);
+    const prep = JSON.parse(p.stdout);
+    const sent = {
+      ...prep.card,
+      title: '确认修改库存',
+      summary: `${prep.card.summary}\n连接：Sheets`,
+      blocks: [{ type: 'text', text: '仓库：杭州一号仓' }, { type: 'text', text: 'SKU-1 库存 10 → 20' }],
+    };
+    recordCard(home, 'm-st', sent, { askedAt: minAgo(90), tapAt: minAgo(1) });
+    const re = await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-st' }, url);
+    assert.equal(re.code, 0, re.stderr);
+    const r = JSON.parse(re.stdout);
+    assert.equal(r.card.title, '再次确认：修改库存');
+    assert.equal(r.card.summary, sent.summary, 'the original summary, operator line included');
+    assert.deepEqual(r.card.blocks, sent.blocks, 'the original body verbatim (仓库 line kept, stock not re-read)');
+    assert.equal(r.card.meta.reconfirmOf, 'm-st');
+    assert.equal(r.reconfirm_of.body, 'original');
+    assert.match(r.instruction, /exactly as returned/);
+    assert.match(r.instruction, /do not add, drop or change a block/);
+    assert.match(r.instruction, /do not re-read the current state/);
+    assert.doesNotMatch(r.instruction, /plus a title, summary and blocks/);
+
+    // The send path refuses a re-confirmation card whose body the Agent rewrote.
+    const conversationId = '00000000-0000-4000-8000-000000000001';
+    const rewritten = { ...r.card, conversationId, blocks: [{ type: 'text', text: 'SKU-1 库存 20 → 20' }] };
+    const bad = await runComm(home, 'comm.ask', rewritten);
+    assert.equal(bad.code, 1);
+    assert.match(bad.stderr, /blocks must be exactly the blocks conn\.confirm_prepare returned/);
+    const noBlocks = { ...r.card, conversationId };
+    delete noBlocks.blocks;
+    assert.match((await runComm(home, 'comm.ask', noBlocks)).stderr, /blocks must be exactly/);
+    // Verbatim (keys in another order are the same blocks) passes the shape check (the post then fails: no server).
+    const same = { ...r.card, conversationId, blocks: sent.blocks.map((b) => ({ text: b.text, type: b.type })) };
+    const ok = await runComm(home, 'comm.ask', same);
+    assert.doesNotMatch(ok.stderr, /connector\.write_confirm/);
+
+    // A re-confirmation card tapped late again keeps one 「再次确认：」 prefix and the same body.
+    recordCard(home, 'm-st2', r.card, { askedAt: minAgo(90), tapAt: minAgo(1) });
+    const r2 = JSON.parse((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-st2' }, url)).stdout);
+    assert.equal(r2.card.title, '再次确认：修改库存');
+    assert.deepEqual(r2.card.blocks, sent.blocks);
+    assert.equal(r2.card.meta.reconfirmOf, 'm-st2');
   });
 });
 
@@ -622,7 +683,7 @@ test('lang: an English card (question, options, operator line) confirms / cancel
     assert.equal(prep.lang, 'en');
     assert.deepEqual(prep.card.fields, [{
       key: 'confirm', label: 'Run the actions above?', required: true, allow_other: false,
-      options: [{ label: 'Confirm' }, { label: 'Cancel' }],
+      options: [{ key: 'confirm', label: 'Confirm' }, { key: 'cancel', label: 'Cancel' }],
     }]);
     assert.match(prep.card.summary, /^Operator: /);
     assert.equal(prep.operator.line, prep.card.summary);
@@ -650,24 +711,24 @@ test('lang: an English card (question, options, operator line) confirms / cancel
     // A stale tap on an English card → the re-confirmation card keeps English without lang.
     recordCard(home, 'm-en-old', prep.card, { askedAt: minAgo(90), tapAt: minAgo(1) });
     const re = JSON.parse((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-en-old' }, url)).stdout);
-    assert.deepEqual(re.card.fields[0].options, [{ label: 'Continue' }, { label: 'Cancel' }]);
+    assert.deepEqual(re.card.fields[0].options, [{ key: 'proceed', label: 'Continue' }, { key: 'cancel', label: 'Cancel' }]);
     assert.equal(re.card.fields[0].label, 'Sent more than 30 minutes ago. Still run the actions below?');
     assert.match(re.card.fields[0].description, /^Sent: \d{4}-\d{2}-\d{2} /);
     assert.match(re.instruction, /submits Continue/);
     // ...or the language asked for.
     const reDe = JSON.parse((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-en-old', lang: 'de' }, url)).stdout);
-    assert.deepEqual(reDe.card.fields[0].options, [{ label: 'Fortfahren' }, { label: 'Abbrechen' }]);
+    assert.deepEqual(reDe.card.fields[0].options, [{ key: 'proceed', label: 'Fortfahren' }, { key: 'cancel', label: 'Abbrechen' }]);
 
     // No lang → the Chinese card exactly as before; an unknown lang → Chinese plus a warning.
     const zh = await prepare({});
     assert.equal(zh.lang, 'zh');
     assert.equal(zh.card.fields[0].label, '是否执行以上操作？');
-    assert.deepEqual(zh.card.fields[0].options, [{ label: '确认执行' }, { label: '取消' }]);
+    assert.deepEqual(zh.card.fields[0].options, [{ key: 'confirm', label: '确认执行' }, { key: 'cancel', label: '取消' }]);
     assert.match(zh.card.summary, /^操作人：/);
     assert.deepEqual(zh.card.meta, zh.meta);
     assert.equal(zh.card.meta.lang, undefined, 'no lang → no meta.lang, the card as before');
     const xx = await prepare({ lang: 'tlh' });
-    assert.deepEqual(xx.card.fields[0].options, [{ label: '确认执行' }, { label: '取消' }]);
+    assert.deepEqual(xx.card.fields[0].options, [{ key: 'confirm', label: '确认执行' }, { key: 'cancel', label: '取消' }]);
     assert.match(xx.warning, /lang "tlh" is not one of/);
     assert.equal(xx.card.meta.lang, undefined);
     const bad = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', lang: 7, actions: [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: 'x' }] }, url);
@@ -682,10 +743,10 @@ test('lang: without lang the requester\'s interface language (member locale) is 
   await withServer(async (url) => {
     const de = JSON.parse((await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions }, url)).stdout);
     assert.equal(de.lang, 'de');
-    assert.deepEqual(de.card.fields[0].options, [{ label: 'Ausführen' }, { label: 'Abbrechen' }]);
+    assert.deepEqual(de.card.fields[0].options, [{ key: 'confirm', label: 'Ausführen' }, { key: 'cancel', label: 'Abbrechen' }]);
     assert.equal(de.operator.line, 'Ausgeführt von: Lena');
     const en = JSON.parse((await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions, lang: 'en' }, url)).stdout);
-    assert.deepEqual(en.card.fields[0].options, [{ label: 'Confirm' }, { label: 'Cancel' }]);
+    assert.deepEqual(en.card.fields[0].options, [{ key: 'confirm', label: 'Confirm' }, { key: 'cancel', label: 'Cancel' }]);
   }, { routes: { '/members/u-req': { display_name: 'Lena', locale: 'de-DE' } } });
 });
 
@@ -1328,7 +1389,7 @@ test('conn.confirm_prepare: digest/effect per action and a ready card template w
     assert.deepEqual(out.card.answerers, ['u-req']);
     assert.deepEqual(out.card.fields, [{
       key: 'confirm', label: '是否执行以上操作？', required: true, allow_other: false,
-      options: [{ label: '确认执行' }, { label: '取消' }],
+      options: [{ key: 'confirm', label: '确认执行' }, { key: 'cancel', label: '取消' }],
     }]);
     assert.deepEqual(out.card.meta, out.meta);
     assert.match(out.instruction, /answerers/);
