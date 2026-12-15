@@ -32,10 +32,20 @@ export const REQUEST_SIGNING_MULTIPART_CAPABILITY = 'request_signing_multipart';
  */
 export const REQUEST_SIGNING_MEDIA_CAPABILITY = 'request_signing_media';
 
+/**
+ * The plugin renders a {{expression}} in a multipart part `name`
+ * (direct-exec.js; the header-safety check runs on the rendered value).
+ * Derived from the spec: a part name holding an expression uses it. Xero Files
+ * reads the uploaded file's name and extension from the form-data name of the
+ * file part (cws-connect migration 000212 names it {{name}}); an older build
+ * sent the name verbatim, so cws-connect hides such actions from it.
+ */
+export const MULTIPART_PART_NAME_TEMPLATE_CAPABILITY = 'multipart_part_name_template';
+
 /** Feature capabilities a request_spec may list in `requires`. */
 export const FEATURE_CAPABILITIES = Object.freeze([
   'body_template', 'prefetch', 'file_source', 'file_upload', 'resumable_upload', 'batch',
-  REQUEST_SIGNING_MULTIPART_CAPABILITY, REQUEST_SIGNING_MEDIA_CAPABILITY,
+  REQUEST_SIGNING_MULTIPART_CAPABILITY, REQUEST_SIGNING_MEDIA_CAPABILITY, MULTIPART_PART_NAME_TEMPLATE_CAPABILITY,
 ]);
 
 /** Everything this plugin build supports (spec marker + features). */

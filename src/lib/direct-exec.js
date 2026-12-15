@@ -67,7 +67,7 @@ import { redactSecrets } from './redact.js';
 import { errorCodeOf, requestSigningOf, signWithRetry } from './request-signing.js';
 import { specError } from './request-spec/errors.js';
 import { parseRequestSpec, validateRequestSpec } from './request-spec/spec.js';
-import { evalTemplate, isMissing } from './request-spec/template.js';
+import { evalExpression, evalTemplate, isMissing } from './request-spec/template.js';
 import { buildRfc822 } from './request-spec/rfc822.js';
 import { resolveFiles } from './request-spec/files.js';
 import { runPrefetch } from './request-spec/prefetch.js';
@@ -1892,10 +1892,32 @@ async function invokeRequestSpec({ orgId, connId, actionDef, params, catalog, an
     // ⑦ encoder + ⑧a single send
     let encoded;
     if (encoding === 'multipart_related' || encoding === 'multipart_form') {
-      const parts = spec.parts.map((part) => ('file' in part
-        ? { value: files[part.file] === undefined ? undefined : files[part.file], name: part.name }
-        : { value: evalNode(part.body), content_type: part.content_type, name: part.name }))
-        .filter((p) => p.value !== undefined && !isMissing(p.value));
+      // A templated part name (multipart_part_name_template, e.g. Xero Files'
+      // file part named {{name}}) is rendered like any other template; every
+      // placeholder in it must yield a non-blank scalar (so "{{name}}.pdf"
+      // never goes out as ".pdf"), and the encoder's header-safety check then
+      // runs on the rendered value.
+      const partName = (part, i) => {
+        if (typeof part.name !== 'string' || !part.name.includes('{{')) return part.name;
+        for (const [, src] of part.name.matchAll(/\{\{([^{}]+)\}\}/g)) {
+          const v = evalExpression(src, ctx);
+          const ref = `parts[${i}].name: {{${src.trim()}}}`;
+          if (isMissing(v) || v === null || (typeof v === 'string' && v.trim() === '')) {
+            throw specError(400, `${ref} is missing or empty: pass the parameter it names`);
+          }
+          if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') {
+            throw specError(400, `${ref} is not a scalar value (got ${Array.isArray(v) ? 'an array' : 'an object'}): pass a string`);
+          }
+        }
+        const name = String(evalNode(part.name));
+        if (name.trim() === '') throw specError(400, `parts[${i}].name rendered empty: pass the parameter it names`);
+        return name;
+      };
+      const parts = spec.parts.map((part, i) => ('file' in part
+        ? { value: files[part.file] === undefined ? undefined : files[part.file], part, i }
+        : { value: evalNode(part.body), content_type: part.content_type, part, i }))
+        .filter((p) => p.value !== undefined && !isMissing(p.value))
+        .map(({ part, i, ...p }) => ({ ...p, name: partName(part, i) }));
       encoded = ENCODERS[encoding].encode({ parts, boundary: deps.boundary });
     } else {
       const value = spec.body === undefined ? undefined : evalNode(spec.body);
@@ -2058,7 +2080,7 @@ async function signAndSend(
       { status: 500, code: 'request_signing_unavailable', sent: false });
   }
   const signedLen = signedBody ? signedBody.length : 0;
-  const signOnce = () => signWithRetry((r) => signRequest(orgId, connId, r), signReq, { maxBodyBytes: signing.maxBodyBytes, bodyBytes: signedLen });
+  const signOnce = () => signWithRetry((r) => signRequest(orgId, connId, r), signReq, { maxBodyBytes: signing.maxBodyBytes, bodyBytes: signedLen, scheme: signing.scheme });
   let signed = await signOnce();
   if (signed.expiresAtMs !== null && signed.expiresAtMs <= now()) {
     signed = await signOnce();
