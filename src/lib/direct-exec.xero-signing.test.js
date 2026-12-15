@@ -1,6 +1,6 @@
 // Xero on a signing connection (scheme xero_tenant_v1):
 //   - Files uploads name the multipart file part after the file ({{name}},
-//     cws-connect migration 000210): Xero reads the file name / extension from
+//     cws-connect migration 000212): Xero reads the file name / extension from
 //     that part name (xero-node FilesApi.uploadFile), "body" was refused with
 //     400 "Extension: body is not a valid File extension.";
 //   - a refused tenant speaks of tenant_id / xero_org/get_connections, never
@@ -21,7 +21,7 @@ const def = (name, method, url, extra = {}) => {
   return { toolkit, action, method, url_template: url, input_schema: '', ...extra };
 };
 
-// 000210's Files upload spec (the file part named {{name}}).
+// 000212's Files upload spec (the file part named {{name}}).
 const FILES_SPEC = {
   version: 1,
   requires: ['body_template', 'file_source', 'file_upload', 'request_signing_multipart', 'multipart_part_name_template'],
@@ -131,8 +131,68 @@ test('xero files: a rendered part name is still header-checked; an unrendered (m
   const params = uploadParams();
   delete params.name;
   await assert.rejects(() => invoke({ actionSlug: 'xero_files/upload_file', params }, { fetchImpl: impl, signRequest: xeroSigner().fn }),
-    (e) => e.status === 400 && /parts\[0\]\.name rendered empty/.test(e.message));
+    (e) => e.status === 400 && /parts\[0\]\.name: \{\{name\}\} is missing or empty/.test(e.message));
   assert.equal(calls.length, 0);
+});
+
+// A spec whose file part name embeds a placeholder in literal text.
+const SUFFIX_SPEC = { ...FILES_SPEC, parts: [{ name: '{{stem}}.pdf', file: 'file' }] };
+const SUFFIX = def('xero_files/upload_suffix', 'POST',
+  `${HOST}/files.xro/1.0/Files?xero_tenant_id={tenant_id}&xero_idempotency_key={idempotency_key}`, { request_spec: JSON.stringify(SUFFIX_SPEC) });
+
+function invokeWith(catalog, actionSlug, params, deps) {
+  return invokeDirect(
+    { orgId: 'org-1', connection: { id: 'conn-1', applicationId: 'app', slug: 'xero' }, actionSlug, params, catalog, credential: xeroCred() },
+    { audit: () => {}, boundary: () => 'BOUNDARY', ...deps },
+  );
+}
+
+test('xero files: a backslash in the rendered part name is escaped and cannot escape the closing quote', async () => {
+  for (const [name, want] of [['a.pdf\\', 'name="a.pdf\\\\"; filename='], ['a\\b.pdf', 'name="a\\\\b.pdf"; filename=']]) {
+    const { impl, calls } = fakeFetch();
+    await invoke({ actionSlug: 'xero_files/upload_file', params: uploadParams({ name }) }, { fetchImpl: impl, signRequest: xeroSigner().fn });
+    assert.equal(calls.length, 1);
+    const body = calls[0].opts.body.toString('latin1');
+    assert.ok(body.includes(`Content-Disposition: form-data; ${want}`), body);
+  }
+});
+
+test('xero files: a missing / empty / whitespace-only placeholder anywhere in the name fails with 400 before signing', async () => {
+  const cases = [
+    ['xero_files/upload_suffix', SUFFIX, {}, /\{\{stem\}\} is missing or empty/],
+    ['xero_files/upload_suffix', SUFFIX, { stem: '' }, /\{\{stem\}\} is missing or empty/],
+    ['xero_files/upload_suffix', SUFFIX, { stem: '   ' }, /\{\{stem\}\} is missing or empty/],
+    ['xero_files/upload_suffix', SUFFIX, { stem: null }, /\{\{stem\}\} is missing or empty/],
+    ['xero_files/upload_file', UPLOAD, { name: '' }, /\{\{name\}\} is missing or empty/],
+    ['xero_files/upload_file', UPLOAD, { name: ' \t ' }, /\{\{name\}\} is missing or empty/],
+  ];
+  const paramsFor = (action, extra) => {
+    const p = { ...uploadParams(), ...extra };
+    if (action === SUFFIX) { delete p.name; delete p.filename; delete p.mime_type; }
+    return p;
+  };
+  for (const [slug, action, extra, re] of cases) {
+    const { impl, calls } = fakeFetch();
+    const signer = xeroSigner();
+    await assert.rejects(() => invokeWith([action], slug, paramsFor(action, extra), { fetchImpl: impl, signRequest: signer.fn }),
+      (e) => e.status === 400 && re.test(e.message), `${slug} ${JSON.stringify(extra)}`);
+    assert.equal(signer.calls.length, 0);
+    assert.equal(calls.length, 0);
+  }
+  const { impl, calls } = fakeFetch();
+  await invokeWith([SUFFIX], 'xero_files/upload_suffix', paramsFor(SUFFIX, { stem: 'receipt' }), { fetchImpl: impl, signRequest: xeroSigner().fn });
+  assert.ok(calls[0].opts.body.toString('latin1').includes('name="receipt.pdf"; filename='));
+});
+
+test('xero files: an object / array placeholder value reports a non-scalar error, not "empty"', async () => {
+  for (const [name, kind] of [[{ a: 1 }, 'an object'], [['a.pdf'], 'an array']]) {
+    const { impl, calls } = fakeFetch();
+    const signer = xeroSigner();
+    await assert.rejects(() => invoke({ actionSlug: 'xero_files/upload_file', params: uploadParams({ name }) }, { fetchImpl: impl, signRequest: signer.fn }),
+      (e) => e.status === 400 && e.message.includes(`{{name}} is not a scalar value (got ${kind})`) && !/empty/.test(e.message));
+    assert.equal(signer.calls.length, 0);
+    assert.equal(calls.length, 0);
+  }
 });
 
 test('xero writes: idempotency_key rides the URL to /sign and comes back as the header; without it the server refusal surfaces — nothing sent', async () => {

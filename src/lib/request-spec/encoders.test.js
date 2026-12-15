@@ -96,6 +96,13 @@ test('multipart_form golden incl. non-ASCII filename (RFC 7578)', () => {
   assert.throws(() => formData.encode({ parts: [{ name: 'a"b', value: 'x' }] }), { status: 400 });
 });
 
+test('multipart_form: a backslash in a part name is escaped like filename (a trailing one cannot close the quote)', () => {
+  const r = formData.encode({ parts: [{ name: 'a.pdf\\', value: file('a.pdf', 'application/pdf', 'x') }, { name: 'x\\y', value: 'v' }], boundary: fixed('FF') });
+  const body = r.body.toString();
+  assert.ok(body.includes('Content-Disposition: form-data; name="a.pdf\\\\"; filename="a.pdf"\r\n'), body);
+  assert.ok(body.includes('Content-Disposition: form-data; name="x\\\\y"\r\n'), body);
+});
+
 test('body size cap (25 MiB) on every encoder', () => {
   const big = 'x'.repeat(MAX_BODY_BYTES + 1);
   assert.throws(() => json.encode({ value: big }), { status: 413 });

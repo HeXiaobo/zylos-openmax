@@ -67,7 +67,7 @@ import { redactSecrets } from './redact.js';
 import { errorCodeOf, requestSigningOf, signWithRetry } from './request-signing.js';
 import { specError } from './request-spec/errors.js';
 import { parseRequestSpec, validateRequestSpec } from './request-spec/spec.js';
-import { evalTemplate, isMissing } from './request-spec/template.js';
+import { evalExpression, evalTemplate, isMissing } from './request-spec/template.js';
 import { buildRfc822 } from './request-spec/rfc822.js';
 import { resolveFiles } from './request-spec/files.js';
 import { runPrefetch } from './request-spec/prefetch.js';
@@ -1893,15 +1893,25 @@ async function invokeRequestSpec({ orgId, connId, actionDef, params, catalog, an
     let encoded;
     if (encoding === 'multipart_related' || encoding === 'multipart_form') {
       // A templated part name (multipart_part_name_template, e.g. Xero Files'
-      // file part named {{name}}) is rendered like any other template; the
-      // encoder's header-safety check then runs on the rendered value.
+      // file part named {{name}}) is rendered like any other template; every
+      // placeholder in it must yield a non-blank scalar (so "{{name}}.pdf"
+      // never goes out as ".pdf"), and the encoder's header-safety check then
+      // runs on the rendered value.
       const partName = (part, i) => {
         if (typeof part.name !== 'string' || !part.name.includes('{{')) return part.name;
-        const v = evalNode(part.name);
-        if (isMissing(v) || v === null || typeof v === 'object' || String(v) === '') {
-          throw specError(400, `parts[${i}].name rendered empty: pass the parameter it names`);
+        for (const [, src] of part.name.matchAll(/\{\{([^{}]+)\}\}/g)) {
+          const v = evalExpression(src, ctx);
+          const ref = `parts[${i}].name: {{${src.trim()}}}`;
+          if (isMissing(v) || v === null || (typeof v === 'string' && v.trim() === '')) {
+            throw specError(400, `${ref} is missing or empty: pass the parameter it names`);
+          }
+          if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') {
+            throw specError(400, `${ref} is not a scalar value (got ${Array.isArray(v) ? 'an array' : 'an object'}): pass a string`);
+          }
         }
-        return String(v);
+        const name = String(evalNode(part.name));
+        if (name.trim() === '') throw specError(400, `parts[${i}].name rendered empty: pass the parameter it names`);
+        return name;
       };
       const parts = spec.parts.map((part, i) => ('file' in part
         ? { value: files[part.file] === undefined ? undefined : files[part.file], part, i }

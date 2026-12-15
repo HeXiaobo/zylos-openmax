@@ -988,12 +988,16 @@ complement (e.g. a raw-MIME `…/messages-send`) keep working unchanged.
   `conn.app_actions`, `conn.actions_search`, `conn.action_describe`, and the
   catalog warm-up after authorize) sends `X-Connect-Client-Capabilities:
   request_spec.v1, body_template, prefetch, file_source, file_upload,
-  resumable_upload, batch, request_signing_multipart, request_signing_media`. The server hides actions
+  resumable_upload, batch, request_signing_multipart, request_signing_media,
+  multipart_part_name_template`. The server hides actions
   whose `request_spec.requires` this list does not cover. `request_signing_multipart`
   (this plugin signs `multipart_form` uploads of connections that require
   request signing) is optional in `requires` and valid only on a single
   `multipart_form` send; `request_signing_media` is the same for a single
-  `media` (raw file bytes) send. The local catalog cache records the value; after a
+  `media` (raw file bytes) send. `multipart_part_name_template` lets a
+  `multipart_form` part `name` be a `{{param}}` template (e.g. Xero Files names
+  the file part after the file); a missing, blank or non-scalar value fails
+  with 400 before anything is sent. The local catalog cache records the value; after a
   plugin upgrade the cache is refetched at once instead of waiting for the 24h TTL.
 - Audit logs for these actions show only parameter names with type and size
   (`text:<string 1.2KB> attachments:<2 files 3.4MB>`), never values.
