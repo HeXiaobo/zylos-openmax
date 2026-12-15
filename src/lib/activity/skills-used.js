@@ -1286,8 +1286,9 @@ function bashFileArgs(command, cwd, homeDir) {
     const plain = commandWords(stripOutputRedirects(simple));
     const nonUse = (NON_USE_VERBS.has(words[0]) && !words.some((w) => /^-(exec|execdir|ok)$/.test(w))) // find -exec runs
       || (SCRIPT_RUNNERS.has(plain[0]) && plain.length > 1 && plain.slice(1).every((w) => VERSION_FLAGS.has(w)));
-    // A read or run whose operand comes from a command substitution (`python3 $(find …)`, `cat \`ls\``): which file is unknown.
-    if (/^(\$\(|`)/.test(after) && (BASH_READ_VERBS.has(plain[0]) || SCRIPT_RUNNERS.has(plain[0]) || ['source', '.'].includes(plain[0]))) {
+    // A read or run whose operand comes from a command substitution (`python3 $(find …)`, `cat \`ls\``),
+    // or xargs / parallel whose command does (`xargs $(which python3)`): which file is unknown.
+    if (/^(\$\(|`)/.test(after) && (BASH_READ_VERBS.has(plain[0]) || SCRIPT_RUNNERS.has(plain[0]) || ['source', '.'].includes(plain[0]) || ARG_FEEDERS.has(plain[0]))) {
       others.push({ text: '', cwd, unknown: true });
       continue;
     }

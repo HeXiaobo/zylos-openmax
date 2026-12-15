@@ -1782,6 +1782,8 @@ test('wsb#1053 (0T R3): xargs commands with ordinary words, code piped to an int
     // a # inside a word is no comment (table row 38)
     ['echo ${#x}; run', (h) => [bash(`echo \${#x}; python3 ${run(h)}`)], [], USED(['sk_mkt_1'])],
     ['echo a#b; run', (h) => [bash(`echo a#b; python3 ${run(h)}`)], [], USED(['sk_mkt_1'])],
+    // xargs whose command comes from a command substitution (Mia)
+    ['xargs $(which python3)', (h) => [bash(`find ${P(h)} -name '*.py' | xargs $(which python3)`)], ['sk_mkt_1'], SPECIFIED],
     // source / . of a file from a command substitution
     ['source $(find …)', (h) => [bash(`source $(find ${P(h)} -name env.sh)`)], ['sk_mkt_1'], SPECIFIED],
     // a cd after a background & runs in the shell itself
