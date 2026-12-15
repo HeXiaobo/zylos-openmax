@@ -479,8 +479,8 @@ export function createSkills({
 
   // A revoked skill (enabled or disabled, or quarantined by an older client) is uninstalled as the user's uninstall is:
   // removeLocal, and C-09 reported with reason 'revoked' through the outbox (resent like any report; a refused one is
-  // dropped with an alert). The request id is kept in the record first, so a crash before the record is gone reuses it
-  // and never reports twice; once the record is gone a repeated revocation finds nothing. A new session is asked for
+  // dropped with an alert). The request id is kept in the record first, so a crash before the record is gone reuses it,
+  // reports once and never loses the report; once the record is gone a repeated revocation finds nothing. A new session is asked for
   // (op 'revoke') when the skill was enabled.
   function uninstallRevoked(skillId, rec) {
     let rid = rec.revoke_request_id;
@@ -488,7 +488,11 @@ export function createSkills({
       rid = uuidv7(now());
       putRec(skillId, { ...installs()[skillId], revoke_request_id: rid });
     }
-    if (!readEntry('journal', rid)) queueReport(rid, newRequest(rid, { op: 'uninstall', skillId, orgId: rec.org_id, reason: 'revoked' }));
+    // A journal still at 'requested' means the outbox write never happened (crash or write error); queued again here,
+    // as manage() does, or the report would be lost once removeLocal drops the record. The outbox is keyed by rid.
+    const j = readEntry('journal', rid);
+    if (!j) queueReport(rid, newRequest(rid, { op: 'uninstall', skillId, orgId: rec.org_id, reason: 'revoked' }));
+    else if (j !== CORRUPT && j.phase === 'requested') queueReport(rid, j);
     removeLocal('revoke', skillId, rec);
     const msg = `skill ${rec.slug} version ${rec.version_no} was revoked; it was uninstalled and the market is told so`;
     state.setAlert(`revoked:${skillId}`, msg);

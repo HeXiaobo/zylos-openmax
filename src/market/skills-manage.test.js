@@ -535,6 +535,27 @@ test('a revocation uninstall cut short keeps its request id: one report, one new
   assert.deepEqual(changes.map((c) => c.op), ['revoke']);
 });
 
+test('a revocation uninstall whose outbox write failed after its journal entry still reports once', async (t) => {
+  const { h, s } = await installed(t);
+  const put = h.state.outbox.put;
+  let failed = false;
+  h.state.outbox.put = (...a) => {
+    if (!failed) { failed = true; throw new Error('EIO: outbox write failed'); }
+    return put.apply(h.state.outbox, a);
+  };
+  h.state.write('revoked', { skill_version_id: [VID(1)] });
+  assert.throws(() => s.enforceRevocations(), /EIO/);
+  const rid = h.state.read('installs', {})[SKILL].revoke_request_id;
+  assert.equal(h.state.journal.get(rid).phase, 'requested');
+  assert.deepEqual(h.state.outbox.list(), []);
+  assert.deepEqual(await s.runRound(), []);
+  assert.deepEqual(await s.runRound(), []);
+  assert.deepEqual(h.state.read('installs', {}), {});
+  assert.equal(fs.existsSync(h.target), false);
+  assert.deepEqual(h.sent(':uninstall').map((r) => [r.json.request_id, r.json.reason]), [[rid, 'revoked']]);
+  assert.deepEqual(h.state.outbox.list(), []);
+});
+
 test('a revocation uninstall report the market cannot take now is resent unchanged; a refused one is dropped with an alert', async (t) => {
   const { h, s } = await installed(t);
   h.over.manage.push(f503);
