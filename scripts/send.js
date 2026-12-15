@@ -12,7 +12,7 @@
  * and, on a multi-session Core, checked against the thread that owns the
  * conversation (scripts/session-group.js).
  *
- * Endpoint forms (per docs/DESIGN.md §3.4; encoded by C4):
+ * Endpoint forms (encoded by C4):
  *   <conversationId>
  *   <conversationId>|type:<dm|group|sub>       (multi-session Core; routing ignores it)
  *   any of the above + `|reply:<messageId>` (quote) and/or `|msg:<sourceMessageId>`:
@@ -21,7 +21,7 @@
  * The legacy `[OPENMAX DM|GROUP]/<conversationId>...` form is still accepted.
  * A legacy thread endpoint (`|thread:…|parent:…`, `[OPENMAX THREAD]/`) is sent
  * to its leading conversation as an ordinary message, with a warning on
- * stderr (2.35.x only; refused from 2.36.0): the platform has no threads.
+ * stderr (deprecated; a later release refuses it): the platform has no threads.
  *
  * Message body forms (dispatched by prefix):
  *   plain text         → content={content_type:"text", body:{text}}
@@ -333,12 +333,12 @@ async function main() {
     console.error(JSON.stringify({ error: e.message }));
     process.exit(1);
   }
-  // 2.35.x compatibility: the platform has no threads, so a stored legacy
-  // thread endpoint goes to its leading conversation as an ordinary message
-  // (the parent named a message inside the thread, so it is no quote here).
-  // From 2.36.0 this is refused.
+  // Deprecated: the platform has no threads, so a stored legacy thread
+  // endpoint goes to its leading conversation as an ordinary message (the
+  // parent named a message inside the thread, so it is no quote here). A
+  // later release refuses it.
   if (ep.legacyThread) {
-    console.warn(`[send] DEPRECATED: legacy thread endpoint ${JSON.stringify(endpoint)} — the thread part is ignored and the message goes to conversation ${ep.conversationId}. Thread endpoints are refused from openmax 2.36.0; use the conversation id (or the reply via endpoint) instead.`);
+    console.warn(`[send] DEPRECATED: legacy thread endpoint ${JSON.stringify(endpoint)} — the thread part is ignored and the message goes to conversation ${ep.conversationId}. Thread endpoints are deprecated and will be refused in a later openmax release; use the conversation id (or the reply via endpoint) instead.`);
   }
 
   // Multi-org: resolve the conversation's org so downstream API calls use

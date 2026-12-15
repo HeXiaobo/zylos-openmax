@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  ensureOpenmaxKb, ensureOpenmaxProductFaq, isInstalled, probeCloned, zylosDir,
+  ensureOpenmaxKb, isInstalled, probeCloned, zylosDir,
   FAQ_NAME, FAQ_REPO, LEGACY_NAME, TIMEOUT_MS,
 } from './ensure-openmax-kb.js';
 
@@ -40,7 +40,6 @@ test('constants: TIMEOUT_MS is 60s, names/repo as planned', () => {
   assert.equal(FAQ_REPO, 'openmaxai/zylos-openmax-product-faq');
   assert.equal(FAQ_NAME, 'openmax-product-faq');
   assert.equal(LEGACY_NAME, 'openmax-kb');
-  assert.equal(ensureOpenmaxProductFaq, ensureOpenmaxKb);
 });
 
 test('① only legacy → add faq (latest, no pin) → ok → uninstall openmax-kb --purge --yes', () => {

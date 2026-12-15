@@ -19,8 +19,8 @@
  * copy tagged with the batch's `batch_id`. Old plugins ignore the tag and apply
  * the legacy events; this plugin skips a tagged legacy event because the batch
  * already covers it (applying both would write and report the save twice and
- * bring back the stale-report race). Untagged legacy events — from a cws-comm
- * without dual-send — are applied and reported exactly as before.
+ * bring back the stale-report race). cws-comm sends no untagged legacy event,
+ * so one is ignored with a warning.
  */
 
 export const POLICY_UPDATED_EVENT = 'agent.config.policy_updated';
@@ -171,7 +171,7 @@ export function buildReportedPolicy(access = {}) {
 
 /**
  * The batch id a legacy per-field event is tagged with, or null when it is
- * untagged (absent, not a string, or blank) and must be applied as before.
+ * untagged (absent, not a string, or blank).
  */
 export function legacyBatchId(data) {
   const id = data?.batch_id;
@@ -180,115 +180,18 @@ export function legacyBatchId(data) {
 
 /**
  * Handle one legacy per-field policy event (one of LEGACY_POLICY_EVENTS).
- * A copy tagged with `batch_id` is skipped: no write, no report. An untagged
- * event is applied and reported exactly as the bridge always did; an invalid
- * one is warned about and neither written nor reported.
+ * cws-comm sends these only as copies tagged with `batch_id`, which are
+ * skipped: no write, no report. An untagged one is warned about and ignored.
  *
- * @returns {{ skipped: true, batchId: string } | { skipped: false, applied: boolean }}
+ * @returns {{ skipped: true, batchId: string } | { skipped: false, applied: false }}
  */
-export function handleLegacyPolicyEvent({ slug, event, data, update, report, log = () => {}, warn = () => {} }) {
+export function handleLegacyPolicyEvent({ slug, event, data, log = () => {}, warn = () => {} }) {
   const batchId = legacyBatchId(data);
   if (batchId) {
     log(`[${slug}] skip legacy ${event.replace('agent.config.', '')}: covered by batch ${batchId}`);
     return { skipped: true, batchId };
   }
-
-  switch (event) {
-    case 'agent.config.dm_policy_changed': {
-      const { policy } = data;
-      if (!VALID_DM_POLICIES.has(policy)) {
-        warn(`[${slug}] dm_policy_changed: invalid policy "${policy}"`);
-        return { skipped: false, applied: false };
-      }
-      update(cfg => {
-        const org = cfg.orgs?.[slug];
-        if (!org) return;
-        org.access = org.access || {};
-        org.access.dmPolicy = policy;
-      });
-      log(`[${slug}] config updated: dmPolicy → ${policy} (by ${data.changed_by || '?'})`);
-      break;
-    }
-
-    case 'agent.config.dm_allowlist_changed': {
-      const { action, member_ids } = data;
-      if (!Array.isArray(member_ids) || !member_ids.length) {
-        warn(`[${slug}] dm_allowlist_changed: missing or empty member_ids`);
-        return { skipped: false, applied: false };
-      }
-      update(cfg => {
-        const org = cfg.orgs?.[slug];
-        if (!org) return;
-        org.access = org.access || {};
-        org.access.dmAllowFrom = org.access.dmAllowFrom || [];
-        if (action === 'add') {
-          const existing = new Set(org.access.dmAllowFrom);
-          for (const id of member_ids) if (!existing.has(id)) org.access.dmAllowFrom.push(id);
-        } else if (action === 'remove') {
-          const toRemove = new Set(member_ids);
-          org.access.dmAllowFrom = org.access.dmAllowFrom.filter(id => !toRemove.has(id));
-        } else if (action === 'set') {
-          org.access.dmAllowFrom = [...member_ids];
-        } else {
-          warn(`[${slug}] dm_allowlist_changed: unknown action "${action}"`);
-          return;
-        }
-      });
-      log(`[${slug}] config updated: dmAllowFrom ${action} ${member_ids.length} member(s) (by ${data.changed_by || '?'})`);
-      break;
-    }
-
-    case 'agent.config.group_scope_changed': {
-      const { scope } = data;
-      if (!VALID_GROUP_SCOPES.has(scope)) {
-        warn(`[${slug}] group_scope_changed: invalid scope "${scope}"`);
-        return { skipped: false, applied: false };
-      }
-      update(cfg => {
-        const org = cfg.orgs?.[slug];
-        if (!org) return;
-        org.access = org.access || {};
-        org.access.groupPolicy = scope;
-      });
-      log(`[${slug}] config updated: groupPolicy → ${scope} (by ${data.changed_by || '?'})`);
-      break;
-    }
-
-    case 'agent.config.group_allowlist_changed': {
-      const { action, conversation_ids: convIds } = data;
-      if (!Array.isArray(convIds)) {
-        warn(`[${slug}] group_allowlist_changed: conversation_ids is not an array`);
-        return { skipped: false, applied: false };
-      }
-      if (!['add', 'remove', 'set'].includes(action)) {
-        warn(`[${slug}] group_allowlist_changed: unknown action "${action}"`);
-        return { skipped: false, applied: false };
-      }
-      update(cfg => {
-        const org = cfg.orgs?.[slug];
-        if (!org) return;
-        org.access = org.access || {};
-        org.access.groups = org.access.groups || {};
-        if (action === 'add') {
-          for (const id of convIds) {
-            if (!org.access.groups[id]) org.access.groups[id] = DEFAULT_GROUP();
-          }
-        } else if (action === 'remove') {
-          for (const id of convIds) delete org.access.groups[id];
-        } else if (action === 'set') {
-          const old = org.access.groups;
-          org.access.groups = {};
-          for (const id of convIds) org.access.groups[id] = old[id] || DEFAULT_GROUP();
-        }
-      });
-      log(`[${slug}] config updated: group_allowlist ${action} ${convIds.length} conversation(s) (by ${data.changed_by || '?'})`);
-      break;
-    }
-
-    default:
-      throw new Error(`not a legacy policy event: ${event}`);
-  }
-
-  report();
-  return { skipped: false, applied: true };
+  if (!LEGACY_POLICY_EVENTS.has(event)) throw new Error(`not a legacy policy event: ${event}`);
+  warn(`[${slug}] ignored legacy ${event.replace('agent.config.', '')} without batch_id: policy changes arrive as ${POLICY_UPDATED_EVENT}`);
+  return { skipped: false, applied: false };
 }

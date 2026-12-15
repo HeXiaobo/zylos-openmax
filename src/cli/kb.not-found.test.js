@@ -53,14 +53,6 @@ test('kb.page_create into a deleted knowledge base prints KB_NOT_FOUND, the kbId
   assert.deepEqual(requests, [{ method: 'POST', url: `/api/v1/kbs/${KB}/pages` }]);
 });
 
-test('kb.page_create answered a plain 404 by an older cws-core still carries the knowledge base context', async t => {
-  const { run } = await withServer(t, 404, { error: { title: 'Not Found', status: 404, code: 'KB_ERROR', detail: 'not found' } });
-  const payload = lastJsonLine((await run('kb.page_create', { kbId: KB, title: 'Run report' })).stderr);
-  assert.equal(payload.code, 'KB_ERROR');
-  assert.equal(payload.kbId, KB);
-  assert.match(payload.hint, new RegExp(`Knowledge base ${KB} was deleted, does not exist, or you can no longer access it`));
-});
-
 test('other KB failures keep their output, plus the code', async t => {
   const { run } = await withServer(t, 409, { error: { title: 'Conflict', status: 409, code: 'KB_REVISION_CONFLICT', detail: 'reload' } });
   const payload = lastJsonLine((await run('kb.page_content_write', { pageId: 'p1', body: 'x' })).stderr);

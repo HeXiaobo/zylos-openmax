@@ -30,7 +30,7 @@ if (args.length !== 1) {
 }
 try {
   const name = await resolveSessionGroup(args[0], {
-    onLegacyThread: () => console.error('[openmax] session-group: DEPRECATED legacy thread endpoint, the thread part is ignored (refused from openmax 2.36.0)'),
+    onLegacyThread: () => console.error('[openmax] session-group: DEPRECATED legacy thread endpoint, the thread part is ignored (deprecated; will be refused in a later openmax release)'),
   });
   process.stdout.write(`${name}\n`);
   // Exit explicitly: the HTTP client may keep sockets or timers alive.

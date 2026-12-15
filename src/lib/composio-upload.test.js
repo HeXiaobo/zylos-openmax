@@ -662,20 +662,6 @@ test('flow: empty presigned_url (type=existing) skips the PUT', async () => {
   assert.deepEqual(calls.execute, [{ videoFilePath: { upload_id: 'fu_e' } }]);
 });
 
-test('flow: bare 404 from upload-slot (route missing on an old server) → 400 local_file_upload_unsupported', async () => {
-  for (const body of [undefined, null, '404 page not found', { title: 'Not Found', status: 404 }]) {
-    const { deps, calls } = mockDeps({ slot: () => { throw Object.assign(new Error('Not Found'), { status: 404, body }); } });
-    await assert.rejects(runProxyExecuteWithUploads({ action: 'A', params: { videoFilePath: '/tmp/a.mp4' } }, deps), (e) => {
-      assert.equal(e.status, 400);
-      assert.equal(e.code, 'local_file_upload_unsupported');
-      assert.match(e.message, /https URL/);
-      return true;
-    });
-    assert.equal(calls.execute.length, 0);
-    assert.equal(calls.closed, 1);
-  }
-});
-
 test('flow: 404 WITH a server error code (connection not found) is surfaced as-is, not "unsupported"', async () => {
   for (const body of [
     { error: { title: 'Not Found', status: 404, detail: 'connection not found', code: 'CONNECT_CONNECTION_NOT_FOUND' } },

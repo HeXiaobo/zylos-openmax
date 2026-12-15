@@ -62,9 +62,6 @@ export function setApiKey(token)  { activeApiKey = token || null; }
 export function setBaseUrl(url)   { activeBaseUrl = url || null; }
 export function setHeaders(h)     { activeHeaders = h || null; }
 
-// Back-compat alias — older callers expected setSessionToken; deprecated.
-export const setSessionToken = setApiKey;
-
 // ============================================================================
 //  Base URL / token / header resolution
 // ============================================================================

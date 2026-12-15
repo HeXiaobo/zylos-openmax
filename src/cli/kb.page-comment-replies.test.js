@@ -277,23 +277,6 @@ test('422 validation prints the field errors and an input hint', async t => {
   assert.match(err.hint, /The server refused the input \(see errors\), so nothing was posted or changed/);
 });
 
-test('an older server without these routes (404 without a code) is reported as not supported, not as a missing page', async t => {
-  for (const [payload, type] of [['404 page not found\n', 'text/plain'], [{ error: { status: 404, title: 'Not Found', detail: 'Not Found' } }]]) {
-    const { run } = await withServer(t, () => [404, payload, type]);
-    for (const [command, params] of [
-      ['kb.page_comment_reply', { pageId: PAGE, commentId: COMMENT, body: 'x' }],
-      ['kb.page_comment_edit', { pageId: PAGE, commentId: REPLY, body: 'x' }],
-      ['kb.page_comment_delete', { pageId: PAGE, commentId: REPLY, confirm: true }],
-    ]) {
-      const err = errorPayload((await run(command, params)).stderr);
-      assert.equal(err.error, 'This server does not support replying to, editing or deleting page comments yet (it has no route for it), so nothing was changed.', command);
-      assert.equal(err.status, 404);
-      assert.equal(err.code, 'KB_COMMENT_REPLIES_UNSUPPORTED');
-      assert.match(err.hint, /The page and the comment are not missing: do not report them as not found and do not retry/);
-    }
-  }
-});
-
 test('a 404 with another code is about the page and keeps the server answer', async t => {
   const { run } = await withServer(t, () => [404, problem(404, 'KB_ERROR', 'page not found')]);
   const err = errorPayload((await run('kb.page_comment_reply', { pageId: PAGE, commentId: COMMENT, body: 'x' })).stderr);

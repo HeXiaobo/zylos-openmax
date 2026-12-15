@@ -358,7 +358,7 @@ async function fetchRecentMessages(orgId, conversationId, beforeSeq, limit) {
       before_seq: beforeSeq,
       limit:      limit || 10,
     });
-    return Array.isArray(r) ? r : (r?.data || r?.messages || r?.items || []);
+    return r?.data || [];
   } catch (e) {
     warn('fetchRecentMessages failed:', e.message);
     return [];
@@ -1646,17 +1646,9 @@ function handleConfigUpdate(orgConfig, frame) {
     case 'agent.config.group_allowlist_changed': {
       // Legacy per-field events. Under cws-comm dual-send each copy carries the
       // batch_id of the policy_updated event that already covers it → skipped
-      // (no write, no report). Untagged ones (older cws-comm) apply as before.
-      handleLegacyPolicyEvent({
-        slug,
-        event,
-        data,
-        update: updateConfig,
-        report: () => syncLiveAccessAndReport(orgConfig),
-        log,
-        warn,
-      });
-      return; // handleLegacyPolicyEvent already ran the sync/report epilogue
+      // (no write, no report). An untagged one is ignored with a warning.
+      handleLegacyPolicyEvent({ slug, event, data, log, warn });
+      return; // nothing written, nothing to report
     }
 
     case 'agent.config.group_mode_changed': {

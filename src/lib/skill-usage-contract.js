@@ -43,8 +43,6 @@
  *   network, timeout
  */
 
-export const SKILL_USAGE_METHOD = 'PUT';
-
 /** Path under /api/v1 (pass through client.js apiPath). */
 export function skillUsagePath(memberId) {
   return `/agents/${encodeURIComponent(memberId)}/skill-usage`;

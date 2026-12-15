@@ -3,10 +3,10 @@ import test from 'node:test';
 
 import {
   KB_NOT_FOUND, KB_PAGE_CONTENT_TOO_LARGE, KB_HTML_DISABLED, KB_PAGE_BODY_LIMIT_BYTES,
-  KB_COMMENTS_DISABLED, KB_COMMENTS_UNSUPPORTED,
+  KB_COMMENTS_DISABLED,
   KB_COMMENT_NOT_FOUND, KB_COMMENT_NOT_AUTHOR, KB_COMMENT_AGENT_FORBIDDEN,
-  KB_COMMENT_REPLIES_UNSUPPORTED, KB_COMMENT_DELETE_UNCONFIRMED, COMMENT_WRITES,
-  kbErrorDetails, kbGoneHint, pageTooLargeError, commentsRouteMissing, deleteUnconfirmedError,
+  KB_COMMENT_DELETE_UNCONFIRMED, COMMENT_WRITES,
+  kbErrorDetails, kbGoneHint, pageTooLargeError, deleteUnconfirmedError,
 } from './kb-errors.js';
 
 const KB = '55555555-5555-5555-5555-555555555555';
@@ -48,12 +48,6 @@ test('KB_NOT_FOUND on any KB command gets the same knowledge base hint', () => {
 test('KB_NOT_FOUND without meta falls back to the kbId the command was given', () => {
   const err = httpError(404, { status: 404, code: KB_NOT_FOUND, detail: 'gone' });
   assert.equal(kbErrorDetails('kb.page_create', { kb_id: KB }, err).kbId, KB);
-});
-
-test('a plain 404 from kb.page_create without a parent folder means the knowledge base is gone (older cws-core)', () => {
-  const err = httpError(404, { status: 404, code: 'KB_ERROR', detail: 'not found' });
-  const out = kbErrorDetails('kb.page_create', { kbId: KB, title: 'Run report' }, err);
-  assert.deepEqual(out, { code: 'KB_ERROR', kbId: KB, hint: kbGoneHint(KB) });
 });
 
 test('a plain 404 with a parent folder says which two things may be missing and how to tell', () => {
@@ -144,25 +138,9 @@ test('a 413 without the KB code gets the request-size hint on page writes only',
   assert.deepEqual(kbErrorDetails('kb.upload', {}, plain), {});
 });
 
-test('kb.page_comments: a 404 without a code is a server without comments, not a missing page', () => {
-  const text = Object.assign(new Error('404 page not found'), { status: 404, body: '404 page not found\n' });
-  for (const err of [text, httpError(404), httpError(404, { status: 404, title: 'Not Found' })]) {
-    assert.equal(commentsRouteMissing(err), true);
-    const out = kbErrorDetails('kb.page_comments', { pageId: 'p1' }, err);
-    assert.equal(out.code, KB_COMMENTS_UNSUPPORTED);
-    assert.match(out.hint, /^This server does not support page comments yet/);
-    assert.match(out.hint, /The page itself is not missing/);
-    assert.equal('kbId' in out, false);
-  }
-  // Other commands keep their own 404 handling.
-  assert.deepEqual(kbErrorDetails('kb.page_get', { pageId: 'p1' }, text), {});
-});
-
 test('kb.page_comments: a 404 with a code is about the page', () => {
   const err = httpError(404, { status: 404, code: 'KB_ERROR', detail: 'page not found' });
-  assert.equal(commentsRouteMissing(err), false);
   assert.deepEqual(kbErrorDetails('kb.page_comments', { pageId: 'p1' }, err), { code: 'KB_ERROR' });
-  assert.equal(commentsRouteMissing(httpError(403)), false);
 });
 
 test('KB_COMMENTS_DISABLED gets the switched-off hint; another 403 does not', () => {
@@ -179,20 +157,6 @@ const WRITES = ['kb.page_comment_reply', 'kb.page_comment_edit', 'kb.page_commen
 
 test('comment writes: the set names exactly the three commands', () => {
   assert.deepEqual([...COMMENT_WRITES].sort(), [...WRITES].sort());
-});
-
-test('comment writes: a 404 without a code is a server without these routes, not a missing page', () => {
-  const text = Object.assign(new Error('404 page not found'), { status: 404, body: '404 page not found\n' });
-  for (const command of WRITES) {
-    for (const err of [text, httpError(404), httpError(404, { status: 404, title: 'Not Found' })]) {
-      const out = kbErrorDetails(command, { pageId: 'p1', commentId: 'c1' }, err);
-      assert.equal(out.code, KB_COMMENT_REPLIES_UNSUPPORTED, command);
-      assert.match(out.hint, /^This server does not support replying to, editing or deleting page comments yet/);
-      assert.match(out.hint, /The page and the comment are not missing/);
-    }
-  }
-  // kb.page_comments keeps its own code for the same answer.
-  assert.equal(kbErrorDetails('kb.page_comments', { pageId: 'p1' }, text).code, KB_COMMENTS_UNSUPPORTED);
 });
 
 test('comment writes: KB_COMMENT_NOT_FOUND gets a hint per command', () => {

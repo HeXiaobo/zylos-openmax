@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// T10: comm.send / send_card / ask / ask_card still send in 2.35.x but print
+// T10: comm.send / send_card / ask / ask_card are deprecated: they still send but print
 // one deprecation line on stderr (every send goes through c4-send now); the
 // other comm.* commands print nothing. comm.create_dm / create_group store the
 // new conversation's type, so the first send into it needs no lookup.
@@ -85,7 +85,7 @@ test('T10: the four send verbs still send, with exactly one deprecation line on 
     assert.ok(r.posts.length >= 1, `${verb} sent`);
     const lines = r.stderr.split('\n').filter((l) => l.includes('DEPRECATED'));
     assert.equal(lines.length, 1, `${verb}: ${r.stderr}`);
-    assert.match(lines[0], new RegExp(`${verb.replace('.', '\\.')} is deprecated and will stop working in openmax 2\\.36\\.0`));
+    assert.match(lines[0], new RegExp(`${verb.replace('.', '\\.')} is deprecated and will be removed in a later openmax release`));
     assert.match(lines[0], replacement);
     assert.doesNotThrow(() => JSON.parse(r.stdout), 'stdout stays the JSON result');
   }

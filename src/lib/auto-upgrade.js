@@ -49,7 +49,6 @@ const SEND_SCRIPT = path.resolve(new URL('../../scripts/send.js', import.meta.ur
 const EXECUTOR_SCRIPT = path.resolve(new URL('../../scripts/upgrade-executor.cjs', import.meta.url).pathname);
 const FAILED_VERSION_PATH = path.join(RUNTIME_DIR, 'upgrade-failed-version');
 const GITHUB_REPO = 'zylos-ai/zylos-openmax';
-export const INITIAL_DELAY_MS = 60 * 1000;
 export const DEFAULT_INTERVAL_HOURS = 24;
 
 export function resolveAutoUpgradeSchedule(settings = {}) {

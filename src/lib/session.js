@@ -61,11 +61,4 @@ export function saveOrgSession(orgSlug, partial) {
   return all[orgSlug];
 }
 
-export function clearOrgSession(orgSlug) {
-  const all = readAll();
-  if (!(orgSlug in all)) return;
-  delete all[orgSlug];
-  writeAll(all);
-}
-
 export { SESSION_PATH, RUNTIME_DIR };

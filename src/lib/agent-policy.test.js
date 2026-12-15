@@ -235,58 +235,20 @@ test('legacy event with batch_id → skipped: no config write, no report, one lo
   }
 });
 
-test('legacy event without batch_id → applied and reported as before', () => {
-  const cases = [
-    ['agent.config.dm_policy_changed', {}, (a) => assert.equal(a.dmPolicy, 'allowlist')],
-    ['agent.config.dm_allowlist_changed', {}, (a) => assert.deepEqual(a.dmAllowFrom, ['m-a', 'm-b'])],
-    ['agent.config.dm_allowlist_changed', { action: 'add', member_ids: ['m-old', 'm-x'] },
-      (a) => assert.deepEqual(a.dmAllowFrom, ['m-old', 'm-x'])],
-    ['agent.config.dm_allowlist_changed', { action: 'remove', member_ids: ['m-old'] },
-      (a) => assert.deepEqual(a.dmAllowFrom, [])],
-    ['agent.config.group_scope_changed', {}, (a) => assert.equal(a.groupPolicy, 'allowlist')],
-    ['agent.config.group_allowlist_changed', {}, (a) => assert.deepEqual(a.groups, {
-      'conv-keep': { mode: 'smart', allowFrom: ['m-1'] },
-      'conv-new': { mode: 'mention', allowFrom: ['*'] },
-    })],
-    ['agent.config.group_allowlist_changed', { action: 'add', conversation_ids: ['conv-x'] },
-      (a) => assert.deepEqual(Object.keys(a.groups), ['conv-keep', 'conv-drop', 'conv-x'])],
-    ['agent.config.group_allowlist_changed', { action: 'remove', conversation_ids: ['conv-drop'] },
-      (a) => assert.deepEqual(Object.keys(a.groups), ['conv-keep'])],
-    // blank / non-string batch_id is "untagged" → still applied
-    ['agent.config.dm_policy_changed', { batch_id: '' }, (a) => assert.equal(a.dmPolicy, 'allowlist')],
-    ['agent.config.group_scope_changed', { batch_id: null }, (a) => assert.equal(a.groupPolicy, 'allowlist')],
-  ];
-  for (const [name, extra, check] of cases) {
-    const h = harness(BASE);
-    const result = handleLegacyPolicyEvent({
-      slug: SLUG, event: name, data: legacy(name, extra), update: h.update, report: h.report,
-    });
-    assert.deepEqual(result, { skipped: false, applied: true }, name);
-    assert.equal(h.writes.length, 1, name);
-    assert.equal(h.reports.length, 1, name);
-    check(h.access);
-    assert.deepEqual(h.reports[0], buildReportedPolicy(h.access));
-  }
-});
-
-test('untagged invalid legacy event → warned, no write, no report (as before)', () => {
-  const invalid = [
-    ['agent.config.dm_policy_changed', { policy: 'nobody' }],
-    ['agent.config.dm_allowlist_changed', { member_ids: [] }],
-    ['agent.config.group_scope_changed', { scope: 'everyone' }],
-    ['agent.config.group_allowlist_changed', { conversation_ids: 'conv-1' }],
-    ['agent.config.group_allowlist_changed', { action: 'replace' }],
-  ];
-  for (const [name, extra] of invalid) {
+test('legacy event without batch_id → ignored with a warning: no config write, no report', () => {
+  // blank / non-string batch_id is "untagged" too
+  for (const [name, extra] of [...Object.keys(LEGACY).map(name => [name, {}]),
+    ['agent.config.dm_policy_changed', { batch_id: '' }],
+    ['agent.config.group_scope_changed', { batch_id: null }]]) {
     const h = harness(BASE);
     const warnings = [];
     const result = handleLegacyPolicyEvent({
-      slug: SLUG, event: name, data: legacy(name, extra),
-      update: h.update, report: h.report, warn: (m) => warnings.push(m),
+      slug: SLUG, event: name, data: legacy(name, extra), update: h.update, report: h.report, warn: (m) => warnings.push(m),
     });
     assert.deepEqual(result, { skipped: false, applied: false }, name);
     assert.equal(h.writes.length, 0, name);
     assert.equal(h.reports.length, 0, name);
+    assert.deepEqual(h.access, BASE, name);
     assert.equal(warnings.length, 1, name);
   }
 });

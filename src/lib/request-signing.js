@@ -113,8 +113,7 @@ function signingError(status, code, message, cause) {
 
 /**
  * Turn a failed sign call into an error the Agent can act on. Every message
- * says nothing was sent. Codes the server set are kept (err.code); a sign
- * route missing on an older server becomes `request_signing_unsupported`.
+ * says nothing was sent. Codes the server set are kept (err.code).
  */
 export function mapSigningError(err, { maxBodyBytes = 0, bodyBytes = 0, scheme = '' } = {}) {
   const code = errorCodeOf(err);
@@ -150,10 +149,6 @@ export function mapSigningError(err, { maxBodyBytes = 0, bodyBytes = 0, scheme =
       return clientUpgradeError(err);
     default:
       break;
-  }
-  if (!code && status === 404) {
-    return signingError(501, 'request_signing_unsupported',
-      `request signing is not available on this environment yet (the server has no sign endpoint), so this connection cannot be used from here. ${NOTHING_SENT}`, err);
   }
   const msg = err && err.message ? err.message : 'unknown error';
   return signingError(status, code || (err && err.code) || 'request_signing_failed',

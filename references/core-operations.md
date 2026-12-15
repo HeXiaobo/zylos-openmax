@@ -272,8 +272,8 @@ changes. Preserve existing document links and do not migrate documents or grant
 access as part of a default-KB change. For older servers that omit the field,
 preserve a verified existing output location before consulting the Project's
 current default. Missing access to a recorded KB is a blocker, not a fallback.
-A page write into it answered 404 `KB_NOT_FOUND` (or a plain 404 from
-`kb.page_create`) means that KB was deleted, doesn't exist or is no longer
+A page write into it answered 404 `KB_NOT_FOUND`
+means that KB was deleted, doesn't exist or is no longer
 accessible to you: the same blocker, handled as in "Writing into a deleted
 knowledge base", never "gateway not connected".
 
