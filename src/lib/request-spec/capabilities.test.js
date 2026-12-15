@@ -9,8 +9,8 @@ import {
 import { readCatalog, writeCatalog } from '../connect-store.js';
 
 test('header advertises the spec version plus every implemented feature', () => {
-  assert.deepEqual([...SUPPORTED_CAPABILITIES], ['request_spec.v1', 'body_template', 'prefetch', 'file_source', 'file_upload', 'resumable_upload', 'batch', 'request_signing_multipart', 'request_signing_media']);
-  assert.equal(CAPABILITIES_HEADER_VALUE, 'request_spec.v1, body_template, prefetch, file_source, file_upload, resumable_upload, batch, request_signing_multipart, request_signing_media');
+  assert.deepEqual([...SUPPORTED_CAPABILITIES], ['request_spec.v1', 'body_template', 'prefetch', 'file_source', 'file_upload', 'resumable_upload', 'batch', 'request_signing_multipart', 'request_signing_media', 'multipart_part_name_template']);
+  assert.equal(CAPABILITIES_HEADER_VALUE, 'request_spec.v1, body_template, prefetch, file_source, file_upload, resumable_upload, batch, request_signing_multipart, request_signing_media, multipart_part_name_template');
   assert.equal(CAPABILITIES_HEADER_NAME, 'X-Connect-Client-Capabilities');
   assert.deepEqual(capabilityHeaders(), { 'X-Connect-Client-Capabilities': CAPABILITIES_HEADER_VALUE });
   assert.ok(!/openmax/i.test(CAPABILITIES_HEADER_NAME), 'header name is client-neutral');

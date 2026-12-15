@@ -9,8 +9,9 @@
  * request as usual, serializes the body once, hands URL + those exact bytes to
  * cws-core `POST /connect/connections/{id}/sign`, and sends the URL the server
  * returns, unchanged, with the same bytes. Whether to sign is decided ONLY by
- * that marker — never by connector slug — and `scheme` is not interpreted
- * (logs / diagnostics only).
+ * that marker — never by connector slug — and `scheme` never changes how a
+ * request is built or sent (logs / diagnostics, and the wording of a refused
+ * shop / organisation error: SHOP_NOT_AUTHORIZED_WORDING).
  *
  * This module holds the connector-agnostic pieces: reading the marker, one
  * retry on a transient failure, and the mapping of the
@@ -43,6 +44,27 @@ export const SIGNING_ERROR_CODES = Object.freeze({
 });
 
 const NOTHING_SENT = 'Nothing was sent to the provider.';
+
+/**
+ * CONNECT_SHOP_NOT_AUTHORIZED wording per sign scheme: what the refused value
+ * is, how to list the authorized ones, and the fallback when the server gave
+ * no detail. Any other scheme (TikTok Shop's tiktok_shop_v2, ...) keeps the
+ * shop wording.
+ */
+const SHOP_NOT_AUTHORIZED_WORDING = Object.freeze({
+  // Xero (cws-connect xeroSigner): the organisation is the tenant_id param.
+  xero_tenant_v1: {
+    refused: 'the Xero organisation named in this request (tenant_id) is not one this connection authorized. List the connection\'s organisations first (xero_org/get_connections) and pass one of the returned tenantId values as tenant_id.',
+    missing: 'If the organisation is missing',
+    fallback: 'If the organisation is missing, ask the user to connect it in OpenMax (a new Xero connection) and grant it to this Agent.',
+  },
+});
+
+const SHOP_NOT_AUTHORIZED_DEFAULT = {
+  refused: 'the shop named in this request (shop_cipher) is not one this connection authorized. List the connection\'s authorized shops first (its get_authorized_shops action) and pass one of the returned shop_cipher values.',
+  missing: 'If the shop is missing',
+  fallback: 'If the shop is missing, an active connection cannot be re-authorized: ask the user to create a new connection with the same seller account, grant it to this Agent, then disconnect the old one.',
+};
 
 /**
  * The connection's signing requirement, or null when its requests are sent
@@ -94,9 +116,12 @@ function signingError(status, code, message, cause) {
  * says nothing was sent. Codes the server set are kept (err.code); a sign
  * route missing on an older server becomes `request_signing_unsupported`.
  */
-export function mapSigningError(err, { maxBodyBytes = 0, bodyBytes = 0 } = {}) {
+export function mapSigningError(err, { maxBodyBytes = 0, bodyBytes = 0, scheme = '' } = {}) {
   const code = errorCodeOf(err);
-  const detail = err && err.message ? ` (server: ${err.message})` : '';
+  // Prefer the server's own detail (e.g. "this write needs the
+  // idempotency_key parameter"); err.message may only be a title.
+  const serverText = errorDetailOf(err) || (err && err.message) || '';
+  const detail = serverText ? ` (server: ${serverText})` : '';
   const status = err && typeof err.status === 'number' ? err.status : 502;
   switch (code) {
     case SIGNING_ERROR_CODES.SIGNING_NOT_ENABLED:
@@ -114,12 +139,12 @@ export function mapSigningError(err, { maxBodyBytes = 0, bodyBytes = 0 } = {}) {
       // re-authorized), so the server's own detail is passed through. The
       // fallback is for a response without a detail (err.message is never
       // empty: the client fills it from title / body / "HTTP <status>").
+      const w = (Object.hasOwn(SHOP_NOT_AUTHORIZED_WORDING, scheme) && SHOP_NOT_AUTHORIZED_WORDING[scheme]) || SHOP_NOT_AUTHORIZED_DEFAULT;
       const serverDetail = errorDetailOf(err);
       const next = serverDetail
-        ? `If the shop is missing, follow the server: ${/[.!?]$/.test(serverDetail) ? serverDetail : `${serverDetail}.`}`
-        : 'If the shop is missing, an active connection cannot be re-authorized: ask the user to create a new connection with the same seller account, grant it to this Agent, then disconnect the old one.';
-      return signingError(400, code,
-        `request signing refused: the shop named in this request (shop_cipher) is not one this connection authorized. List the connection's authorized shops first (its get_authorized_shops action) and pass one of the returned shop_cipher values. ${next} ${NOTHING_SENT}`, err);
+        ? `${w.missing}, follow the server: ${/[.!?]$/.test(serverDetail) ? serverDetail : `${serverDetail}.`}`
+        : w.fallback;
+      return signingError(400, code, `request signing refused: ${w.refused} ${next} ${NOTHING_SENT}`, err);
     }
     case SIGNING_ERROR_CODES.CLIENT_UPGRADE_REQUIRED:
       return clientUpgradeError(err);

@@ -1892,10 +1892,22 @@ async function invokeRequestSpec({ orgId, connId, actionDef, params, catalog, an
     // ⑦ encoder + ⑧a single send
     let encoded;
     if (encoding === 'multipart_related' || encoding === 'multipart_form') {
-      const parts = spec.parts.map((part) => ('file' in part
-        ? { value: files[part.file] === undefined ? undefined : files[part.file], name: part.name }
-        : { value: evalNode(part.body), content_type: part.content_type, name: part.name }))
-        .filter((p) => p.value !== undefined && !isMissing(p.value));
+      // A templated part name (multipart_part_name_template, e.g. Xero Files'
+      // file part named {{name}}) is rendered like any other template; the
+      // encoder's header-safety check then runs on the rendered value.
+      const partName = (part, i) => {
+        if (typeof part.name !== 'string' || !part.name.includes('{{')) return part.name;
+        const v = evalNode(part.name);
+        if (isMissing(v) || v === null || typeof v === 'object' || String(v) === '') {
+          throw specError(400, `parts[${i}].name rendered empty: pass the parameter it names`);
+        }
+        return String(v);
+      };
+      const parts = spec.parts.map((part, i) => ('file' in part
+        ? { value: files[part.file] === undefined ? undefined : files[part.file], part, i }
+        : { value: evalNode(part.body), content_type: part.content_type, part, i }))
+        .filter((p) => p.value !== undefined && !isMissing(p.value))
+        .map(({ part, i, ...p }) => ({ ...p, name: partName(part, i) }));
       encoded = ENCODERS[encoding].encode({ parts, boundary: deps.boundary });
     } else {
       const value = spec.body === undefined ? undefined : evalNode(spec.body);
@@ -2058,7 +2070,7 @@ async function signAndSend(
       { status: 500, code: 'request_signing_unavailable', sent: false });
   }
   const signedLen = signedBody ? signedBody.length : 0;
-  const signOnce = () => signWithRetry((r) => signRequest(orgId, connId, r), signReq, { maxBodyBytes: signing.maxBodyBytes, bodyBytes: signedLen });
+  const signOnce = () => signWithRetry((r) => signRequest(orgId, connId, r), signReq, { maxBodyBytes: signing.maxBodyBytes, bodyBytes: signedLen, scheme: signing.scheme });
   let signed = await signOnce();
   if (signed.expiresAtMs !== null && signed.expiresAtMs <= now()) {
     signed = await signOnce();

@@ -6,7 +6,7 @@
  * a `requires` this build does not know → 426 (assertCapabilities).
  */
 import { specError } from './errors.js';
-import { assertCapabilities, FEATURE_CAPABILITIES, REQUEST_SIGNING_MEDIA_CAPABILITY, REQUEST_SIGNING_MULTIPART_CAPABILITY } from './capabilities.js';
+import { assertCapabilities, FEATURE_CAPABILITIES, MULTIPART_PART_NAME_TEMPLATE_CAPABILITY, REQUEST_SIGNING_MEDIA_CAPABILITY, REQUEST_SIGNING_MULTIPART_CAPABILITY } from './capabilities.js';
 import { analyzeTemplate, parseCondition } from './template.js';
 import { MAX_FILE_BYTES, MAX_STREAM_FILE_BYTES, MAX_BODY_BYTES, FILE_SOURCES } from './files.js';
 
@@ -144,6 +144,12 @@ export function validateRequestSpec(rawSpec, actionDef = {}, catalog = null) {
         noteTemplate(part.body);
       }
       if (part.name !== undefined && (typeof part.name !== 'string' || /[\r\n\0"]/.test(part.name))) throw bad(`parts[${i}].name must be a header-safe string`);
+      // A templated name ({{name}}) is rendered per call (direct-exec.js) and
+      // re-checked there; it needs multipart_part_name_template.
+      if (typeof part.name === 'string' && part.name.includes('{{')) {
+        noteTemplate(part.name);
+        used.add(MULTIPART_PART_NAME_TEMPLATE_CAPABILITY);
+      }
       if (encoding === 'multipart_form' && typeof part.name !== 'string') throw bad(`parts[${i}].name is required for multipart_form`);
     }
     used.add('body_template');
