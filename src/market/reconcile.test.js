@@ -8,7 +8,7 @@ import { createSkills } from './skills.js';
 import { createTemplates } from './templates.js';
 import { emptySlots, writeSlots } from './shards.js';
 import {
-  MAX_ITEMS, MAX_SINGLE_RESENDS, MAX_URGENT_DONE, MAX_URGENT_ITEMS, RATE_BUDGET, URGENT_MAX_AGE_MS, RECONCILE_EVERY_MS, batches, createReconciler, enqueueUrgent, revokedEntry, validItem,
+  MAX_ITEMS, MAX_SINGLE_RESENDS, MAX_URGENT_DONE, MAX_URGENT_ITEMS, RATE_BUDGET, URGENT_MAX_AGE_MS, RECONCILE_EVERY_MS, batches, createReconciler, enqueueUrgent, validItem,
 } from './reconcile.js';
 import { EMPTY_REVOKED } from './revocations.js';
 import { revocationEnforcer } from './app.js';
@@ -523,14 +523,15 @@ test('a revoke applied by the revocation pull uninstalls the skill: no revoked_d
 test('an urgent revoked_disabled the market could not take is kept and sent first by the next round', async (t) => {
   const f = await harness(t);
   f.skill(1);
-  enqueueUrgent(f.state, [revokedEntry(SK(1), f.state.read('installs', {})[SK(1)])]);
+  const item = { kind: 'revoked_disabled', skill_id: SK(1), skill_version_id: VER(1, 1), installed_sha256: sha(1) };
+  enqueueUrgent(f.state, [{ key: `revoked_disabled:${SK(1)}:${VER(1, 1)}`, org_id: ORG, item }]);
   f.answer.c10 = () => ({ status: 503, problem: { status: 503, code: 'UNAVAILABLE' } });
   await f.reconciler.flushUrgent();
   assert.equal(f.state.read('reconcile_urgent', null).items.length, 1);
   f.answer.c10 = recordAll;
   await f.reconciler.maybeRun();
   const all = f.reports(ORG);
-  assert.deepEqual(all[1], [{ kind: 'revoked_disabled', skill_id: SK(1), skill_version_id: VER(1, 1), installed_sha256: sha(1) }]);
+  assert.deepEqual(all[1], [item]);
   assert.deepEqual(f.state.read('reconcile_urgent', null).items, []);
   // The periodic report is a separate request.
   assert.ok(all.length >= 2);
