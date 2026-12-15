@@ -1846,6 +1846,9 @@ test('wsb#1053 (0T R3): xargs commands with ordinary words, code piped to an int
     // code reaching an interpreter through two pipe hops (0T R4)
     ['cat <<EOF | sed … | python3', (h) => [bash(`cat <<'EOF' | sed 's/a/a/' | python3\nimport runpy\nrunpy.run_path('${run(h)}')\nEOF`)], ['sk_mkt_1'], SPECIFIED],
     ['printf … | tee x | python3', (h) => [bash(`printf "import runpy; runpy.run_path('${run(h)}')" | tee /tmp/x | python3`)], ['sk_mkt_1'], SPECIFIED],
+    // the walk-back mark stops only at what was walked: a second pipe, a runner with its own script (0T R6 w03 / w04)
+    ['echo a | python3; cat <<EOF | python3', (h) => [bash(`echo a | python3; cat <<'EOF' | python3\nimport runpy\nrunpy.run_path('${run(h)}')\nEOF`)], ['sk_mkt_1'], SPECIFIED],
+    ['echo "<script>" | python3 /tmp/x.py | python3', (h) => [bash(`echo "import runpy; runpy.run_path('${run(h)}')" | python3 /tmp/x.py | python3`)], ['sk_mkt_1'], SPECIFIED],
     // a missing relative path after a known cd: not a file of the pick (m14)
     ['cd P; cat nosuch.txt', (h) => [bash(`cd ${P(h)}; cat nosuch.txt`)], ['sk_mkt_1'], USED([])],
     // a relative glob
