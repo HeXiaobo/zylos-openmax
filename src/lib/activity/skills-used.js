@@ -71,8 +71,8 @@
  *   2. loaded earlier, not used this turn   → incomplete, `skill_in_context`;
  *   3. not loaded earlier, not used         → not used (complete);
  *   4. not loaded earlier, used this turn   → used (listed).
- * "Loaded" is what applyWorkEvent counts as a use (a Skill call, a SKILL.md
- * read), in the anchored log before the anchor; the main session only
+ * "Loaded" is what applyWorkEvent counts as a use (a Skill call, a read of
+ * a skill's file, a run of its script), in the anchored log before the anchor; the main session only
  * (sidechain records are filtered out by the adapter). Skills the user did
  * not pick are not looked for (a known limitation: one the Agent answered
  * from context is not listed). The reason is added only to a turn that is
@@ -123,6 +123,10 @@
  * A Read, or a Bash read (cat / head / sed …), of the skills/<dir>/SKILL.md of
  * a non-system skill of this host is a use of that skill (PRD v0.3.35 §6.5),
  * listed like a Skill call (a dir that maps to no skill_id: unrecognized_skill).
+ * So is a read of any other file under skills/<dir>/ (references/*.md …) and
+ * a Bash command running one (`node …/scripts/y.js`, `python3 …/z.py`,
+ * `bash …/x.sh`, `…/scripts/x.sh`) (PRD v0.3.43 §6.5); writes, edits, copies,
+ * grep and ls are not.
  *
  * skill_id: a market-installed skill lives in skills/market--<slug>/ with a
  * `.market-managed` file naming its skill_id; any other skill directory is
@@ -220,10 +224,15 @@ const MERGED_REASONS = new Set(['merged_input', 'merged_turn']);
 // skill_in_context: such a turn stays 已指定).
 const FOLLOWABLE_REASONS = new Set(['deferred_work', 'delegated']);
 const TASK_NOTIFICATION_RE = /<task-notification>([\s\S]*?)<\/task-notification>/g;
-// A path to a skill's SKILL.md: <path> and <dir> captured.
-const SKILL_MD_RE = /([^\s"'`;|&()<>]*skills\/([^/\s"'`;|&()<>]+)\/SKILL\.md)(?![^\s"'`;|&()<>])/g;
+// A path to a file under a skill's directory (SKILL.md, references/…,
+// scripts/…): the <skills> dir and the <dir> captured; a dot dir is no skill.
+const SKILL_FILE_RE = /([^\s"'`;|&()<>]*skills)\/([^./\s"'`;|&()<>][^/\s"'`;|&()<>]*)\/[^\s"'`;|&()<>]+/g;
 // Commands that print a file's content (not ls / grep -l / edits).
 const BASH_READ_VERBS = new Set(['cat', 'head', 'tail', 'sed', 'less', 'more', 'awk', 'bat', 'nl', 'view']);
+// Interpreters whose first operand is the script they run (`node x.js`, `python3 -u x.py`).
+const SCRIPT_RUNNERS = new Set(['node', 'python', 'python3', 'bash', 'sh', 'zsh', 'ruby', 'perl', 'php', 'bun', 'deno', 'tsx', 'ts-node']);
+// Words before a command's verb that only change how it runs.
+const COMMAND_PREFIXES = new Set(['sudo', 'command', 'env', 'nohup', 'exec', 'time']);
 // Inputs that start or enter a turn (an `enqueue` only queues a message).
 const TURN_INPUT_FORMS = new Set(['user', 'queued_command', 'absorbed']);
 // Claude Code's own input after an interrupt (Esc / interrupted tool use).
@@ -702,7 +711,7 @@ const backgroundTaskId = (meta) => [meta?.agentId, meta?.backgroundTaskId]
  * OPENM-1734), deferred work that cannot be followed (bg_untracked), a
  * synchronous subagent (delegated).
  */
-function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => true, isLocalSkillMd = () => true }) {
+function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => true, isLocalSkillsDir = () => true }) {
   const why = (r) => addReason(acc, r);
   const bg = (callId) => {
     if (typeof callId === 'string' && callId && !acc.bg_calls.includes(callId)) acc.bg_calls.push(callId);
@@ -747,8 +756,8 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
   }
   // A synchronous subagent: finalizeScan decides (PRD v0.3.35 §6.5).
   if (DELEGATE_TOOLS.has(ev.name)) { acc.delegated = true; return; }
-  // A direct read of a non-system skill's SKILL.md is a use of that skill.
-  for (const dir of skillFilesRead(ev, isLocalSkillMd)) {
+  // A read or run of a non-system skill's file is a use of that skill.
+  for (const dir of skillFilesUsed(ev, isLocalSkillsDir)) {
     if (isSystemSkillDir(dir)) continue;
     const id = resolveDir(dir);
     if (!id) { why('unrecognized_skill'); continue; }
@@ -797,9 +806,9 @@ function notePreAnchor(scan, ev, ctx) {
  * second `user` input — is `merged_input`.
  * `known(name)` (buildSkillIdMap): whether an unresolved Skill name is a skill
  * of this host at all; without it every unresolved name counts.
- * `isLocalSkillMd(path)`: whether a SKILL.md path read is one of this host's
- * skills dir; without it every such path counts. `resolveDir(dir)` maps the
- * directory of a SKILL.md read to its skill_id (default: `resolve`).
+ * `isLocalSkillsDir(path)`: whether the skills dir of a skill file read or
+ * run is this host's; without it every such path counts. `resolveDir(dir)`
+ * maps the directory of that file to its skill_id (default: `resolve`).
  * A synchronous subagent call only sets `delegated`; finalizeScan decides
  * whether it makes the turn incomplete (a picked skill not seen in the main
  * session). A background one (run_in_background, or a result marked isAsync)
@@ -937,6 +946,21 @@ export function splitShellCommands(cmd) {
   return out;
 }
 
+/** The words of a simple command from its verb on: `VAR=…`, `sudo`, `env`, `timeout 30` … skipped. */
+function commandWords(simple) {
+  const words = simple.split(/\s+/).filter(Boolean);
+  let k = 0;
+  while (k < words.length) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]) || COMMAND_PREFIXES.has(words[k])) k++;
+    else if (words[k] === 'timeout') k += 2;
+    else break;
+  }
+  return words.slice(k);
+}
+
+// Output redirections (`> f`, `2>>f`, `&>f`) with their targets: a written file is not read or run.
+const stripOutputRedirects = (text) => text.replace(/\d*>>?&?\s*\S*/g, ' ');
+
 /**
  * The text of a Bash command whose files a read verb prints: for each simple
  * command whose verb (after `VAR=…` / `sudo`) is a read verb, its arguments
@@ -949,48 +973,77 @@ export function splitShellCommands(cmd) {
 function bashReadArgs(command) {
   const out = [];
   for (const simple of splitShellCommands(command)) {
-    const words = simple.split(/\s+/);
-    let k = 0;
-    while (k < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]) || words[k] === 'sudo' || words[k] === 'command')) k++;
-    if (!BASH_READ_VERBS.has(words[k])) continue;
-    const args = words.slice(k + 1);
+    const words = commandWords(simple);
+    if (!BASH_READ_VERBS.has(words[0])) continue;
+    const args = words.slice(1);
     if (args.some((a) => /^-i/.test(a) || a === '--in-place' || a.startsWith('--in-place='))) continue;
-    out.push(args.join(' ').replace(/\d*>>?&?\s*\S*/g, ' '));
+    out.push(stripOutputRedirects(args.join(' ')));
+  }
+  return out;
+}
+
+/**
+ * The files a Bash command runs: for each simple command, its verb when that
+ * is a path (`~/…/scripts/x.sh arg`), or the first operand of an interpreter
+ * (`node …/y.js`, `python3 -u …/z.py`, `bash …/r.sh`; `deno run` / `bun run`
+ * skip `run`). Output redirection targets are not run; nor is anything an
+ * interpreter gets inline (`bash -c '…'`, `node -e …`) or a later argument
+ * (`node /tmp/x.js skills/a/data.json` runs /tmp/x.js).
+ */
+function bashRunArgs(command) {
+  const out = [];
+  for (const simple of splitShellCommands(command)) {
+    const words = commandWords(stripOutputRedirects(simple));
+    const verb = words[0];
+    if (!verb) continue;
+    if (verb.includes('/')) { out.push(verb); continue; }
+    if (!SCRIPT_RUNNERS.has(verb)) continue;
+    let k = 1;
+    if ((verb === 'deno' || verb === 'bun') && words[k] === 'run') k++;
+    while (k < words.length && words[k].startsWith('-')) {
+      if (/^-(c|e|p|-eval|-print)$/.test(words[k])) { k = words.length; break; } // inline code, no script
+      k++;
+    }
+    if (k < words.length) out.push(words[k]);
   }
   return out;
 }
 
 /**
  * Expand a path as the runtime's shell would see it (`~`, `$HOME`, relative
- * to the zylos dir, where the runtime runs) and tell whether it names a
- * <skillsDir>/<dir>/SKILL.md of this host.
+ * to the zylos dir, where the runtime runs) and tell whether it names this
+ * host's skills dir.
  */
-function isHostSkillMd(raw, { homeDir, zylosDir, skillsDir }) {
-  let p = raw.replace(/^(~|\$HOME|\$\{HOME\})(?=\/)/, homeDir);
+function isHostSkillsDir(raw, { homeDir, zylosDir, skillsDir }) {
+  let p = raw.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, homeDir);
   if (!path.isAbsolute(p)) p = path.join(zylosDir, p);
-  const parent = path.dirname(path.dirname(path.normalize(p)));
-  if (parent === path.normalize(skillsDir)) return true;
-  try { return fs.realpathSync(parent) === fs.realpathSync(skillsDir); } catch { return false; }
+  p = path.normalize(p);
+  if (p === path.normalize(skillsDir)) return true;
+  try { return fs.realpathSync(p) === fs.realpathSync(skillsDir); } catch { return false; }
 }
 
 /**
- * Skill dirs whose SKILL.md this tool call reads (Read, or a Bash read),
- * kept only where `isLocal(path)` (a SKILL.md of this host's skills dir).
- * Only Read and Bash reads count; Grep / Glob / Edit / writes and the like
- * are not a use, nor is a SKILL.md outside this host's skills dir (a cloned
- * repo, a user-level skill). The caller skips system skills
- * (system-skills.js — the runtime reads comm-bridge's before its first send,
- * Memory Sync reads zylos-memory's); create-skill is not a system skill (PRD
- * §6.7 lists it), so reading its SKILL.md is a use of it.
+ * Skill dirs this tool call reads a file of (Read, or a Bash read: SKILL.md,
+ * references/…, any file under skills/<dir>/) or runs a file of (a Bash
+ * command running a script there, bashRunArgs), kept only where
+ * `isLocal(skillsDir)` (this host's skills dir). Grep / Glob / Edit / Write,
+ * ls, copies and other writes are not a use, nor is a file outside this
+ * host's skills dir (a cloned repo, a user-level skill). The caller skips
+ * system skills (system-skills.js — the runtime reads comm-bridge's SKILL.md
+ * and runs its c4-send.js, Memory Sync reads zylos-memory's, the openmax
+ * CLIs run under openmax/); create-skill is not a system skill (PRD §6.7
+ * lists it), so reading its SKILL.md is a use of it.
  */
-function skillFilesRead(ev, isLocal) {
+function skillFilesUsed(ev, isLocal) {
   let texts = [];
   if (ev.name === 'Read') texts = [ev.input?.file_path];
-  else if (ev.name === 'Bash' && typeof ev.input?.command === 'string') texts = bashReadArgs(ev.input.command);
+  else if (ev.name === 'Bash' && typeof ev.input?.command === 'string') {
+    texts = [...bashReadArgs(ev.input.command), ...bashRunArgs(ev.input.command)];
+  }
   const dirs = [];
   for (const t of texts) {
     if (typeof t !== 'string') continue;
-    for (const m of t.matchAll(SKILL_MD_RE)) if (isLocal(m[1])) dirs.push(m[2]);
+    for (const m of t.matchAll(SKILL_FILE_RE)) if (isLocal(m[1]) && !dirs.includes(m[2])) dirs.push(m[2]);
   }
   return dirs;
 }
@@ -1112,13 +1165,13 @@ export function advanceScan(reg, {
   const resolve = (name) => map().resolve(name);
   const resolveDir = (dir) => map().resolveDir(dir);
   const known = (name) => map().known(name);
-  const isLocalSkillMd = (p) => isHostSkillMd(p, { homeDir, zylosDir, skillsDir });
+  const isLocalSkillsDir = (p) => isHostSkillsDir(p, { homeDir, zylosDir, skillsDir });
   const firstSight = (size) => ({ offset: Math.max(0, size - NEW_LOG_LOOKBACK_BYTES), skipping: size > NEW_LOG_LOOKBACK_BYTES });
   // The turn_end was seen: the look-back for picked skills already in context
   // (skill_in_context), then the turn is over.
   const endTurn = () => {
     try {
-      bytes += advanceLookback(reg, { budget: budget - bytes, ctx: { resolve, resolveDir, known, isLocalSkillMd } });
+      bytes += advanceLookback(reg, { budget: budget - bytes, ctx: { resolve, resolveDir, known, isLocalSkillsDir } });
     } catch {
       // An unreadable log is retried on the next tick.
     }
@@ -1187,7 +1240,7 @@ export function advanceScan(reg, {
           const wasAnchored = state.anchored;
           state.anchor_hit = false;
           feedTurnEvents(state, parseLine(line, sessionId), {
-            sourceMessageId: reg.source_message_id, conversationId: reg.conversation_id, resolve, resolveDir, known, isLocalSkillMd,
+            sourceMessageId: reg.source_message_id, conversationId: reg.conversation_id, resolve, resolveDir, known, isLocalSkillsDir,
           });
           if (state.anchor_hit) scan.anchor_offset = lineStart; // a redelivery moves it
           if (state.anchored && !wasAnchored) {
@@ -1740,7 +1793,7 @@ export function advanceFollow(reg, {
       resolve: (name) => map().resolve(name),
       resolveDir: (dir) => map().resolveDir(dir),
       known: (name) => map().known(name),
-      isLocalSkillMd: (p) => isHostSkillMd(p, { homeDir, zylosDir, skillsDir }),
+      isLocalSkillsDir: (p) => isHostSkillsDir(p, { homeDir, zylosDir, skillsDir }),
     };
     const sessionId = path.basename(file, '.jsonl');
     while (bytes < budget && cur.offset < size && !f.result && !f.abandoned) {

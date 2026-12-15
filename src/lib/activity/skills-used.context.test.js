@@ -140,6 +140,24 @@ test('mixed picks: one in context and unused makes the whole turn 已指定; an 
   assert.deepEqual(turnAfter(host2, EARLIER_WEATHER, [userRec(inbound()), sendRec(), turnEnd()], { selected: [FAQ] }).out, COMPLETE_NONE);
 });
 
+test('an earlier read of a skill\'s reference or run of its script is a load too (PRD v0.3.43 §6.5)', () => {
+  for (const rec of [
+    toolRec('Bash', { command: 'python3 ~/zylos/.claude/skills/market--weather/scripts/fetch.py 上海' }),
+    toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/market--weather/references/cities.md' }),
+  ]) {
+    const host = makeHost();
+    assert.deepEqual(turnAfter(host, [userRec('x'), rec, turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]).out, IN_CONTEXT, JSON.stringify(rec.message.content[0].input));
+  }
+  // An earlier write into the skill's dir is not a load.
+  const host = makeHost();
+  const write = toolRec('Bash', { command: 'echo x > ~/zylos/.claude/skills/market--weather/references/cities.md' });
+  assert.deepEqual(turnAfter(host, [userRec('x'), write, turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]).out, COMPLETE_NONE);
+  // This turn running the skill's script is a use (case 1).
+  const host2 = makeHost();
+  const run = toolRec('Bash', { command: 'python3 ~/zylos/.claude/skills/market--weather/scripts/fetch.py 上海' });
+  assert.deepEqual(turnAfter(host2, EARLIER_WEATHER, [userRec(inbound()), run, turnEnd()]).out, { complete: true, skillIds: [WEATHER], reasons: [] });
+});
+
 test('a load inside a subagent (sidechain record) earlier is not the main session\'s context', () => {
   const host = makeHost();
   const { out } = turnAfter(host, [userRec('x'), skillRec('天气查询', { isSidechain: true }), turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);

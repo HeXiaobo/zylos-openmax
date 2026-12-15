@@ -1086,6 +1086,56 @@ test('only a SKILL.md of this host\'s skills dir counts — another repo\'s or a
   }
 });
 
+test('PRD v0.3.43: reading any file of a skill or running its script is a use; writes, edits, ls, grep and system skills are not', () => {
+  const W = '~/zylos/.claude/skills/weekly-report';
+  const P = '~/zylos/.claude/skills/market--price-grab';
+  const uses = [
+    [(h) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills/weekly-report/references/format.md') }), ['local:weekly-report']],
+    [() => toolRec('Bash', { command: `cat ${W}/references/*.md` }), ['local:weekly-report']],
+    [() => toolRec('Bash', { command: `sed -n 1,40p ${W}/scripts/gen.sh` }), ['local:weekly-report']],
+    [() => toolRec('Bash', { command: `node ${W}/scripts/gen.js --week 50` }), ['local:weekly-report']],
+    [() => toolRec('Bash', { command: `python3 -u ${P}/scripts/grab.py "iPhone 17" > /tmp/out.json` }), ['sk_mkt_1']],
+    [() => toolRec('Bash', { command: `bash ${W}/scripts/run.sh` }), ['local:weekly-report']],
+    [() => toolRec('Bash', { command: `${W}/scripts/run.sh --dry-run 2>&1 | tail -5` }), ['local:weekly-report']],
+    [() => toolRec('Bash', { command: `cd /tmp && FOO=1 timeout 30 node "$HOME/zylos/.claude/skills/weekly-report/scripts/a.mjs"` }), ['local:weekly-report']],
+    [() => toolRec('Bash', { command: 'sh .claude/skills/weekly-report/x.sh' }), ['local:weekly-report']],
+    [() => toolRec('Bash', { command: `deno run -A ${P}/main.ts && node ${W}/scripts/gen.js` }), ['sk_mkt_1', 'local:weekly-report']],
+  ];
+  for (const [mk, ids] of uses) {
+    const host = makeHost();
+    const rec = mk(host);
+    assertListed(host, rec, ids, JSON.stringify(rec.message.content[0].input));
+  }
+  const notUses = [
+    toolRec('Bash', { command: `ls -la ${W}/scripts/` }),
+    toolRec('Bash', { command: `grep -rn week ${W}/references/` }),
+    toolRec('Bash', { command: `cat > ${W}/references/new.md <<'EOF'\nbody\nEOF` }),
+    toolRec('Bash', { command: `node /tmp/build.js > ${W}/references/out.md` }),
+    toolRec('Bash', { command: `node /tmp/build.js ${W}/data.json` }),
+    toolRec('Bash', { command: `cp /tmp/a.md ${W}/references/a.md && chmod +x ${W}/scripts/run.sh && mkdir -p ${W}/x/y` }),
+    toolRec('Bash', { command: `sed -i 's/a/b/' ${W}/references/format.md` }),
+    toolRec('Bash', { command: `bash -c "echo ${W}/scripts/run.sh"` }),
+    toolRec('Edit', { file_path: '/home/x/zylos/.claude/skills/weekly-report/references/format.md', old_string: 'a', new_string: 'b' }),
+    toolRec('Write', { file_path: '/home/x/zylos/.claude/skills/weekly-report/scripts/new.sh', content: 'x' }),
+    // system skills: comm-bridge's sender, the openmax CLIs
+    toolRec('Bash', { command: 'node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "openmax" "x" "hi"' }),
+    toolRec('Bash', { command: 'node ~/zylos/.claude/skills/openmax/src/cli/tm.js task.list \'{}\'' }),
+    toolRec('Read', { file_path: '/home/x/zylos/.claude/skills/scheduler/references/cli.md' }),
+    // not this host's skills dir; a dot dir is no skill
+    toolRec('Bash', { command: 'node ~/zylos/workspace/repo/skills/weekly-report/scripts/gen.js' }),
+    toolRec('Bash', { command: 'cat ~/zylos/.claude/skills/.cache/x.json' }),
+  ];
+  for (const rec of notUses) {
+    assertListed(makeHost(), rec, [], JSON.stringify(rec.message.content[0].input));
+  }
+});
+
+test('PRD v0.3.43: running a script of a host skill that maps to no skill_id → unrecognized_skill', () => {
+  const host = makeHost({ marketFile: null });
+  assert.deepEqual(runTurn(host, [userRec(inbound()), toolRec('Bash', { command: 'node ~/zylos/.claude/skills/market--price-grab/scripts/x.js' }), turnEnd()]).out.reasons,
+    ['unrecognized_skill']);
+});
+
 test('work deferred past the turn_end (background Bash, Monitor, ScheduleWakeup, CronCreate, Workflow, SendMessage) → incomplete deferred_work', () => {
   const deferred = [
     toolRec('Bash', { command: 'sleep 60 && node check.js', run_in_background: true }),
