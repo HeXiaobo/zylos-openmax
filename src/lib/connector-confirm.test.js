@@ -11,7 +11,7 @@ import {
   CONFIRM_OPTIONS, RECONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_CARD_STALE_MS, CONFIRM_EXEC_WINDOW_MS, DIGEST_MISMATCH_USER_TEXT,
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
   EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
-  confirmCardTemplate, confirmOperator, CONFIRM_FIELD_KEY,
+  confirmCardTemplate, confirmOperator, CONFIRM_FIELD_KEY, CONFIRM_LANGS, confirmLang, confirmTexts,
 } from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
@@ -201,6 +201,52 @@ test('irreversible: confirmation_required names the marker; a valid card lets it
 });
 
 // --- card shape -------------------------------------------------------------
+
+test('confirm card languages: every language has distinct options and builds a card the shape check accepts', () => {
+  assert.equal(CONFIRM_LANGS.length, 17);
+  for (const l of ['zh', 'en', 'id', 'vi', 'th', 'de', 'fr', 'nl', 'es', 'it', 'pt-PT', 'pt-BR', 'pl', 'cs', 'hu', 'el', 'ja']) {
+    assert.ok(CONFIRM_LANGS.includes(l), l);
+    const t = confirmTexts(l);
+    assert.notEqual(t.confirm, t.cancel, l);
+    assert.notEqual(t.proceed, t.cancel, l);
+    for (const reconfirm of [undefined, { sentAt: iso(T0) }]) {
+      const op = confirmOperator('u-req', 'Lin', l);
+      const c = confirmCardTemplate('u-req', [A(P1)], { operatorLine: op.line, lang: l, reconfirm });
+      assert.equal(c.meta.lang, l);
+      assert.equal(confirmCardProblem({ askedOf: c.askedOf, meta: c.meta, card: { summary: c.summary, answerers: c.answerers, fields: c.fields } }), null, `${l} ${reconfirm ? 'reconfirm' : 'confirm'}`);
+    }
+  }
+  assert.equal(confirmLang('EN_us'), 'en');
+  assert.equal(confirmLang('pt'), 'pt-PT');
+  assert.equal(confirmLang('pt_br'), 'pt-BR');
+  assert.equal(confirmLang('zh-Hans-CN'), 'zh');
+  assert.equal(confirmLang('xx'), null);
+  assert.equal(confirmTexts('xx').confirm, '确认执行');
+  // No lang: the card exactly as before.
+  const old = confirmCardTemplate('u-req', [A(P1)], {});
+  assert.deepEqual(old.fields[0].options, [{ label: '确认执行' }, { label: '取消' }]);
+  assert.deepEqual(old.meta, { actions: [A(P1)] });
+});
+
+test('confirmCardProblem: options must be one language\'s pair in order; meta.lang must be known', () => {
+  const field = (options) => ({ key: 'confirm', label: 'Q', required: true, allow_other: false, options: options.map((label) => ({ label })) });
+  const mk = (options, meta = { actions: [A(P1)] }) => ({ askedOf: 'u-req', meta, card: { summary: 'Operator: Lin', answerers: ['u-req'], fields: [field(options)] } });
+  assert.equal(confirmCardProblem(mk(['Confirm', 'Cancel'])), null);
+  assert.equal(confirmCardProblem(mk(['Continue', 'Cancel'])), null);
+  assert.equal(confirmCardProblem(mk(['确认执行', '取消'])), null);
+  assert.match(confirmCardProblem(mk(['Cancel', 'Confirm'])), /options/);
+  assert.match(confirmCardProblem(mk(['Confirm', '取消'])), /options/, 'mixed languages are refused');
+  assert.match(confirmCardProblem(mk(['OK', 'Cancel'])), /options/);
+  assert.match(confirmCardProblem(mk(['Confirm', 'Cancel'], { actions: [A(P1)], lang: 'xx' })), /meta.lang/);
+  assert.match(confirmCardProblem({ ...mk(['Confirm', 'Cancel']), card: { ...mk(['Confirm', 'Cancel']).card, summary: 'change stock' } }), /summary must name the operator/);
+});
+
+test('gate: digest mismatch on a card with meta.lang → user_message in that language; without it Chinese', () => {
+  const f = tmpFile(); card(f, { outcome: receiptOutcome(), extra: { meta: { actions: [A(P1), A(P2)], lang: 'ja' } } });
+  const e = rejects(() => checkConfirmation({ confirmation: 'm1', call: call({ product_id: '1', variant: { price: '9.90' } }), now: T0 + 60_000, file: f }), 'confirmation_invalid', 'digest_mismatch');
+  assert.equal(e.user_message, confirmTexts('ja').mismatch);
+  assert.equal(gateError('confirmation_invalid', 'digest_mismatch', {}).user_message, DIGEST_MISMATCH_USER_TEXT);
+});
 
 test('confirmCardProblem: well-formed card passes; each broken field is named', () => {
   const field = (o = {}) => ({ key: 'confirm', label: 'Q', required: true, allow_other: false, options: CONFIRM_OPTIONS.map((label) => ({ label })), ...o });
