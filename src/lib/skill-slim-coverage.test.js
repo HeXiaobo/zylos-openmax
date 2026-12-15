@@ -139,7 +139,7 @@ test('every rule of the pre-split SKILL.md is still in the file the rule map nam
 
 // The description alone decides whether the skill loads for most messages
 // (AC3). Changing it needs a loading-decision regression run; then update the pin.
-const DESCRIPTION_SHA256 = '64ecabf3ad7bb96eb69c7ea74fb16084483186cbc41242e4c784bdea5bd9a6aa';
+const DESCRIPTION_SHA256 = '657afca729ba0688484d48f43ddcc7c0edaeceac64c8713c8a9777597311cddc';
 
 test('the frontmatter description is unchanged (AC3 pin)', () => {
   const block = /\ndescription: >-\n((?: {2}.*\n)+)/.exec(`${frontmatter}\n`);

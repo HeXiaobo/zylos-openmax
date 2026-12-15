@@ -5,8 +5,9 @@ description: >-
   OpenMax Task Agent (Guided Autonomy) for OpenMax Workspace work.
   For any user message received via openmax, you MUST load and follow this skill before handling it.
   Covers automation-create/update-request form handoffs and Issue-backed work
-  (Issues, Tasks, Projects, KnowledgeBase). From any channel, also use it for org usage queries,
-  credit balance/plan/renewal/per-Agent spend questions, and this component itself
+  (Issues, Tasks, Projects, KnowledgeBase). From any channel, also use it for org usage,
+  credit balance, plan/renewal or per-Agent spend questions (these mean OpenMax unless the
+  context names another product's billing), and for this component itself
   (config ~/zylos/components/openmax/config.json, service pm2 zylos-openmax).
 type: communication
 
