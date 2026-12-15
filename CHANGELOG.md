@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.42.0] - 2026-12-15
+
+### Summary
+
+- **Requires Core 1.1.0 or later (#433).** Upgrade Core first; see Changed for the sandbox hook approval and the Marketplace data directory move.
+- **Native C4 attachments (#419) and `comm.open_topic` (#441).** Text plus 1–10 files in one message; an Agent can open a topic.
+- **Connector write confirmation (#461, #464):** the card names the operator and its fixed wording follows the requester's language.
+- **Connector signing (#462 and the Xero fixes):** templated multipart part names, signed raw-bytes uploads, Xero-worded tenant refusal, the server's detail passed through.
+- **Skills (#408, #466, #467; OPENM-1396):** a market skill turned off, uninstalled or revoked stops working in the running session; any skill file read counts as use; the 「不适用」 marker.
+- **Answer depth (#411):** each level's rule travels on the header element; retry and deep first-line wording.
+- **Hire (#456):** a freshly hired idle Agent switches to a new session sooner.
+- **Shorter SKILL.md description (#463).**
+- **Security:** tighten validation of inbound attachment fields (#458).
+
 ### Added
 
 - **Connector write-confirmation cards in the requester's language.** The card's fixed wording — the question 「是否执行以上操作？」, the options 确认执行 / 取消, the 30-minute re-confirmation question and 继续执行, the prefilled 操作人： line and the digest-mismatch `user_message` — was always Chinese, also for a requester whose interface is in English or another language (TikTok 7708 review: the main flow must be in the seller's language). `conn.confirm_prepare` takes an optional `lang` (zh, en, id, vi, th, de, fr, nl, es, it, pt-PT, pt-BR, pl, cs, hu, el, ja; region tags such as `en-US` / `pt_BR` accepted); without it a re-confirmation card keeps the original card's language, otherwise the requester's cws-core member `locale` is used, else Chinese, exactly the card as before. cws-comm caps a form question at 80 characters, so outside Chinese the re-confirmation question is shorter and the original send time goes in the question's `description` (every language's question ≤ 80, option ≤ 64, description ≤ 200, tested); the Chinese card is unchanged. The card records its language in `meta.lang`; the answer returns `lang` (an unknown `lang` adds a `warning`). The gate still decides by the chosen option (index 0 confirms), never by its text; the shape check accepts the two options of any one language, in order (mixed languages are refused), and the operator label of any language. cws-comm and cws-fe do not compare the option text (checked on main).
