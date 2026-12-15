@@ -651,7 +651,8 @@ test('lang: an English card (question, options, operator line) confirms / cancel
     recordCard(home, 'm-en-old', prep.card, { askedAt: minAgo(90), tapAt: minAgo(1) });
     const re = JSON.parse((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-en-old' }, url)).stdout);
     assert.deepEqual(re.card.fields[0].options, [{ label: 'Continue' }, { label: 'Cancel' }]);
-    assert.match(re.card.fields[0].label, /^This card was sent more than 30 minutes ago \(sent: .+\)\. Still run the actions below\?$/);
+    assert.equal(re.card.fields[0].label, 'Sent more than 30 minutes ago. Still run the actions below?');
+    assert.match(re.card.fields[0].description, /^Sent: \d{4}-\d{2}-\d{2} /);
     assert.match(re.instruction, /submits Continue/);
     // ...or the language asked for.
     const reDe = JSON.parse((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-en-old', lang: 'de' }, url)).stdout);

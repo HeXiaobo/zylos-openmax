@@ -11,7 +11,7 @@ import {
   CONFIRM_OPTIONS, RECONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_CARD_STALE_MS, CONFIRM_EXEC_WINDOW_MS, DIGEST_MISMATCH_USER_TEXT,
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
   EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
-  confirmCardTemplate, confirmOperator, CONFIRM_FIELD_KEY, CONFIRM_LANGS, confirmLang, confirmTexts,
+  confirmCardTemplate, confirmOperator, CONFIRM_FIELD_KEY, CONFIRM_LANGS, confirmLang, confirmTexts, CARD_FORM_LIMITS,
 } from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
@@ -226,6 +226,30 @@ test('confirm card languages: every language has distinct options and builds a c
   const old = confirmCardTemplate('u-req', [A(P1)], {});
   assert.deepEqual(old.fields[0].options, [{ label: '确认执行' }, { label: '取消' }]);
   assert.deepEqual(old.meta, { actions: [A(P1)] });
+});
+
+test('confirm card languages: every label / description / option fits cws-comm card_form.go limits (real formatLocalTime)', () => {
+  assert.deepEqual({ ...CARD_FORM_LIMITS }, { fieldLabel: 80, fieldDescription: 200, optionLabel: 64 });
+  const runes = (x) => [...String(x ?? '')].length;
+  // A long offset name and a non-UTC zone exercise the longest send-time string.
+  const prevTz = process.env.TZ;
+  for (const tz of ['UTC', 'Asia/Kolkata', 'America/St_Johns']) {
+    process.env.TZ = tz;
+    for (const l of CONFIRM_LANGS) {
+      for (const reconfirm of [undefined, { sentAt: '2026-12-31T23:59:59.999Z' }]) {
+        const f = confirmCardTemplate('u-req', [A(P1)], { operatorLine: 'x', lang: l, reconfirm }).fields[0];
+        assert.ok(runes(f.label) <= CARD_FORM_LIMITS.fieldLabel, `${l} ${tz} label ${runes(f.label)}: ${f.label}`);
+        assert.ok(runes(f.description) <= CARD_FORM_LIMITS.fieldDescription, `${l} description`);
+        for (const o of f.options) assert.ok(runes(o.label) <= CARD_FORM_LIMITS.optionLabel, `${l} option ${o.label}`);
+        if (reconfirm && l !== 'zh') assert.match(f.description, /2027-01-01|2026-12-31/, `${l} names the send time`);
+      }
+    }
+  }
+  if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+  // Chinese re-confirmation card unchanged: the send time in the question, no description.
+  const zh = confirmCardTemplate('u-req', [A(P1)], { reconfirm: { sentAt: iso(T0) } }).fields[0];
+  assert.match(zh.label, /^这张卡发出已超过 30 分钟（发出时间 .+），是否仍按以下内容执行？$/);
+  assert.equal(zh.description, undefined);
 });
 
 test('confirmCardProblem: options must be one language\'s pair in order; meta.lang must be known', () => {

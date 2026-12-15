@@ -111,82 +111,82 @@ const CONFIRM_TEXTS = Object.freeze({
   },
   en: {
     question: 'Run the actions above?', confirm: 'Confirm', cancel: 'Cancel', proceed: 'Continue',
-    reconfirm: (when) => `This card was sent more than 30 minutes ago (sent: ${when}). Still run the actions below?`,
+    reconfirm: 'Sent more than 30 minutes ago. Still run the actions below?', sent: (when) => `Sent: ${when}`,
     operator: 'Operator: ', mismatch: 'The parameters differ from what you confirmed, so please confirm again.',
   },
   id: {
     question: 'Jalankan tindakan di atas?', confirm: 'Konfirmasi', cancel: 'Batal', proceed: 'Lanjutkan',
-    reconfirm: (when) => `Kartu ini dikirim lebih dari 30 menit yang lalu (dikirim: ${when}). Tetap jalankan tindakan berikut?`,
+    reconfirm: 'Dikirim lebih dari 30 menit lalu. Tetap jalankan tindakan berikut?', sent: (when) => `Dikirim: ${when}`,
     operator: 'Pelaksana: ', mismatch: 'Parameter berbeda dari yang Anda konfirmasi, harap konfirmasi ulang.',
   },
   vi: {
     question: 'Thực hiện các thao tác trên?', confirm: 'Xác nhận', cancel: 'Hủy', proceed: 'Tiếp tục',
-    reconfirm: (when) => `Thẻ này đã được gửi hơn 30 phút trước (gửi lúc: ${when}). Vẫn thực hiện các thao tác dưới đây?`,
+    reconfirm: 'Đã gửi hơn 30 phút trước. Vẫn thực hiện các thao tác dưới đây?', sent: (when) => `Gửi lúc: ${when}`,
     operator: 'Người thực hiện: ', mismatch: 'Tham số khác với nội dung bạn đã xác nhận, vui lòng xác nhận lại.',
   },
   th: {
     question: 'ดำเนินการตามรายการข้างต้นหรือไม่?', confirm: 'ยืนยัน', cancel: 'ยกเลิก', proceed: 'ดำเนินการต่อ',
-    reconfirm: (when) => `การ์ดนี้ส่งมาเกิน 30 นาทีแล้ว (ส่งเมื่อ: ${when}) ยังต้องการดำเนินการตามรายการด้านล่างหรือไม่?`,
+    reconfirm: 'ส่งมาเกิน 30 นาทีแล้ว ยังต้องการดำเนินการตามรายการด้านล่างหรือไม่?', sent: (when) => `ส่งเมื่อ: ${when}`,
     operator: 'ผู้ดำเนินการ: ', mismatch: 'พารามิเตอร์ไม่ตรงกับที่คุณยืนยันไว้ กรุณายืนยันอีกครั้ง',
   },
   de: {
     question: 'Die obigen Aktionen ausführen?', confirm: 'Ausführen', cancel: 'Abbrechen', proceed: 'Fortfahren',
-    reconfirm: (when) => `Diese Karte wurde vor mehr als 30 Minuten gesendet (gesendet: ${when}). Die folgenden Aktionen trotzdem ausführen?`,
+    reconfirm: 'Vor über 30 Minuten gesendet. Die folgenden Aktionen trotzdem ausführen?', sent: (when) => `Gesendet: ${when}`,
     operator: 'Ausgeführt von: ', mismatch: 'Die Parameter weichen von Ihrer Bestätigung ab. Bitte bestätigen Sie erneut.',
   },
   fr: {
     question: 'Exécuter les actions ci-dessus ?', confirm: 'Confirmer', cancel: 'Annuler', proceed: 'Continuer',
-    reconfirm: (when) => `Cette carte a été envoyée il y a plus de 30 minutes (envoi : ${when}). Exécuter quand même les actions ci-dessous ?`,
+    reconfirm: 'Envoyée il y a plus de 30 min. Exécuter quand même les actions ci-dessous ?', sent: (when) => `Envoi : ${when}`,
     operator: 'Opérateur : ', mismatch: 'Les paramètres diffèrent de ce que vous avez confirmé. Veuillez confirmer à nouveau.',
   },
   nl: {
     question: 'De bovenstaande acties uitvoeren?', confirm: 'Bevestigen', cancel: 'Annuleren', proceed: 'Doorgaan',
-    reconfirm: (when) => `Deze kaart is meer dan 30 minuten geleden verzonden (verzonden: ${when}). De onderstaande acties toch uitvoeren?`,
+    reconfirm: 'Meer dan 30 minuten geleden verzonden. Onderstaande acties toch uitvoeren?', sent: (when) => `Verzonden: ${when}`,
     operator: 'Uitgevoerd door: ', mismatch: 'De parameters wijken af van wat u hebt bevestigd. Bevestig opnieuw.',
   },
   es: {
     question: '¿Ejecutar las acciones anteriores?', confirm: 'Confirmar', cancel: 'Cancelar', proceed: 'Continuar',
-    reconfirm: (when) => `Esta tarjeta se envió hace más de 30 minutos (envío: ${when}). ¿Ejecutar de todos modos las acciones siguientes?`,
+    reconfirm: 'Enviada hace más de 30 minutos. ¿Ejecutar igualmente las acciones siguientes?', sent: (when) => `Envío: ${when}`,
     operator: 'Operador: ', mismatch: 'Los parámetros no coinciden con lo que confirmaste. Vuelve a confirmar.',
   },
   it: {
     question: 'Eseguire le azioni sopra indicate?', confirm: 'Conferma', cancel: 'Annulla', proceed: 'Continua',
-    reconfirm: (when) => `Questa scheda è stata inviata più di 30 minuti fa (invio: ${when}). Eseguire comunque le azioni seguenti?`,
+    reconfirm: 'Inviata più di 30 minuti fa. Eseguire comunque le azioni seguenti?', sent: (when) => `Invio: ${when}`,
     operator: 'Operatore: ', mismatch: 'I parametri non corrispondono a quanto hai confermato. Conferma di nuovo.',
   },
   'pt-PT': {
     question: 'Executar as ações acima?', confirm: 'Confirmar', cancel: 'Cancelar', proceed: 'Continuar',
-    reconfirm: (when) => `Este cartão foi enviado há mais de 30 minutos (envio: ${when}). Executar mesmo assim as ações abaixo?`,
+    reconfirm: 'Enviado há mais de 30 minutos. Executar mesmo assim as ações abaixo?', sent: (when) => `Envio: ${when}`,
     operator: 'Operador: ', mismatch: 'Os parâmetros não correspondem ao que confirmou. Confirme novamente.',
   },
   'pt-BR': {
     question: 'Executar as ações acima?', confirm: 'Confirmar', cancel: 'Cancelar', proceed: 'Continuar',
-    reconfirm: (when) => `Este cartão foi enviado há mais de 30 minutos (envio: ${when}). Executar mesmo assim as ações abaixo?`,
+    reconfirm: 'Enviado há mais de 30 minutos. Executar mesmo assim as ações abaixo?', sent: (when) => `Envio: ${when}`,
     operator: 'Operador: ', mismatch: 'Os parâmetros não correspondem ao que você confirmou. Confirme novamente.',
   },
   pl: {
     question: 'Wykonać powyższe działania?', confirm: 'Potwierdź', cancel: 'Anuluj', proceed: 'Kontynuuj',
-    reconfirm: (when) => `Ta karta została wysłana ponad 30 minut temu (wysłano: ${when}). Czy mimo to wykonać poniższe działania?`,
+    reconfirm: 'Wysłano ponad 30 minut temu. Czy mimo to wykonać poniższe działania?', sent: (when) => `Wysłano: ${when}`,
     operator: 'Wykonawca: ', mismatch: 'Parametry różnią się od potwierdzonych. Potwierdź ponownie.',
   },
   cs: {
     question: 'Provést výše uvedené akce?', confirm: 'Potvrdit', cancel: 'Zrušit', proceed: 'Pokračovat',
-    reconfirm: (when) => `Tato karta byla odeslána před více než 30 minutami (odesláno: ${when}). Přesto provést níže uvedené akce?`,
+    reconfirm: 'Odesláno před více než 30 minutami. Přesto provést níže uvedené akce?', sent: (when) => `Odesláno: ${when}`,
     operator: 'Provádí: ', mismatch: 'Parametry se liší od toho, co jste potvrdili. Potvrďte prosím znovu.',
   },
   hu: {
     question: 'Végrehajtja a fenti műveleteket?', confirm: 'Végrehajtás', cancel: 'Mégse', proceed: 'Folytatás',
-    reconfirm: (when) => `Ezt a kártyát több mint 30 perce küldték (elküldve: ${when}). Mégis végrehajtja az alábbi műveleteket?`,
+    reconfirm: 'Több mint 30 perce küldték. Mégis végrehajtja az alábbi műveleteket?', sent: (when) => `Elküldve: ${when}`,
     operator: 'Végrehajtó: ', mismatch: 'A paraméterek eltérnek attól, amit jóváhagyott. Kérjük, erősítse meg újra.',
   },
   el: {
     question: 'Εκτέλεση των παραπάνω ενεργειών;', confirm: 'Επιβεβαίωση', cancel: 'Ακύρωση', proceed: 'Συνέχεια',
-    reconfirm: (when) => `Αυτή η κάρτα στάλθηκε πριν από περισσότερα από 30 λεπτά (αποστολή: ${when}). Να εκτελεστούν παρ' όλα αυτά οι παρακάτω ενέργειες;`,
+    reconfirm: 'Στάλθηκε πριν από πάνω από 30 λεπτά. Να εκτελεστούν οι παρακάτω ενέργειες;', sent: (when) => `Αποστολή: ${when}`,
     operator: 'Χειριστής: ', mismatch: 'Οι παράμετροι διαφέρουν από αυτές που επιβεβαιώσατε. Επιβεβαιώστε ξανά.',
   },
   ja: {
     question: '上記の操作を実行しますか？', confirm: '実行する', cancel: 'キャンセル', proceed: '続行する',
-    reconfirm: (when) => `このカードは送信から 30 分以上経過しています（送信日時 ${when}）。以下の内容で実行しますか？`,
+    reconfirm: 'このカードは送信から 30 分以上経過しています。以下の内容で実行しますか？', sent: (when) => `送信日時：${when}`,
     operator: '操作者：', mismatch: 'パラメータが確認した内容と一致しません。もう一度確認してください。',
   },
 });
@@ -246,9 +246,23 @@ export const CONFIRM_FIELD_LABEL = CONFIRM_TEXTS.zh.question;
 
 /** The question of a re-confirmation card, naming when the original card was sent. */
 export function reconfirmFieldLabel(sentAt, lang) {
-  const when = formatLocalTime(sentAt) || String(sentAt || '');
-  return confirmTexts(lang).reconfirm(when);
+  return reconfirmField(sentAt, lang).label;
 }
+
+// cws-comm caps a form field label at 80 characters (description 200, option
+// 64). Chinese keeps its one-line question with the send time, as before;
+// the other languages ask a shorter question and put the send time in the
+// field's description, so no label goes over the cap.
+function reconfirmField(sentAt, lang) {
+  const when = formatLocalTime(sentAt) || String(sentAt || '');
+  const t = confirmTexts(lang);
+  return typeof t.reconfirm === 'function'
+    ? { label: t.reconfirm(when) }
+    : { label: t.reconfirm, description: t.sent(when) };
+}
+
+/** cws-comm card_form.go limits (runes) the card's fixed wording must fit. */
+export const CARD_FORM_LIMITS = Object.freeze({ fieldLabel: 80, fieldDescription: 200, optionLabel: 64 });
 
 /**
  * The card conn.confirm_prepare returns for the Agent to send unchanged
@@ -267,7 +281,7 @@ export function confirmCardTemplate(requesterMemberId, metaActions, { reconfirm,
     answerers: [requesterMemberId],
     fields: [{
       key: CONFIRM_FIELD_KEY,
-      label: reconfirm ? reconfirmFieldLabel(reconfirm.sentAt, lang) : t.question,
+      ...(reconfirm ? reconfirmField(reconfirm.sentAt, lang) : { label: t.question }),
       required: true,
       allow_other: false,
       options: (reconfirm ? [t.proceed, t.cancel] : [t.confirm, t.cancel]).map((label) => ({ label })),
@@ -567,18 +581,18 @@ export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}
 const REQUIRED_HINT = 'This action changes data or sends a message outside (effect=%EFFECT%). Nothing was sent. '
   + 'Run conn.confirm_prepare for the action(s), send ONE confirmation card copied from its `card` (kind=connector.write_confirm, '
   + `askedOf and answerers = the requester, the one question with options ${JSON.stringify(CONFIRM_OPTIONS)}, meta.actions), end the turn, and after the requester `
-  + 'submits 确认执行 retry with confirmation=<card message id>. 先用 conn.confirm_prepare 生成确认卡，原样发给发起人（仅发起人可作答），发起人选「确认执行」并提交后带 confirmation=<卡编号> 重试。';
+  + 'submits the first option (确认执行, or the same in the card\'s language) retry with confirmation=<card message id>. 先用 conn.confirm_prepare 生成确认卡，原样发给发起人（仅发起人可作答），发起人选「确认执行」并提交后带 confirmation=<卡编号> 重试。';
 
 export const GATE_HINTS = Object.freeze({
   card_not_found: 'No local record of this confirmation card (not sent by this Agent, cleared, or pushed out). Send a new card. 找不到这张确认卡，请重新发卡确认。',
   wrong_kind: 'This card is not a connector write confirmation card and cannot authorize a connector write. 这张卡不是连接器写操作确认卡，不能用来授权。',
   not_answered: 'The requester has not confirmed yet. End the turn and wait for the interaction receipt; do not poll. 发起人还没确认，等回执唤醒后再调用，不要轮询。',
-  not_confirmed: 'The requester chose 取消. Do not execute; tell them it was cancelled (已取消（未确认）). 发起人选择了取消：不执行。',
+  not_confirmed: 'The requester chose cancel (取消 / Cancel / …). Do not execute; tell them it was cancelled (已取消（未确认）). 发起人选择了取消：不执行。',
   answerer_not_asked: 'The card was answered by someone other than the requester it was asked of; that does not count. If the card is still open, ask the requester to answer it; if it was closed by that answer (only an older quick-reply card can be), run conn.confirm_prepare again and send a new card. 作答的不是发起人，不算数；若卡片已因此关闭，请重新 conn.confirm_prepare 并发新卡。',
   not_requester: 'The card was asked of a different member than this task\'s requester. Send a new card asked of the requester. 确认卡的确认人不是本次任务的发起人，请给发起人重新发卡。',
   expired: 'The external-IM confirmation expired (the requester did not reply within 30 minutes of conn.confirm_prepare). Nothing was executed; tell the user (「已过期，未执行」) and prepare and ask again if it is still wanted. 外部 IM 确认已过期，未执行。',
-  stale_reconfirm_required: 'The requester tapped this card more than 30 minutes after it was sent, so its actions are not released as they are. Nothing was executed. Run conn.confirm_actions {"card":"<card id>"} for the original params, then conn.confirm_prepare {"reconfirmOf":"<card id>", "requesterMemberId":…} and send the re-confirmation card it returns (继续执行 / 取消); run the actions only after the requester taps 继续执行 on that new card. 这张卡发出超过 30 分钟才确认：原卡不放行，请用原参数发再确认卡（继续执行 / 取消），用户点「继续执行」后再执行。',
-  execution_window_expired: 'The requester confirmed in time, but more than 30 minutes have passed since they tapped 确认执行, so this confirmation can no longer run actions. Nothing was executed; tell the user (「确认后 30 分钟内未执行，已失效」) and send a new card if it is still wanted. 确认后超过 30 分钟未执行，确认已失效，需重新发卡确认。',
+  stale_reconfirm_required: 'The requester tapped this card more than 30 minutes after it was sent, so its actions are not released as they are. Nothing was executed. Run conn.confirm_actions {"card":"<card id>"} for the original params, then conn.confirm_prepare {"reconfirmOf":"<card id>", "requesterMemberId":…} and send the re-confirmation card it returns (继续执行 / 取消, or the same two in the card\'s language); run the actions only after the requester taps its first option (继续执行 / Continue / …) on that new card. 这张卡发出超过 30 分钟才确认：原卡不放行，请用原参数发再确认卡（继续执行 / 取消），用户点「继续执行」后再执行。',
+  execution_window_expired: 'The requester confirmed in time, but more than 30 minutes have passed since they tapped the confirm option (确认执行 / Confirm / …), so this confirmation can no longer run actions. Nothing was executed; tell the user (「确认后 30 分钟内未执行，已失效」) and send a new card if it is still wanted. 确认后超过 30 分钟未执行，确认已失效，需重新发卡确认。',
   action_not_listed: 'This call (app / action / connection / parameters) is not one of the actions listed on the card. Send a new card for it. 本次调用不在卡上列出的动作里，需要发新卡确认。',
   digest_mismatch: `The parameters differ from what the requester confirmed. Do NOT change them silently: tell the user in plain words what \`user_message\` says (in the card's language; Chinese: 「${DIGEST_MISMATCH_USER_TEXT}」) and send a new card built from the current parameters with conn.confirm_prepare.`,
   already_used: 'This confirmation was already used for this action (or the whole card is used up); it cannot authorize again. 这张卡已用过，不能再次授权。',
@@ -1149,7 +1163,7 @@ export function confirmActionsView(r, { now = Date.now(), paramsOf = () => undef
   if (answer === 'not_answered') {
     instruction = 'The requester has not answered this card yet. End the turn and wait for the receipt; do not poll.';
   } else if (answer === 'cancelled') {
-    instruction = 'The requester chose 取消. Do not execute; tell them it was cancelled.';
+    instruction = 'The requester chose cancel (the second option). Do not execute; tell them it was cancelled.';
   } else if (r.status === 'used' || r.status === 'stopped') {
     instruction = `This card is ${r.status}; it cannot authorize anything more. Send a new card if something is still wanted.`;
   } else if (stale) {
@@ -1157,8 +1171,8 @@ export function confirmActionsView(r, { now = Date.now(), paramsOf = () => undef
       + (allParams
         ? `Run conn.confirm_prepare {"reconfirmOf":"${out.card}","requesterMemberId":"${out.requesterMemberId}"} (it rebuilds the same actions and params, same digests) `
         : 'Run conn.confirm_prepare with these same actions and their original params (same digests; actions without stored params must be re-supplied identically) plus "reconfirmOf":"' + out.card + '" ')
-      + 'and send the re-confirmation card it returns unchanged (question 「这张卡发出已超过 30 分钟（发出时间 …），是否仍按以下内容执行？」, options 继续执行 / 取消, the action list in the card body). '
-      + 'After the requester taps 继续执行 on the NEW card, run conn.invoke with confirmation=<new card id> and these params; 取消 → do nothing.';
+      + 'and send the re-confirmation card it returns unchanged (question 「这张卡发出已超过 30 分钟（发出时间 …），是否仍按以下内容执行？」, options 继续执行 / 取消 — or the same in the original card\'s language — the action list in the card body). '
+      + 'After the requester taps the first option (继续执行 / Continue / …) on the NEW card, run conn.invoke with confirmation=<new card id> and these params; the second option (取消 / Cancel / …) → do nothing.';
   } else {
     instruction = `Run conn.invoke for each action not yet used with confirmation="${out.card}", requesterMemberId, and EXACTLY the params listed here, within 30 minutes of the tap.`
       + (allParams ? '' : ' Actions with params_available:false have no stored params (an older card or credential-bearing params): re-supply exactly the params you prepared, or the gate rejects them (digest_mismatch).');
