@@ -677,12 +677,20 @@ export function createActivation({
   }
 
   // On zylos-core 1.x the skills record becomes one write event of group-activation.js (restarts each running group
-  // whose session started before the latest change, once idle) and ends.
-  function handOverSkills() {
+  // whose session started before the latest change, once idle) and ends. A request it made on the legacy path (the
+  // Agent moved to 1.x meanwhile) is withdrawn while still pending, so it never adds a session of its own.
+  async function handOverSkills() {
     const k = read().skills;
     if (!k) return;
     groups.recordSkills({ at: k.changed_at });
-    save((d) => { if (d.skills?.changed_at === k.changed_at) d.skills = null; });
+    let id = null;
+    save((d) => {
+      if (d.skills?.changed_at !== k.changed_at) return;
+      id = d.skills.control_id ?? null;
+      d.skills = null;
+    });
+    state.clearAlert(SKILLS_STUCK_ALERT);
+    await cancel(id);
   }
 
   // On zylos-core 1.x: whether the Dashboard can be used, kept as the credential alert.
@@ -715,7 +723,7 @@ export function createActivation({
     if (usesSessionGroups(m)) {
       await checkDashboard();
       try {
-        handOverSkills();
+        await handOverSkills();
       } catch (err) {
         logger.warn(`activation: market skill change not handed to the session groups: ${err.message}`);
       }
@@ -834,19 +842,23 @@ export function createActivation({
     recordSkillChange({ at = iso() } = {}) {
       const t = Number.isFinite(Date.parse(at)) ? new Date(Date.parse(at)).toISOString() : iso();
       try {
+        // Only a change the record did not hold yet gets its own requests, and so ends a stuck record's alert; one at
+        // or before the latest change (the same millisecond) rides on it.
+        let fresh = false;
         save((d) => {
           const k = d.skills;
           if (!k) {
             d.skills = { since: t, changed_at: t, requested_at: null, request_count: 0, control_id: null, delivered_at: null };
+            fresh = true;
             return;
           }
           if (Date.parse(t) <= Date.parse(k.changed_at)) return;
           k.changed_at = t;
-          // A new change gets its own requests.
           k.request_count = 0;
           delete k.stuck_at;
+          fresh = true;
         });
-        state.clearAlert(SKILLS_STUCK_ALERT);
+        if (fresh) state.clearAlert(SKILLS_STUCK_ALERT);
         logger.info('activation: a market skill was turned off, uninstalled or revoked; a new session is asked for once the Agent is idle');
         return 'pending';
       } catch (err) {

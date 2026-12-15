@@ -2401,3 +2401,50 @@ test('skills: a change while the session mode cannot be read waits for it; a sta
   assert.ok(f.lines.some((l) => /market skill change not recorded \(disk full\)/.test(l)));
   assert.ok(a);
 });
+
+test('skills: a change in the same millisecond as the latest one leaves a stuck record and its alert as they are', async (t) => {
+  const f = await harness(t);
+  const { a } = skillsActivation(f);
+  changed(f, a);
+  for (let i = 0; i < 8; i++) {
+    f.status({ idle_seconds: QUICK_IDLE_SECONDS });
+    await a.tick();
+    f.advance(CONFIRM_WAIT_MS);
+  }
+  const alerts = () => f.state.read('status', { alerts: {} }).alerts;
+  assert.ok(alerts()[SKILLS_STUCK_ALERT]);
+  const { changed_at: at, stuck_at: stuck } = skillsDoc(f).skills;
+  // Same millisecond as the record's latest change, and an earlier one: nothing new, no reset.
+  a.recordSkillChange({ at });
+  a.recordSkillChange({ at: new Date(Date.parse(at) - 1000).toISOString() });
+  assert.ok(alerts()[SKILLS_STUCK_ALERT], 'the stuck alert stays');
+  assert.deepEqual([skillsDoc(f).skills.stuck_at, skillsDoc(f).skills.request_count], [stuck, MAX_REQUESTS]);
+  f.status({ idle_seconds: QUICK_IDLE_SECONDS });
+  await a.tick();
+  assert.equal(f.controls.length, MAX_REQUESTS);
+});
+
+test('skills: an Agent moved to zylos-core 1.x withdraws the skills request still pending in the control queue', async (t) => {
+  const f = await harness(t, { deliver: false });
+  let mode = 'legacy';
+  const dashboard = {
+    async check() {},
+    async runningGroups() { return { groups: [], listKnown: true }; },
+    async group() { throw Object.assign(new Error('not found'), { kind: 'not_found' }); },
+    async restart() { return { outcome: 'accepted' }; },
+  };
+  const a = f.make(f.state, { zylosDir: markedZylos(), control: f.control, mode: () => mode, dashboard });
+  changed(f, a);
+  f.status({ idle_seconds: QUICK_IDLE_SECONDS });
+  await a.tick();
+  assert.equal(f.controls.length, 1);
+  assert.equal(f.statuses.get(1), 'pending');
+  mode = 'multi';
+  f.advance(ACTIVATION_CHECK_MS);
+  await a.tick();
+  await a.settled();
+  assert.equal(skillsDoc(f).skills, null, 'handed to the session groups');
+  assert.deepEqual(f.acks, [1]);
+  assert.equal(f.statuses.get(1), 'done', 'never delivered');
+  assert.equal(f.controls.length, 1);
+});
