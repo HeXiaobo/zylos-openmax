@@ -1699,6 +1699,9 @@ test('wsb#1053 (0T review): a read or run found but not recognized is unknown, n
     ['sudo -u bob', (h) => [bash(`sudo -u bob python3 ${P(h)}/scripts/grab.py`)], [], USED(['sk_mkt_1'])],
     ['timeout -s KILL 30', (h) => [bash(`timeout -s KILL 30 python3 ${P(h)}/scripts/grab.py`)], [], USED(['sk_mkt_1'])],
     ['env -u X', (h) => [bash(`env -u X python3 ${P(h)}/scripts/grab.py`)], [], USED(['sk_mkt_1'])],
+    // an operand from a command substitution
+    ['python3 $(find …)', () => [bash('python3 $(find .claude/skills -name grab.py)')], ['sk_mkt_1'], SPECIFIED],
+    ['cat `ls …`', () => [bash('cat `ls .claude/skills/market--price-grab/SKILL.md`')], ['sk_mkt_1'], SPECIFIED],
     // the block depth ends at fi: a variable set after it is followed
     ['D set after if … fi', (h) => [bash(`if true; then :; fi; D=${P(h)}; cd "$D"; python3 scripts/grab.py`)], [], USED(['sk_mkt_1'])],
   ];
@@ -1733,6 +1736,9 @@ test('wsb#1053 look-back: what could not be told counts only when it could touch
     ['make inside the pick', (h) => [{ ...toolRec('Bash', { command: 'make' }), cwd: P(h) }], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
     // a variable path: any skill
     ['node $f', () => [toolRec('Bash', { command: 'node $f' })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
+    // a path that cannot be seen: piped to xargs, or from a command substitution (Mia, PRD v0.3.49)
+    ['find … | xargs python3', () => [toolRec('Bash', { command: 'find .claude/skills -name grab.py | xargs python3' })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
+    ['python3 $(find …)', () => [toolRec('Bash', { command: 'python3 $(find .claude/skills -name grab.py)' })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
   ];
   for (const [label, mk, want] of cases) {
     const host = makeHost();

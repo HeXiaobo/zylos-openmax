@@ -1257,6 +1257,11 @@ function bashFileArgs(command, cwd, homeDir) {
     const plain = commandWords(stripOutputRedirects(simple));
     const nonUse = (NON_USE_VERBS.has(words[0]) && !words.some((w) => /^-(exec|execdir|ok)$/.test(w))) // find -exec runs
       || (SCRIPT_RUNNERS.has(plain[0]) && plain.length > 1 && plain.slice(1).every((w) => VERSION_FLAGS.has(w)));
+    // A read or run whose operand comes from a command substitution (`python3 $(find …)`, `cat \`ls\``): which file is unknown.
+    if (/^(\$\(|`)/.test(after) && (BASH_READ_VERBS.has(plain[0]) || SCRIPT_RUNNERS.has(plain[0]) || ['source', '.'].includes(plain[0]) || ARG_FEEDERS.has(plain[0]))) {
+      others.push({ text: '', cwd, unknown: true });
+      continue;
+    }
     // An interpreter reading its script from a heredoc: the body is inline code (`python3 <<'EOF'`).
     if (!found.length && SCRIPT_RUNNERS.has(plain[0]) && typeof heredoc === 'string') others.push({ text: heredoc, cwd });
     if (!found.length && !nonUse && !BASH_READ_VERBS.has(words[0])
