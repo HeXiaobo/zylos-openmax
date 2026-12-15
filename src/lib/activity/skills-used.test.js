@@ -62,9 +62,12 @@ const sendRec = () => toolRec('Bash', { command: `node c4-send.js "openmax" "${E
 const turnEnd = () => ({ type: 'system', subtype: 'turn_duration', timestamp: ts() });
 const line = (r) => `${typeof r === 'string' ? r : JSON.stringify(r)}\n`;
 
+// Claude Code records carry the shell's dir (`cwd`); a test record without the key starts in the zylos dir.
+const withHostCwd = (host, r) => (r && typeof r === 'object' && !('cwd' in r) ? { ...r, cwd: host.zylosDir } : r);
+
 function appendLog(host, records, name = 'sess-1.jsonl') {
   const p = path.join(host.projDir, name);
-  fs.appendFileSync(p, records.map(line).join(''));
+  fs.appendFileSync(p, records.map((r) => line(withHostCwd(host, r))).join(''));
   return p;
 }
 
@@ -706,13 +709,13 @@ test('cost: only bytes written after the registration are read; each byte once a
   const part1 = [userRec(inbound()), skillRec('weekly-report')];
   appendLog(host, part1);
   const a = advance(host);
-  assert.equal(a.bytes, Buffer.byteLength(part1.map(line).join('')));
+  assert.equal(a.bytes, Buffer.byteLength(part1.map((r) => line(withHostCwd(host, r))).join('')));
   const b = advance(host);
   assert.equal(b.bytes, 0, 'nothing new → nothing read');
   const part2 = [skillRec('price-grab'), turnEnd()];
   appendLog(host, part2);
   const c = advance(host);
-  assert.equal(c.bytes, Buffer.byteLength(part2.map(line).join('')));
+  assert.equal(c.bytes, Buffer.byteLength(part2.map((r) => line(withHostCwd(host, r))).join('')));
   assert.equal(c.ended, true);
   assert.deepEqual(outcome(host, c.reg).skillIds, ['local:weekly-report', 'sk_mkt_1']);
 });
@@ -1372,4 +1375,288 @@ test('dropSkillTurn leaves a .picks file only for a merged message with picks; s
   assert.deepEqual(fs.readdirSync(host.stateDir).filter((n) => n.endsWith('.picks')), [`${S2}.picks`]);
   sweepOrphans({ dir: host.stateDir, now: Date.now() + 8 * 24 * 3600 * 1000 });
   assert.deepEqual(fs.readdirSync(host.stateDir).filter((n) => n.endsWith('.picks')), []);
+});
+
+test('wsb#1053: a relative path after a cd into a skill dir (same command, or the record cwd of an earlier cd) is a use', () => {
+  const skills = (h) => path.join(h.zylosDir, '.claude/skills');
+  const files = (h) => {
+    for (const f of ['market--price-grab/scripts/grab.py', 'weekly-report/scripts/gen.sh', 'openmax/scripts/x.js']) {
+      fs.mkdirSync(path.dirname(path.join(skills(h), f)), { recursive: true });
+      fs.writeFileSync(path.join(skills(h), f), '');
+    }
+  };
+  const withCwd = (rec, cwd) => ({ ...rec, cwd });
+  const uses = [
+    // cd and a relative run in one command
+    [() => toolRec('Bash', { command: 'cd ~/zylos/.claude/skills/market--price-grab; python3 scripts/grab.py "iPhone 17"' }), ['sk_mkt_1']],
+    [() => toolRec('Bash', { command: 'cd "$HOME/zylos/.claude/skills/market--price-grab" && ./scripts/grab.py; cd ~/zylos' }), ['sk_mkt_1']],
+    // an earlier call's cd: the record's cwd is the skill dir
+    [(h) => withCwd(toolRec('Bash', { command: 'python3 scripts/grab.py 广州 --days 3' }), path.join(skills(h), 'market--price-grab')), ['sk_mkt_1']],
+    // a relative read
+    [() => toolRec('Bash', { command: 'cd .claude/skills/weekly-report && cat SKILL.md' }), ['local:weekly-report']],
+    // ../ to another skill: that skill
+    [() => toolRec('Bash', { command: 'cd ~/zylos/.claude/skills/weekly-report; bash ../market--price-grab/scripts/grab.py' }), ['sk_mkt_1']],
+  ];
+  for (const [mk, ids] of uses) {
+    const host = makeHost();
+    files(host);
+    const rec = mk(host);
+    assertListed(host, rec, ids, JSON.stringify(rec.message.content[0].input));
+  }
+  const notUses = [
+    // cd then only ls / grep / git
+    () => toolRec('Bash', { command: 'cd ~/zylos/.claude/skills/market--price-grab; ls scripts; grep -rn x scripts; git status' }),
+    // cd then writes and edits
+    () => toolRec('Bash', { command: 'cd ~/zylos/.claude/skills/weekly-report && cat > scripts/new.sh <<\'EOF\'\nx\nEOF\ncp /tmp/a scripts/gen.sh && sed -i s/a/b/ scripts/gen.sh' }),
+    // cd then a program elsewhere, or a flag / number that is no file there
+    () => toolRec('Bash', { command: 'cd ~/zylos/.claude/skills/weekly-report; node /tmp/build.js scripts/gen.sh; head -n 20 /etc/hosts; python3 -m scripts' }),
+    // a system skill's dir
+    () => toolRec('Bash', { command: 'cd ~/zylos/.claude/skills/openmax && node scripts/x.js' }),
+    // a relative path that does not exist there
+    () => toolRec('Bash', { command: 'cd ~/zylos/.claude/skills/weekly-report; python3 scripts/missing.py' }),
+    // after cd elsewhere a relative path is not the skill's; a cd that cannot be told counts nothing
+    (h) => withCwd(toolRec('Bash', { command: 'cd /tmp && python3 scripts/grab.py' }), path.join(skills(h), 'market--price-grab')),
+    () => toolRec('Bash', { command: 'cd "$D" && cat .claude/skills/weekly-report/SKILL.md' }),
+    // a cd in a subshell: where the shell is after it cannot be told
+    () => toolRec('Bash', { command: '(cd ~/zylos/.claude/skills/weekly-report && ls); bash scripts/gen.sh' }),
+    () => toolRec('Bash', { command: 'X=$(cd ~/zylos/.claude/skills/weekly-report; pwd); bash scripts/gen.sh' }),
+  ];
+  for (const mk of notUses) {
+    const host = makeHost();
+    files(host);
+    const rec = mk(host);
+    assertListed(host, rec, [], JSON.stringify(rec.message.content[0].input));
+  }
+});
+
+test('wsb#1053: a relative read / run after the dir became unknown leaves a picked skill not seen used 已指定 (cwd_unknown)', () => {
+  const P = '~/zylos/.claude/skills/market--price-grab';
+  const cases = [
+    // picked, not loaded before, run after a cd to a variable → 已指定, not 没用到
+    [['sk_mkt_1'], 'cd "$D"; python3 scripts/grab.py 广州', { complete: false, skillIds: [], reasons: ['cwd_unknown'] }],
+    // a cd in a subshell, then a relative read
+    [['sk_mkt_1'], '(cd ~/zylos/.claude/skills/market--price-grab); cat SKILL.md', { complete: false, skillIds: [], reasons: ['cwd_unknown'] }],
+    // the picked skill has other evidence: complete
+    [['sk_mkt_1'], `cat ${P}/SKILL.md; cd "$D"; python3 scripts/grab.py`, { complete: true, skillIds: ['sk_mkt_1'], reasons: [] }],
+    // nothing picked: nothing can be shown as 没用到
+    [[], 'cd "$D"; python3 scripts/grab.py', { complete: true, skillIds: [], reasons: [] }],
+    // the dir is unknown but no relative path is read or run
+    [['sk_mkt_1'], 'cd "$D"; ls; git status', null],
+  ];
+  for (const [selected, command, want] of cases) {
+    const host = makeHost();
+    const { out } = runTurn(host, [userRec(inbound()), toolRec('Bash', { command }), turnEnd()], { selected });
+    if (want) assert.deepEqual(out, want, command);
+    else assert.ok(!out.reasons.includes('cwd_unknown'), command);
+  }
+});
+
+test('wsb#1053 full table (PRD v0.3.46 §6.5 ①): every way a skill is used, and its verdict', () => {
+  const SK = (h) => path.join(h.zylosDir, '.claude/skills');
+  const P = (h) => path.join(SK(h), 'market--price-grab');
+  const files = (h) => {
+    for (const f of ['market--price-grab/scripts/grab.py', 'market--price-grab/scripts/env.sh', 'market--price-grab/data.json',
+      'weekly-report/scripts/gen.sh', 'openmax/scripts/x.js']) {
+      fs.mkdirSync(path.dirname(path.join(SK(h), f)), { recursive: true });
+      fs.writeFileSync(path.join(SK(h), f), '');
+    }
+  };
+  const bash = (command, cwd) => (cwd === undefined ? toolRec('Bash', { command }) : { ...toolRec('Bash', { command }), cwd });
+  const USED = (ids) => ({ complete: true, skillIds: ids, reasons: [] });
+  const SPECIFIED = (r) => ({ complete: false, skillIds: [], reasons: [r] });
+  const NOT_USED = USED([]);
+  const DECLINE = 'node ~/zylos/.claude/skills/openmax/src/cli/skills.js decline market--price-grab';
+  // [label, records (host → records of the turn), picked, verdict]
+  const rows = [
+    // Alex 1 / 11: cd and the run in two calls — the second record's cwd is the skill dir
+    ['cd, then run in the next call', (h) => [bash(`cd ${P(h)}`), bash('python3 scripts/grab.py 广州', P(h))], ['sk_mkt_1'], USED(['sk_mkt_1'])],
+    ['cwd reset to the working dir, then a relative run', (h) => [bash('cd /tmp'), bash('python3 scripts/grab.py', h.zylosDir)], ['sk_mkt_1'], NOT_USED],
+    // Alex 4: a subdir of the skill
+    ['cd into the skill\'s scripts/, run', (h) => [bash(`cd ${P(h)}/scripts; python3 grab.py`)], [], USED(['sk_mkt_1'])],
+    // Alex 5: ../ to another skill counts that one only
+    ['cd skill A, run ../B', (h) => [bash(`cd ${SK(h)}/weekly-report; python3 ../market--price-grab/scripts/grab.py`)], [], USED(['sk_mkt_1'])],
+    // Alex 6: pushd counts, popd / bash -c cd are unknown
+    ['pushd, run', (h) => [bash(`pushd ${P(h)} && python3 scripts/grab.py && popd`)], [], USED(['sk_mkt_1'])],
+    ['popd, then a relative run', (h) => [bash(`pushd ${P(h)}; popd; python3 scripts/grab.py`)], ['sk_mkt_1'], SPECIFIED('cwd_unknown')],
+    ['bash -c with a cd inside', (h) => [bash(`bash -c 'cd ${P(h)}; python3 scripts/grab.py'`)], ['sk_mkt_1'], SPECIFIED('cwd_unknown')],
+    // Alex 7: the ways a script is run
+    ['./scripts/x', (h) => [bash('./scripts/grab.py', P(h))], [], USED(['sk_mkt_1'])],
+    ['bash scripts/x', (h) => [bash('bash scripts/env.sh', P(h))], [], USED(['sk_mkt_1'])],
+    ['source scripts/x', (h) => [bash('source scripts/env.sh && echo ok', P(h))], [], USED(['sk_mkt_1'])],
+    ['. scripts/x', (h) => [bash('. scripts/env.sh', P(h))], [], USED(['sk_mkt_1'])],
+    // Alex 8 / 9: not a use
+    ['cd into a system skill, run', (h) => [bash(`cd ${SK(h)}/openmax && node scripts/x.js`)], [], NOT_USED],
+    ['cd, ls / grep / write a new file / a missing script', (h) => [bash(`cd ${P(h)}; ls; grep -rn x .; cat > notes.md <<'EOF'\nx\nEOF\npython3 scripts/missing.py`)], [], NOT_USED],
+    // Alex 10: declined stays 没用到, also with a relative run, also with the dir unknown
+    ['decline, then a relative run', (h) => [bash(DECLINE), bash('python3 scripts/grab.py', P(h))], ['sk_mkt_1'], NOT_USED],
+    ['decline, then a run from an unknown dir', () => [bash(DECLINE), bash('cd "$D"; python3 scripts/grab.py')], ['sk_mkt_1'], NOT_USED],
+    // no cwd in the record: the dir is unknown
+    ['a record without cwd, a relative run', () => [{ ...toolRec('Bash', { command: 'python3 scripts/grab.py' }), cwd: undefined }], ['sk_mkt_1'], SPECIFIED('cwd_unknown')],
+    // commands this code cannot classify, touching a picked skill: 已指定, never 没用到
+    ['uv run in the skill dir', (h) => [bash('uv run scripts/grab.py', P(h))], ['sk_mkt_1'], SPECIFIED('cwd_unknown')],
+    ['make in the skill dir', (h) => [bash('make', P(h))], ['sk_mkt_1'], SPECIFIED('cwd_unknown')],
+    ['jq on a skill\'s data file', (h) => [bash(`jq . ${P(h)}/data.json`)], ['sk_mkt_1'], SPECIFIED('cwd_unknown')],
+    ['find -exec a skill script', (h) => [bash(`find ${P(h)}/scripts -name '*.py' -exec python3 {} \;`)], ['sk_mkt_1'], SPECIFIED('cwd_unknown')],
+    // …but not when nothing is picked (nothing can be shown wrong), and not for ls / git
+    ['uv run, nothing picked', (h) => [bash('uv run scripts/grab.py', P(h))], [], NOT_USED],
+    ['git status in the skill dir', (h) => [bash('git status; ls -la', P(h))], ['sk_mkt_1'], NOT_USED],
+    // a symlink to the skills dir is the skills dir
+    ['a path through a symlink to the skills dir', (h) => {
+      const link = path.join(h.home, '.claude/skills'); // e.g. ~/.claude/skills → ~/zylos/.claude/skills
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(SK(h), link);
+      return [bash(`python3 ${link}/market--price-grab/scripts/grab.py`)];
+    }, [], USED(['sk_mkt_1'])],
+  ];
+  for (const [label, mk, selected, want] of rows) {
+    const host = makeHost();
+    files(host);
+    const { out } = runTurn(host, [userRec(inbound()), ...mk(host), turnEnd()], { selected });
+    assert.deepEqual(out, want, label);
+  }
+});
+
+test('wsb#1053 look-back (Alex 2 / 3): an earlier cd + relative run is a load; an earlier relative run from an unknown dir may be one', () => {
+  const P = (h) => path.join(h.zylosDir, '.claude/skills/market--price-grab');
+  const cases = [
+    // run earlier by cd + a relative path, answered from context now → 已指定
+    [(h) => [{ ...toolRec('Bash', { command: 'python3 scripts/grab.py' }), cwd: P(h) }], 'skill_in_context'],
+    [(h) => [toolRec('Bash', { command: `cd ${P(h)} && python3 scripts/grab.py` })], 'skill_in_context'],
+    // earlier relative run from an unknown dir → may have been loaded → 已指定
+    [() => [toolRec('Bash', { command: 'cd "$D"; python3 scripts/grab.py' })], 'skill_in_context'],
+  ];
+  for (const [mk, reason] of cases) {
+    const host = makeHost();
+    fs.mkdirSync(path.join(P(host), 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(P(host), 'scripts/grab.py'), '');
+    appendLog(host, [userRec('older turn'), ...mk(host), turnEnd()]);
+    assert.equal(register(host, { selected: ['sk_mkt_1'] }), true);
+    appendLog(host, [userRec(inbound()), sendRec(), turnEnd()]);
+    const { reg, ended } = advance(host);
+    assert.equal(ended, true);
+    assert.deepEqual(outcome(host, reg), { complete: false, skillIds: [], reasons: [reason] }, JSON.stringify(mk(host)));
+  }
+  // not loaded earlier at all → a definite 没用到
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), toolRec('Bash', { command: 'ls' }), turnEnd()]);
+  assert.equal(register(host, { selected: ['sk_mkt_1'] }), true);
+  appendLog(host, [userRec(inbound()), sendRec(), turnEnd()]);
+  const { reg } = advance(host);
+  assert.deepEqual(outcome(host, reg), { complete: true, skillIds: [], reasons: [] });
+});
+
+test('wsb#1053 log sample (24 real session logs): the shapes found there', () => {
+  const SK = (h) => path.join(h.zylosDir, '.claude/skills');
+  const files = (h) => {
+    for (const f of ['market--price-grab/scripts/grab.py', 'market--price-grab/src/cli/x.js', 'weekly-report/agent-skills/intake/SKILL.md',
+      'weekly-report/scripts/gen.sh']) {
+      fs.mkdirSync(path.dirname(path.join(SK(h), f)), { recursive: true });
+      fs.writeFileSync(path.join(SK(h), f), '');
+    }
+  };
+  const bash = (command, cwd) => (cwd === undefined ? toolRec('Bash', { command }) : { ...toolRec('Bash', { command }), cwd });
+  const USED = (ids) => ({ complete: true, skillIds: ids, reasons: [] });
+  const SPECIFIED = { complete: false, skillIds: [], reasons: ['cwd_unknown'] };
+  const rows = [
+    ['cd ~/zylos; a path relative to it as the run', () => [bash('cd ~/zylos; node .claude/skills/market--price-grab/src/cli/x.js list')], [], USED(['sk_mkt_1'])],
+    ['a relative path as the command, no ./', () => [bash('.claude/skills/market--price-grab/src/cli/x.js done 1')], [], USED(['sk_mkt_1'])],
+    ['a variable as the command', () => [bash('T="node .claude/skills/market--price-grab/src/cli/x.js"; $T add --id 1')], [], USED(['sk_mkt_1'])],
+    ['a variable holding the skill dir', () => [bash('D=~/zylos/.claude/skills/market--price-grab; python3 $D/scripts/grab.py; cd "$D" && python3 scripts/grab.py')], [], USED(['sk_mkt_1'])],
+    ['an earlier cd left the shell in the skill: a bare relative entrypoint', (h) => [bash('node src/cli/x.js', path.join(SK(h), 'market--price-grab'))], [], USED(['sk_mkt_1'])],
+    ['cd to the skills root, then <dir>/…', (h) => [bash('node market--price-grab/src/cli/x.js', SK(h))], [], USED(['sk_mkt_1'])],
+    ['.. in the path', () => [bash('cat components/openmax/../../.claude/skills/market--price-grab/src/cli/x.js')], [], USED(['sk_mkt_1'])],
+    ['a skill nested in a skill credits the installed one', () => [bash('cat ~/zylos/.claude/skills/weekly-report/agent-skills/intake/SKILL.md')], [], USED(['local:weekly-report'])],
+    ['for … do <run>; done', () => [bash('for i in 1 2; do node .claude/skills/market--price-grab/src/cli/x.js; done')], [], USED(['sk_mkt_1'])],
+    ['a # comment line first', () => [bash('# grab the price\npython3 ~/zylos/.claude/skills/market--price-grab/scripts/grab.py')], [], USED(['sk_mkt_1'])],
+    // cannot be told → 已指定 for a picked skill without other evidence
+    ['a path found at run time', () => [bash('f=$(find .claude/skills -name grab.py); python3 $f')], ['sk_mkt_1'], SPECIFIED],
+    ['node -e importing a skill file', (h) => [bash(`node -e "import('${SK(h)}/market--price-grab/src/cli/x.js')"`)], ['sk_mkt_1'], SPECIFIED],
+    ['xargs running a skill script', () => [bash('echo 1 | xargs python3 ~/zylos/.claude/skills/market--price-grab/scripts/grab.py')], ['sk_mkt_1'], SPECIFIED],
+    ['cd A || cd B', () => [bash('cd ~/.claude/skills/market--price-grab || cd ~/zylos/.claude/skills/market--price-grab; python3 scripts/grab.py')], ['sk_mkt_1'], SPECIFIED],
+    // not a use
+    ['grep on SKILL.md', () => [bash('grep -n flag ~/zylos/.claude/skills/market--price-grab/SKILL.md')], ['sk_mkt_1'], USED([])],
+    ['a comment naming a skill', () => [bash('cat /etc/hostname # see ~/zylos/.claude/skills/market--price-grab/SKILL.md')], [], USED([])],
+  ];
+  for (const [label, mk, selected, want] of rows) {
+    const host = makeHost();
+    files(host);
+    const { out } = runTurn(host, [userRec(inbound()), ...mk(host), turnEnd()], { selected });
+    assert.deepEqual(out, want, label);
+  }
+});
+
+
+test('wsb#1053 edge cases: a quoted path with a space, a cd that fails, a pathological command stays fast', () => {
+  const SK = (h) => path.join(h.zylosDir, '.claude/skills');
+  const P = (h) => path.join(SK(h), 'market--price-grab');
+  const prep = (h) => { fs.mkdirSync(path.join(P(h), 'scripts'), { recursive: true }); fs.writeFileSync(path.join(P(h), 'scripts/my script.py'), ''); };
+  const rows = [
+    ['a quoted relative path with a space', (h) => [{ ...toolRec('Bash', { command: 'python3 "scripts/my script.py" 广州' }), cwd: P(h) }], [], { complete: true, skillIds: ['sk_mkt_1'], reasons: [] }],
+    // the shell stays in the skill dir when the cd fails, so the run may be the skill's
+    ['a cd to a dir that does not exist', (h) => [{ ...toolRec('Bash', { command: 'cd ./nope; python3 "scripts/my script.py"' }), cwd: P(h) }], ['sk_mkt_1'], { complete: false, skillIds: [], reasons: ['cwd_unknown'] }],
+  ];
+  for (const [label, mk, selected, want] of rows) {
+    const host = makeHost();
+    prep(host);
+    const { out } = runTurn(host, [userRec(inbound()), ...mk(host), turnEnd()], { selected });
+    assert.deepEqual(out, want, label);
+  }
+  // 200 KB tokens with no path end and many skills/ fragments: linear, not quadratic.
+  const host = makeHost();
+  const big = [`cat ${'skill'.repeat(40000)}`, `cat ${'x/'.repeat(100000)}`, `cat ${'skills/a'.repeat(25000)}`, `cat ${Array.from({ length: 20000 }, (_, i) => `f${i}`).join(' ')}`];
+  const t0 = Date.now();
+  const { out } = runTurn(host, [userRec(inbound()), ...big.map((command) => toolRec('Bash', { command })), turnEnd()]);
+  assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
+  assert.equal(out.complete, true);
+});
+
+test('wsb#1053 R2 (PRD v0.3.48 §6.5 ①): branch-set variables, cds before / after a subshell, pipe or &, version flags', () => {
+  const SK = (h) => path.join(h.zylosDir, '.claude/skills');
+  const P = (h) => path.join(SK(h), 'market--price-grab');
+  const B = (h) => path.join(SK(h), 'weekly-report');
+  const prep = (h) => {
+    for (const d of [P(h), B(h)]) {
+      fs.mkdirSync(path.join(d, 'scripts'), { recursive: true });
+      fs.writeFileSync(path.join(d, 'scripts/grab.py'), '');
+      fs.writeFileSync(path.join(d, 'SKILL.md'), '');
+    }
+  };
+  const bash = (command, cwd) => (cwd === undefined ? toolRec('Bash', { command }) : { ...toolRec('Bash', { command }), cwd });
+  const USED = (ids) => ({ complete: true, skillIds: ids, reasons: [] });
+  const SPECIFIED = { complete: false, skillIds: [], reasons: ['cwd_unknown'] };
+  const rows = [
+    // ① variables whose value depends on a branch, or that change
+    ['if / else sets the dir', (h) => [bash(`if [ -f ${P(h)}/SKILL.md ]; then D=${B(h)}; else D=${P(h)}; fi; cd "$D"; python3 scripts/grab.py`)], ['sk_mkt_1'], SPECIFIED],
+    ['if sets the dir once', (h) => [bash(`if [ -f ${P(h)}/SKILL.md ]; then D=${P(h)}; fi; cd "$D"; python3 scripts/grab.py`)], ['sk_mkt_1'], SPECIFIED],
+    ['case sets the dir', (h) => [bash(`case "$X" in a) D=${B(h)};; *) D=${P(h)};; esac; cd "$D"; python3 scripts/grab.py`)], ['sk_mkt_1'], SPECIFIED],
+    ['a dir set after &&', (h) => [bash(`test -n "$X" && D=${P(h)}; cd "$D"; python3 scripts/grab.py`)], ['sk_mkt_1'], SPECIFIED],
+    ['a dir set twice, differently', (h) => [bash(`D=${P(h)}; D=${B(h)}; cd "$D"; python3 scripts/grab.py`)], ['sk_mkt_1'], SPECIFIED],
+    ['a dir set twice, the same', (h) => [bash(`D=${P(h)}; D=${P(h)}; cd "$D"; python3 scripts/grab.py`)], [], USED(['sk_mkt_1'])],
+    // ② a relative path missing in the record's cwd, before a cd: that cwd may be where the command ended
+    ['a missing relative run before a cd', (h) => [bash(`python3 scripts/other.py; cd ${P(h)}`, P(h))], ['sk_mkt_1'], SPECIFIED],
+    ['a missing relative run, no cd', (h) => [bash('python3 scripts/other.py', P(h))], ['sk_mkt_1'], USED([])],
+    // ③ only a cd after a subshell, substitution, ||, pipe or & is unknown; quoted ( ) are text
+    ['cd; run || echo', (h) => [bash(`cd ${P(h)}; python3 scripts/grab.py 广州 || echo failed`)], [], USED(['sk_mkt_1'])],
+    ['cd && run "广州 (明天)"', (h) => [bash(`cd ${P(h)} && python3 scripts/grab.py "广州 (明天)"`)], [], USED(['sk_mkt_1'])],
+    ['cd && echo "广州 (明天)", nothing run', (h) => [bash(`cd ${P(h)} && echo "广州 (明天)"`)], ['sk_mkt_1'], USED([])],
+    ['cd; $(…); run', (h) => [bash(`cd ${P(h)}; echo "$(date)"; python3 scripts/grab.py`)], [], USED(['sk_mkt_1'])],
+    ['… | …; cd; run', (h) => [bash(`ls | head; cd ${P(h)}; python3 scripts/grab.py`)], ['sk_mkt_1'], SPECIFIED],
+    // ③b a cd joined to a pipe, or in a list run in the background, is in a subshell
+    ['cd A | cat; run', (h) => [bash(`cd ${P(h)} | cat; python3 scripts/grab.py`)], ['sk_mkt_1'], SPECIFIED],
+    ['cd A & run', (h) => [bash(`cd ${P(h)} & python3 scripts/grab.py`)], ['sk_mkt_1'], SPECIFIED],
+    ['cd A && foo & run', (h) => [bash(`cd ${P(h)} && true & python3 scripts/grab.py`)], ['sk_mkt_1'], SPECIFIED],
+    // a script path fed to xargs / parallel by a pipe cannot be seen (zylos-alex R2)
+    ['echo <path> | xargs python3', (h) => [bash(`echo ${P(h)}/scripts/grab.py | xargs python3`)], ['sk_mkt_1'], SPECIFIED],
+    ['find <skill> | xargs python3', () => [bash('find .claude/skills/market--price-grab -name grab.py | xargs python3')], ['sk_mkt_1'], SPECIFIED],
+    ['find | parallel python3', () => [bash('find . -name "*.py" | parallel python3 {}')], ['sk_mkt_1'], SPECIFIED],
+    ['xargs rm is no run', () => [bash('find /tmp -name "*.log" | xargs rm')], ['sk_mkt_1'], USED([])],
+    // ④ a runner printing its version or help is no use
+    ['node -v in the skill dir', (h) => [bash('node -v; python3 --version 2>&1; python3 -h', P(h))], ['sk_mkt_1'], USED([])],
+  ];
+  for (const [label, mk, selected, want] of rows) {
+    const host = makeHost();
+    prep(host);
+    const { out } = runTurn(host, [userRec(inbound()), ...mk(host), turnEnd()], { selected });
+    assert.deepEqual(out, want, label);
+  }
 });

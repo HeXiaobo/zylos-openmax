@@ -64,11 +64,13 @@ const compactBoundary = () => ({
 });
 const compactSummary = () => userRec('This session is being continued from a previous conversation that ran out of context. …', { isCompactSummary: true, isVisibleInTranscriptOnly: true });
 const line = (r) => `${typeof r === 'string' ? r : JSON.stringify(r)}\n`;
+// Claude Code records carry the shell's dir (`cwd`); a test record without the key starts in the zylos dir.
+const withHostCwd = (host, r) => (r && typeof r === 'object' && !('cwd' in r) ? { ...r, cwd: host.zylosDir } : r);
 const LOG = 'sess-ctx.jsonl';
 
 function appendLog(host, records, name = LOG) {
   const p = path.join(host.projDir, name);
-  fs.appendFileSync(p, records.flat().map(line).join(''));
+  fs.appendFileSync(p, records.flat().map((r) => line(withHostCwd(host, r))).join(''));
   return p;
 }
 
@@ -263,7 +265,7 @@ test('cost: the look-back reads only the anchored log up to the anchor, within t
   } while (!r.ended && ticks < 100);
   assert.equal(r.ended, true);
   assert.ok(ticks > 3, `${ticks} ticks`);
-  assert.equal(total, prefix + Buffer.byteLength(turn.map(line).join('')), 'each byte once: the prefix by the look-back, the turn by the scan');
+  assert.equal(total, prefix + Buffer.byteLength(turn.map((r) => line(withHostCwd(host, r))).join('')), 'each byte once: the prefix by the look-back, the turn by the scan');
   assert.deepEqual(outcomeOf(host, r.reg), IN_CONTEXT);
   // A turn with no pick never reads back.
   const host2 = makeHost();
@@ -272,7 +274,7 @@ test('cost: the look-back reads only the anchored log up to the anchor, within t
   appendLog(host2, turn);
   const r2 = advance(host2);
   assert.equal(r2.ended, true);
-  assert.equal(r2.bytes, Buffer.byteLength(turn.map(line).join('')), `the turn only, not the ${fs.statSync(p2).size}-byte log`);
+  assert.equal(r2.bytes, Buffer.byteLength(turn.map((r) => line(withHostCwd(host2, r))).join('')), `the turn only, not the ${fs.statSync(p2).size}-byte log`);
   assert.deepEqual(r2.reg.scan.ctx, { status: 'skipped' });
 });
 
