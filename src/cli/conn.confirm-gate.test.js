@@ -298,6 +298,8 @@ test('external IM: prepare (no card) → reply in that chat → invoke with {ext
     assert.match(out.external.id, /^extc_/);
     assert.equal(out.external.endpoint, 'oc_x|type:p2p');
     assert.equal(out.external.requester_sender, '林店主');
+    assert.equal(out.operator.line, '操作人：林店主');
+    assert.ok(out.instruction.includes('"操作人：林店主"'));
     const conf = { external: true, id: out.external.id, by: '林店主', at: '2026-11-23T10:00:00Z', text: '确认' };
     // Before the reply arrives: refused, nothing sent.
     const early = await runConn(home, 'conn.invoke', { ...WRITE, confirmation: conf, requesterMemberId: 'lark:ou_1' }, url);
@@ -428,6 +430,26 @@ test('conn.confirm_prepare: a gated action without requesterMemberId → 400 req
     // Reads only: no requester needed.
     const ok = await runConn(home, 'conn.confirm_prepare', { actions: [{ connectionId: 'c-gs', action: READ.action, params: READ.params, summary: 's' }] }, url);
     assert.equal(ok.code, 0, ok.stderr);
+  });
+});
+
+test('conn.confirm_prepare: the card instruction names the operator (requester display name, else member id); template unchanged', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  const actions = [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: '写入 A1' }];
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions }, url);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual(out.operator, { member_id: 'u-req', name: '林店主', line: '操作人：林店主' });
+    assert.ok(out.instruction.includes('"操作人：林店主"'), out.instruction);
+    assert.deepEqual(Object.keys(out.card).sort(), ['answerers', 'askedOf', 'fields', 'kind', 'meta']);
+  }, { routes: { '/members/u-req': { display_name: '林店主' } } });
+  await withServer(async (url) => {
+    const r = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions }, url);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.operator.line, '操作人：u-req');
+    assert.ok(out.instruction.includes('"操作人：u-req"'));
   });
 });
 

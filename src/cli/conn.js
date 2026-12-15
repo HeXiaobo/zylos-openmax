@@ -33,7 +33,7 @@ import {
 } from '../lib/conn-effect.js';
 import {
   CONFIRM_CARD_STALE_MS, CONFIRM_OPTION_INDEX, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmActionsView, confirmPolicyLoosening, createExternalConfirmRecord,
-  confirmCardTemplate, describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
+  confirmCardTemplate, confirmOperator, describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { askedOfList, findPendingQuestion, storeConfirmParamsForCards } from '../lib/pending-question.js';
@@ -1655,6 +1655,17 @@ function requesterMemberIdParam() {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined;
 }
 
+// The requester's display name for the confirmation card's 操作人 line, or
+// null when cws-core cannot tell (the caller falls back to the member id).
+async function memberDisplayName(orgId, memberId) {
+  try {
+    const m = await getForOrg(orgId, apiPath(`/members/${encodeURIComponent(memberId)}`), undefined, { timeoutMs: 3000, quietOnSuccess: true });
+    return m?.display_name || m?.username || null;
+  } catch {
+    return null;
+  }
+}
+
 function orgConfirmPolicy(orgId) {
   return resolveConfirmPolicy(getOrgByOrgId(orgId)?.connector_confirm);
 }
@@ -1994,6 +2005,8 @@ async function runConfirmPrepare() {
     actions: out,
     meta: { actions: metaActions },
   };
+  const operatorName = metaActions.length ? await memberDisplayName(orgId, requester) : null;
+  if (metaActions.length) res.operator = confirmOperator(requester, operatorName);
   if (metaActions.length && ext) {
     let requestRow = null;
     try { requestRow = await externalC4Reader.requestRow(ext.channel, ext.endpoint); } catch { requestRow = null; }
@@ -2004,7 +2017,9 @@ async function runConfirmPrepare() {
       id: rec.id, channel: rec.channel, endpoint: rec.endpoint, prepared_at: rec.askedAt,
       confirm_by: new Date(Date.parse(rec.askedAt) + CONNECTOR_CONFIRM_TTL_MS).toISOString(),
     };
-    res.instruction = 'External IM: no card. In that chat (same thread), list each action in plain words and ask the requester to reply to confirm. End the turn. '
+    // An external requester is often not a Workspace member: name them as the chat does.
+    if (!operatorName && rec.requesterSender) res.operator = confirmOperator(requester, rec.requesterSender);
+    res.instruction = `External IM: no card. In that chat (same thread), list each action in plain words, state the operator with this line verbatim: "${res.operator.line}", and ask the requester to reply to confirm. End the turn. `
       + 'After they reply (within 30 minutes), call conn.invoke for each action with EXACTLY the same params and '
       + `confirmation={"external":true,"id":"${rec.id}","by":"<who replied>","at":"<when>","text":"<their exact reply>"}. `
       + `The requester's LATEST message in that chat / thread after this prepare must be exactly text (the current message only, not quoted or earlier text) and come from the request's sender (${rec.requesterSender}); `
@@ -2026,6 +2041,7 @@ async function runConfirmPrepare() {
     res.card = confirmCardTemplate(requester, metaActions, original ? { reconfirm: { sentAt: original.askedAt } } : {});
     const answer = original ? '继续执行' : '确认执行';
     res.instruction = 'Send ONE [CARD] with this kind / askedOf / answerers (the requester) / fields / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
+      + `The summary MUST include the operator line verbatim: "${res.operator.line}". `
       + `Then end the turn; after the requester submits ${answer} (whenever that is), run conn.confirm_actions {"card":"<card message id>"} and call conn.invoke for each action with confirmation=<card message id> and EXACTLY the params it returns.`;
     if (original) res.reconfirm_of = { card: String(original.cardMessageId), sent_at: original.askedAt };
     if (refused.length) {

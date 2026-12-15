@@ -11,7 +11,7 @@ import {
   CONFIRM_OPTIONS, RECONFIRM_OPTIONS, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_CARD_STALE_MS, CONFIRM_EXEC_WINDOW_MS, DIGEST_MISMATCH_USER_TEXT,
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
   EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
-  confirmCardTemplate, CONFIRM_FIELD_KEY,
+  confirmCardTemplate, confirmOperator, CONFIRM_FIELD_KEY,
 } from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
@@ -242,6 +242,12 @@ test('confirmCardTemplate: the card conn.confirm_prepare returns passes the shap
   assert.deepEqual(t.answerers, ['u-req']);
   assert.equal(t.fields[0].key, CONFIRM_FIELD_KEY);
   assert.equal(confirmCardProblem({ askedOf, meta, card: rest }), null);
+});
+
+test('confirmOperator: the card summary\'s 操作人 line names the requester, falling back to the member id', () => {
+  assert.deepEqual(confirmOperator('u-req', ' 林店主 '), { member_id: 'u-req', name: '林店主', line: '操作人：林店主' });
+  assert.deepEqual(confirmOperator('u-req', null), { member_id: 'u-req', name: 'u-req', line: '操作人：u-req' });
+  assert.equal(confirmOperator('u-req', '  ').line, '操作人：u-req');
 });
 
 // --- gate ---------------------------------------------------------------------

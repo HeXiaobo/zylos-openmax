@@ -146,6 +146,17 @@ export function confirmCardTemplate(requesterMemberId, metaActions, { reconfirm 
   };
 }
 
+/**
+ * Who performs the confirmed actions, as conn.confirm_prepare returns it for
+ * the card's summary (the receipt after execution names the operator too):
+ * the requester's display name, or their member id when it is unknown.
+ */
+export function confirmOperator(requesterMemberId, name) {
+  const id = String(requesterMemberId || '');
+  const shown = (typeof name === 'string' && name.trim()) ? name.trim() : id;
+  return { member_id: id, name: shown, line: `操作人：${shown}` };
+}
+
 /** What the agent tells the user when a card's parameters no longer match. */
 export const DIGEST_MISMATCH_USER_TEXT = '参数和你确认的不一致，需要重新确认';
 
