@@ -12,6 +12,7 @@ import {
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
   EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
   confirmCardTemplate, confirmOperator, CONFIRM_FIELD_KEY, CONFIRM_LANGS, confirmLang, confirmTexts, CARD_FORM_LIMITS,
+  reconfirmTitle, reconfirmBody, confirmCardBodyRecord, CONFIRM_CARD_BODY_MAX_BYTES, CARD_TITLE_MAX, CONFIRM_OPTION_KEYS, RECONFIRM_FALLBACK_TEXT, sameConfirmActions, confirmActionFingerprint,
 } from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
@@ -209,11 +210,13 @@ test('confirm card languages: every language has distinct options and builds a c
     const t = confirmTexts(l);
     assert.notEqual(t.confirm, t.cancel, l);
     assert.notEqual(t.proceed, t.cancel, l);
-    for (const reconfirm of [undefined, { sentAt: iso(T0) }]) {
+    const original = { kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'm-0', title: '确认 X', blocks: [{ type: 'text', text: 'x' }], meta: { actions: [A(P1)] } };
+    for (const reconfirm of [undefined, { sentAt: iso(T0), card: 'm-0', title: original.title, blocks: original.blocks }]) {
       const op = confirmOperator('u-req', 'Lin', l);
       const c = confirmCardTemplate('u-req', [A(P1)], { operatorLine: op.line, lang: l, reconfirm });
       assert.equal(c.meta.lang, l);
-      assert.equal(confirmCardProblem({ askedOf: c.askedOf, meta: c.meta, card: { summary: c.summary, answerers: c.answerers, fields: c.fields } }), null, `${l} ${reconfirm ? 'reconfirm' : 'confirm'}`);
+      const card = { title: c.title, summary: c.summary, blocks: c.blocks, answerers: c.answerers, fields: c.fields };
+      assert.equal(confirmCardProblem({ askedOf: c.askedOf, meta: c.meta, card }, { findRecord: (id) => (id === 'm-0' ? original : null) }), null, `${l} ${reconfirm ? 'reconfirm' : 'confirm'}`);
     }
   }
   assert.equal(confirmLang('EN_us'), 'en');
@@ -224,7 +227,7 @@ test('confirm card languages: every language has distinct options and builds a c
   assert.equal(confirmTexts('xx').confirm, '确认执行');
   // No lang: the card exactly as before.
   const old = confirmCardTemplate('u-req', [A(P1)], {});
-  assert.deepEqual(old.fields[0].options, [{ label: '确认执行' }, { label: '取消' }]);
+  assert.deepEqual(old.fields[0].options, [{ key: 'confirm', label: '确认执行' }, { key: 'cancel', label: '取消' }]);
   assert.deepEqual(old.meta, { actions: [A(P1)] });
 });
 
@@ -256,7 +259,8 @@ test('confirmCardProblem: options must be one language\'s pair in order; meta.la
   const field = (options) => ({ key: 'confirm', label: 'Q', required: true, allow_other: false, options: options.map((label) => ({ label })) });
   const mk = (options, meta = { actions: [A(P1)] }) => ({ askedOf: 'u-req', meta, card: { summary: 'Operator: Lin', answerers: ['u-req'], fields: [field(options)] } });
   assert.equal(confirmCardProblem(mk(['Confirm', 'Cancel'])), null);
-  assert.equal(confirmCardProblem(mk(['Continue', 'Cancel'])), null);
+  // A re-confirmation pair is accepted as a pair, but only on a re-confirmation card (meta.reconfirmOf).
+  assert.match(confirmCardProblem(mk(['Continue', 'Cancel'])), /needs meta\.reconfirmOf/);
   assert.equal(confirmCardProblem(mk(['确认执行', '取消'])), null);
   assert.match(confirmCardProblem(mk(['Cancel', 'Confirm'])), /options/);
   assert.match(confirmCardProblem(mk(['Confirm', '取消'])), /options/, 'mixed languages are refused');
@@ -966,10 +970,11 @@ test('tapped 3 days after the send → the tap is recorded (not expired); the ga
 });
 
 test('the re-confirmation card (继续执行 / 取消) passes the shape check; 继续执行 → the same params run; 取消 → nothing', () => {
-  const template = confirmCardTemplate('u-req', [A(P1)], { reconfirm: { sentAt: iso(T0) }, operatorLine: '操作人：林店主' });
+  const original = { kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'm-0', title: '确认改价', blocks: [{ type: 'text', text: '改价' }], meta: { actions: [A(P1)] } };
+  const template = confirmCardTemplate('u-req', [A(P1)], { reconfirm: { sentAt: iso(T0), card: 'm-0', title: original.title, blocks: original.blocks }, operatorLine: '操作人：林店主' });
   assert.deepEqual(template.fields[0].options.map((o) => o.label), [...RECONFIRM_OPTIONS]);
   assert.match(template.fields[0].label, /^这张卡发出已超过 30 分钟（发出时间 .+），是否仍按以下内容执行？$/);
-  assert.equal(confirmCardProblem({ interactionType: 'form', askedOf: 'u-req', meta: template.meta, card: template }), null);
+  assert.equal(confirmCardProblem({ interactionType: 'form', askedOf: 'u-req', meta: template.meta, card: template }, { findRecord: () => original }), null);
   const formCard = (id, extra = {}) => recordPendingQuestion({
     kind: CONNECTOR_CONFIRM_KIND, askedOf: 'u-req', conversationId: 'conv-1', cardMessageId: id, interactionType: 'form',
     fields: { confirm: ['opt_1', 'opt_2'] }, questions: { confirm: { type: 'choice' } }, askedAt: iso(T0 + 3 * 86_400_000), meta: template.meta, ...extra,
@@ -984,6 +989,176 @@ test('the re-confirmation card (继续执行 / 取消) passes the shape check; �
   recordConfirmReceipt(formFacts({ id: 're-2', opt: 'opt_2' }), { now: T0 + 3 * 86_400_000 + 61_000, file: f });
   assert.equal(confirmReceiptHint('re-2', { file: f }), null, 'no confirm_actions hint after 取消');
   rejects(() => checkConfirmation({ confirmation: 're-2', call: call(P1), now: T0 + 3 * 86_400_000 + 120_000, file: f }), 'confirmation_invalid', 'not_confirmed');
+});
+
+test('OPENM-1668 #7: confirm / re-confirm options carry keys confirm|proceed / cancel; the shape check allows exactly those keys', () => {
+  const c = confirmCardTemplate('u-req', [A(P1)], { operatorLine: '操作人：林' });
+  assert.deepEqual(c.fields[0].options, [{ key: 'confirm', label: '确认执行' }, { key: 'cancel', label: '取消' }]);
+  const r = confirmCardTemplate('u-req', [A(P1)], { operatorLine: '操作人：林', reconfirm: { sentAt: iso(T0) } });
+  assert.deepEqual(r.fields[0].options, [{ key: 'proceed', label: '继续执行' }, { key: 'cancel', label: '取消' }]);
+  assert.deepEqual({ ...CONFIRM_OPTION_KEYS }, { confirm: 'confirm', proceed: 'proceed', cancel: 'cancel' });
+  const parsed = (options) => ({ interactionType: 'form', askedOf: 'u-req', meta: c.meta, card: { ...c, fields: [{ ...c.fields[0], options }] } });
+  assert.equal(confirmCardProblem(parsed(c.fields[0].options)), null);
+  assert.equal(confirmCardProblem(parsed([{ label: '确认执行' }, { label: '取消' }])), null, 'an older card without keys still passes');
+  assert.equal(confirmCardProblem(parsed(['确认执行', '取消'])), null);
+  assert.match(confirmCardProblem(parsed([{ key: 'cancel', label: '确认执行' }, { key: 'confirm', label: '取消' }])), /options/);
+  assert.match(confirmCardProblem(parsed([{ key: 'proceed', label: '确认执行' }, { key: 'cancel', label: '取消' }])), /options/);
+  assert.match(confirmCardProblem(parsed([{ key: 'confirm', label: '继续执行' }, { key: 'cancel', label: '取消' }])), /options/);
+  assert.match(confirmCardProblem(parsed([{ key: 'ok', label: '确认执行' }, { key: 'cancel', label: '取消' }])), /options/);
+  for (const l of CONFIRM_LANGS) {
+    const t = confirmTexts(l);
+    const rr = confirmCardTemplate('u-req', [A(P1)], { operatorLine: t.operator + 'x', lang: l, reconfirm: { sentAt: iso(T0) } });
+    assert.deepEqual(rr.fields[0].options.map((o) => o.key), ['proceed', 'cancel'], l);
+  }
+});
+
+test('OPENM-1668 #7: a keyed confirmation form is still answered by position (index 0 confirms, index 1 cancels)', () => {
+  const f = tmpFile();
+  const c = confirmCardTemplate('u-req', [A(P1)], { operatorLine: '操作人：林' });
+  const rec = (id) => recordPendingQuestion({
+    kind: CONNECTOR_CONFIRM_KIND, askedOf: ['u-req'], conversationId: 'conv-1', cardMessageId: id, interactionType: 'form',
+    fields: { confirm: ['o-1', 'o-2'] },
+    questions: { confirm: { label: c.fields[0].label, required: true, allowOther: false, optionKeys: ['confirm', 'cancel'], optionLabels: ['确认执行', '取消'] } },
+    askedAt: iso(T0), meta: c.meta,
+  }, { file: f });
+  rec('k-yes');
+  rec('k-no');
+  recordConfirmReceipt(facts({ interactionType: 'form', cardMessageId: 'k-yes', selectedActionIds: ['o-1'] }), { now: T0 + 100_000, file: f });
+  recordConfirmReceipt(facts({ interactionType: 'form', cardMessageId: 'k-no', selectedActionIds: ['o-2'] }), { now: T0 + 100_000, file: f });
+  assert.equal(findPendingQuestion('k-yes', { file: f }).outcome.optionIndex, 0);
+  assert.equal(findPendingQuestion('k-no', { file: f }).outcome.optionIndex, 1);
+  assert.equal(checkConfirmation({ confirmation: 'k-yes', call: call(P1), now: T0 + 120_000, file: f }).mode, 'card');
+  rejects(() => checkConfirmation({ confirmation: 'k-no', call: call(P1), now: T0 + 120_000, file: f }), 'confirmation_invalid', 'not_confirmed');
+  assert.equal(confirmActionsView(findPendingQuestion('k-no', { file: f }), { now: T0 + 120_000 }).answer, 'cancelled');
+});
+
+test('OPENM-1668 R2: sameConfirmActions is multiset equality of (connection, action, params digest)', () => {
+  const a = A(P1);
+  const b = A(P2);
+  assert.equal(sameConfirmActions([a, b], [b, a]), true, 'order does not matter');
+  assert.equal(sameConfirmActions([a, a], [a, a]), true);
+  assert.equal(sameConfirmActions([a], [a, a]), false, '[A] vs [A, A]: a write must not run twice');
+  assert.equal(sameConfirmActions([a, b], [a, a]), false, '[A, B] vs [A, A]');
+  assert.equal(sameConfirmActions([a], [{ ...a, action: 'other' }]), false, 'only the action name differs');
+  assert.equal(sameConfirmActions([a], [{ ...a, connectionId: 'c2' }]), false, 'only the connection differs');
+  assert.equal(sameConfirmActions([a], [{ ...a, summary: 'other words', effect: 'write' }]), true, 'summary / effect are not part of the fingerprint');
+  assert.equal(sameConfirmActions(undefined, [a]), false);
+  assert.notEqual(confirmActionFingerprint(a), confirmActionFingerprint({ ...a, digest: A(P2).digest }));
+});
+
+test('OPENM-1668 #6: reconfirmTitle prefixes 「再次确认：」, strips a leading 「确认」 and an earlier prefix, fits the title cap', () => {
+  assert.equal(reconfirmTitle('确认修改库存'), '再次确认：修改库存');
+  assert.equal(reconfirmTitle('确认：修改库存'), '再次确认：修改库存');
+  assert.equal(reconfirmTitle('修改库存'), '再次确认：修改库存');
+  assert.equal(reconfirmTitle('再次确认：修改库存'), '再次确认：修改库存');
+  assert.equal(reconfirmTitle('再次确认：确认修改库存'), '再次确认：修改库存');
+  assert.equal(reconfirmTitle(undefined), '再次确认');
+  assert.equal(reconfirmTitle('确认'), '再次确认');
+  assert.equal(reconfirmTitle('Update stock', 'en'), 'Confirm again: Update stock');
+  assert.equal(reconfirmTitle('Confirm again: Update stock', 'en'), 'Confirm again: Update stock');
+  assert.equal([...reconfirmTitle('改'.repeat(300))].length, CARD_TITLE_MAX);
+  for (const l of CONFIRM_LANGS) assert.ok(confirmTexts(l).again, l);
+});
+
+test('OPENM-1668 #6: the re-confirmation template carries the original title / summary / blocks and meta.reconfirmOf', () => {
+  const blocks = [{ type: 'text', text: '仓库：杭州一号仓' }, { type: 'text', text: 'SKU-1 库存 10 → 20' }];
+  const t = confirmCardTemplate('u-req', [A(P1)], {
+    operatorLine: '操作人：林', reconfirm: { sentAt: iso(T0), card: 'm-0', title: '确认修改库存', summary: '操作人：林\n连接：x', blocks },
+  });
+  assert.equal(t.title, '再次确认：修改库存');
+  assert.equal(t.summary, '操作人：林\n连接：x');
+  assert.deepEqual(t.blocks, blocks);
+  assert.equal(t.meta.reconfirmOf, 'm-0');
+  // No stored summary → the operator line.
+  const t2 = confirmCardTemplate('u-req', [A(P1)], { operatorLine: '操作人：林', reconfirm: { sentAt: iso(T0), card: 'm-0', blocks } });
+  assert.equal(t2.summary, '操作人：林');
+  // A first card has no title / blocks / reconfirmOf of its own.
+  const first = confirmCardTemplate('u-req', [A(P1)], { operatorLine: '操作人：林' });
+  assert.equal(first.title, undefined);
+  assert.equal(first.blocks, undefined);
+  assert.equal(first.meta.reconfirmOf, undefined);
+});
+
+test('OPENM-1668 #6: reconfirmBody uses the stored blocks, else one block per action summary (markdown when needed)', () => {
+  const blocks = [{ type: 'text', text: '仓库：杭州一号仓' }];
+  assert.deepEqual(reconfirmBody({ blocks, summary: 's', meta: { actions: [A(P1)] } }), { blocks, summary: 's', stored: true });
+  const old = reconfirmBody({ meta: { actions: [A(P1, { summary: 'SKU-1 库存 10 → 20' }), A(P2, { summary: '**SKU-2** 价格 1 → 2' })] } });
+  assert.equal(old.stored, false);
+  assert.equal(old.summary, undefined);
+  assert.deepEqual(old.blocks, [{ type: 'text', text: 'SKU-1 库存 10 → 20' }, { type: 'markdown', text: '**SKU-2** 价格 1 → 2' }]);
+  assert.equal(old.reason, 'older_version');
+  const empty = reconfirmBody({ blocks: [], meta: { actions: [A(P1, { summary: 'x' })] } });
+  assert.equal(empty.stored, false, 'an empty body falls back too');
+  assert.equal(empty.reason, 'empty_body');
+  const big = reconfirmBody({ bodyOmitted: 'too_large', meta: { actions: [A(P1, { summary: 'x' })] } });
+  assert.deepEqual(big, { blocks: [{ type: 'text', text: 'x' }], summary: undefined, stored: false, reason: 'too_large' });
+  assert.match(RECONFIRM_FALLBACK_TEXT.too_large, /larger than 64 KB/);
+  assert.match(RECONFIRM_FALLBACK_TEXT.older_version, /before its body was kept/);
+});
+
+test('OPENM-1668 #6: confirmCardBodyRecord keeps blocks + summary up to the cap, nothing over it', () => {
+  const blocks = [{ type: 'text', text: 'a' }];
+  assert.deepEqual(confirmCardBodyRecord({ title: 't', summary: 's', blocks }), { blocks, summary: 's' });
+  assert.deepEqual(confirmCardBodyRecord({ blocks }), { blocks });
+  assert.equal(CONFIRM_CARD_BODY_MAX_BYTES, 64 * 1024, 'cws-comm CardMaxBodyBytes: every card the platform accepts is kept');
+  assert.deepEqual(confirmCardBodyRecord({ summary: 's', blocks: [{ type: 'text', text: 'x'.repeat(CONFIRM_CARD_BODY_MAX_BYTES) }] }), { bodyOmitted: 'too_large' });
+  // Measured in UTF-8 bytes: 30,000 CJK characters (90,000 bytes) are over the cap.
+  assert.deepEqual(confirmCardBodyRecord({ blocks: [{ type: 'text', text: '库'.repeat(30_000) }] }), { bodyOmitted: 'too_large' });
+});
+
+test('OPENM-1668 #6: a re-confirmation card (meta.reconfirmOf) is refused unless its blocks are the original\'s', () => {
+  const blocks = [{ type: 'text', text: '仓库：杭州一号仓' }, { type: 'text', text: 'SKU-1 库存 10 → 20' }];
+  const originals = {
+    'm-0': { kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'm-0', title: '确认修改库存', summary: '操作人：林', blocks, meta: { actions: [A(P1)] } },
+    'm-old': { kind: CONNECTOR_CONFIRM_KIND, cardMessageId: 'm-old', meta: { actions: [A(P1, { summary: 'SKU-1 库存 10 → 20' })] } },
+    'm-q': { kind: 'other', cardMessageId: 'm-q' },
+  };
+  const findRecord = (id) => originals[id] || null;
+  const tpl = (card, b) => confirmCardTemplate('u-req', [A(P1)], {
+    operatorLine: '操作人：林', reconfirm: { sentAt: iso(T0), card, title: card in originals ? originals[card].title : '确认修改库存', summary: originals[card]?.summary, blocks: b },
+  });
+  const check = (t, card = t) => confirmCardProblem({ interactionType: 'form', askedOf: 'u-req', meta: t.meta, card }, { findRecord });
+  const t = tpl('m-0', blocks);
+  assert.equal(check(t), null);
+  assert.equal(check(t, { ...t, blocks: blocks.map((b) => ({ text: b.text, type: b.type })) }), null, 'key order does not matter');
+  assert.match(check(t, { ...t, blocks: [blocks[1]] }), /blocks must be exactly/, 'a dropped 仓库 line');
+  assert.match(check(t, { ...t, blocks: [blocks[0], { type: 'text', text: 'SKU-1 库存 20 → 20' }] }), /do not re-read the current state/);
+  assert.match(check(t, { ...t, blocks: [...blocks, { type: 'text', text: 'extra' }] }), /blocks must be exactly/);
+  const { blocks: _b, ...noBlocks } = t;
+  assert.match(check(t, noBlocks), /blocks must be exactly/);
+  assert.match(check(t, { ...noBlocks, text: 'SKU-1' }), /blocks must be exactly/);
+  // OPENM-1668 R2: the actions compare as a multiset of (connection, action, digest): no de-dup.
+  assert.match(check({ ...t, meta: { ...t.meta, actions: [A(P1), A(P1)] } }), /each exactly once as on that card/, '[A] vs [A, A]');
+  assert.match(check({ ...t, meta: { ...t.meta, actions: [A(P1, { action: 'shopify-app-products/delete-variant' })] } }), /meta\.actions must be the actions/, 'only the action name differs');
+  // Title and summary are the original's too (a 「当前库存 20」 in either is refused).
+  assert.equal(t.title, '再次确认：修改库存');
+  assert.match(check(t, { ...t, title: '再次确认：库存已是 20' }), /title must be exactly "再次确认：修改库存"/);
+  assert.match(check(t, { ...t, title: undefined }), /title must be exactly/);
+  assert.match(check(t, { ...t, summary: '操作人：林 · 当前库存 20（已改过）' }), /summary must be exactly the original card's summary/);
+  assert.match(check(t, { ...t, summary: '操作人：林\n当前库存 20' }), /summary must be exactly/);
+  // The actions are the original card's (same connection, action and digest).
+  assert.match(check({ ...t, meta: { ...t.meta, actions: [A(P2)] } }), /meta\.actions must be the actions of card m-0/);
+  assert.match(check({ ...t, meta: { ...t.meta, actions: [A(P1), A(P2)] } }), /meta\.actions must be the actions/);
+  assert.match(check({ ...t, meta: { ...t.meta, actions: [A(P1, { connectionId: 'c-other' })] } }), /meta\.actions must be the actions/);
+  // 继续执行 / 取消 without meta.reconfirmOf is refused (the body checks cannot be skipped) …
+  const { reconfirmOf: _r, ...noRef } = t.meta;
+  assert.match(check({ ...t, meta: noRef }, { ...t, blocks: [{ type: 'text', text: 'SKU-1 当前库存 20' }] }), /re-confirmation card only, which needs meta\.reconfirmOf/);
+  assert.match(check({ ...t, meta: noRef }, { ...t, fields: [{ ...t.fields[0], options: [{ label: '继续执行' }, { label: '取消' }] }] }), /needs meta\.reconfirmOf/);
+  // … and meta.reconfirmOf with 确认执行 / 取消 as well.
+  assert.match(check(t, { ...t, fields: [{ ...t.fields[0], options: [{ key: 'confirm', label: '确认执行' }, { key: 'cancel', label: '取消' }] }] }), /must carry the options \["继续执行","取消"\]/);
+  // Without a stored summary (older card / too large) the operator-line rule applies.
+  assert.equal(check(tpl('m-old', [{ type: 'text', text: 'SKU-1 库存 10 → 20' }]), { ...tpl('m-old', [{ type: 'text', text: 'SKU-1 库存 10 → 20' }]), summary: '操作人：林 附言' }), null);
+  // An original recorded before its body was kept: the blocks built from its actions.
+  const o = tpl('m-old', [{ type: 'text', text: 'SKU-1 库存 10 → 20' }]);
+  assert.equal(check(o), null);
+  assert.match(check(o, { ...o, blocks: [{ type: 'text', text: 'SKU-1 库存 20' }] }), /blocks must be exactly/);
+  // Unknown / wrong-kind / malformed original.
+  assert.match(check(tpl('m-gone', blocks)), /no local record of confirmation card m-gone/);
+  assert.match(check(tpl('m-q', blocks)), /no local record/);
+  assert.match(check({ ...t, meta: { ...t.meta, reconfirmOf: '' } }), /meta\.reconfirmOf must be/);
+  // A first card (no reconfirmOf) is not compared with anything.
+  const first = confirmCardTemplate('u-req', [A(P1)], { operatorLine: '操作人：林' });
+  assert.equal(check(first, { ...first, title: 'x', blocks: [{ type: 'text', text: 'anything' }] }), null);
 });
 
 test('confirmActionsView: a card tapped in time is not stale; actions without stored params say so (older plugin)', () => {

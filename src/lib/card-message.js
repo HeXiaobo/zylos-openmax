@@ -37,7 +37,7 @@ import { assertAnswerable, buildChoiceRequest, buildDisplayRequest, buildFormReq
 import { recentQuickReplyTo, recordPendingQuestion, repeatQuickReplyWarning } from './pending-question.js';
 import { assertAllImChannels } from './onboarding-channel-guard.js';
 import { postWithRunMetadata } from './activity/reply.js';
-import { CONNECTOR_CONFIRM_KIND, confirmCardProblem } from './connector-confirm.js';
+import { CONNECTOR_CONFIRM_KIND, confirmCardBodyRecord, confirmCardProblem } from './connector-confirm.js';
 
 export const CARD_PREFIX = '[CARD]';
 
@@ -140,7 +140,8 @@ export function parseCardMessage(message) {
  * A connector write-confirmation card (OPENM-1239) has a fixed shape — one
  * askedOf (the requester), options exactly 确认执行 / 取消, and meta.actions
  * from conn.confirm_prepare — because conn.invoke's gate reads it back. A
- * malformed one is refused before it is posted.
+ * re-confirmation card (meta.reconfirmOf) must also carry the original card's
+ * blocks unchanged (OPENM-1668). A malformed one is refused before it is posted.
  */
 export function assertConfirmCardShape(parsed, verb = '[CARD]') {
   if (parsed?.kind !== CONNECTOR_CONFIRM_KIND) return;
@@ -378,6 +379,11 @@ export async function askForm(conversationId, parsed, deps = {}, verb = 'comm.as
     ...(request.form.group ? { group: request.form.group } : {}),
     askedAt:         nowIso,
     title:           request.form.title,
+    // A connector write-confirmation card keeps its summary and blocks (up to
+    // CONFIRM_CARD_BODY_MAX_BYTES), so a re-confirmation card can repeat the
+    // body verbatim (OPENM-1668 #6). Same record, same retention and cap
+    // (CONFIRM_CARDS_MAX) as before.
+    ...(parsed.kind === CONNECTOR_CONFIRM_KIND ? confirmCardBodyRecord(request.form) : {}),
     meta:            parsed.meta,
   }, deps.recordOptions);
 
