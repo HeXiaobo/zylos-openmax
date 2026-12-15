@@ -1450,8 +1450,9 @@ New `conn.invoke` params:
    after it was sent and that is not used up (else 400 `not_stale`). Same
    actions — rebuilt from the stored params when `actions` is omitted (400
    `params_missing` when some are not stored: pass the original `actions`
-   with identical params); passed `actions` must have exactly the original
-   card's digests (else 400 `digest_mismatch`) — same requester, the question
+   with identical params); passed `actions` must be exactly the original
+   card's actions — same connection, action and params, each as many times
+   as on that card (else 400 `digest_mismatch`) — same requester, the question
    「这张卡发出已超过 30 分钟（发出时间 X），是否仍按以下内容执行？」 and the
    options `继续执行` / `取消`. The returned card also carries the original
    card's body: `title` 「再次确认：」 + the original title (a leading 「确认」

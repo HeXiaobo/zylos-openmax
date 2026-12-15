@@ -33,7 +33,7 @@ import {
 } from '../lib/conn-effect.js';
 import {
   CONFIRM_CARD_STALE_MS, CONFIRM_DEFAULT_LANG, CONFIRM_LANGS, CONFIRM_OPTION_INDEX, confirmLang, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmActionsView, confirmPolicyLoosening, createExternalConfirmRecord,
-  confirmCardTemplate, confirmOperator, describeConfirmPolicy, reconfirmBody, RECONFIRM_FALLBACK_TEXT, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
+  confirmCardTemplate, confirmOperator, describeConfirmPolicy, reconfirmBody, RECONFIRM_FALLBACK_TEXT, sameConfirmActions, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { askedOfList, findPendingQuestion, storeConfirmParamsForCards } from '../lib/pending-question.js';
@@ -1981,11 +1981,11 @@ async function runConfirmPrepare() {
     .map(({ app, action, connectionId, summary, effect, digest }) => ({ app, action, connectionId, summary, effect, digest }));
   let requester = requesterMemberIdParam();
   if (original) {
-    // The re-confirmation asks about exactly the original card's actions.
-    const want = [...new Set((original.meta?.actions || []).map((a) => String(a?.digest)))].sort();
-    const got = [...new Set(metaActions.map((a) => a.digest))].sort();
-    if (want.length !== got.length || want.some((d, i) => d !== got[i])) {
-      throw Object.assign(bad(`reconfirmOf: the actions / params differ from card ${reconfirmOf}'s (digests must be the same set) — pass the original actions with identical params, or prepare a new card without reconfirmOf`), { code: 'digest_mismatch' });
+    // The re-confirmation asks about exactly the original card's actions:
+    // same connection, action and params digest, each as many times as on
+    // the original (the same check the send runs, so the card is not refused there).
+    if (!sameConfirmActions(original.meta?.actions, metaActions)) {
+      throw Object.assign(bad(`reconfirmOf: the actions differ from card ${reconfirmOf}'s (each connection, action and params must be the same, each exactly as many times as on that card) — pass the original actions with identical params, or prepare a new card without reconfirmOf`), { code: 'digest_mismatch' });
     }
     const was = askedOfList(original)[0];
     if (requester && was && requester !== was) {

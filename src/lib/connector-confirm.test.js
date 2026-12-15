@@ -12,7 +12,7 @@ import {
   confirmPolicyLoosening, describeConfirmPolicy, HUMAN_ACTOR_KINDS, IGNORED_RECEIPTS_MAX, createExternalConfirmRecord,
   EXTERNAL_IM_CHANNELS, parseC4Inbound, replyTextMatches, isIrreversibleAction, irreversibleCall, gateError,
   confirmCardTemplate, confirmOperator, CONFIRM_FIELD_KEY, CONFIRM_LANGS, confirmLang, confirmTexts, CARD_FORM_LIMITS,
-  reconfirmTitle, reconfirmBody, confirmCardBodyRecord, CONFIRM_CARD_BODY_MAX_BYTES, CARD_TITLE_MAX, CONFIRM_OPTION_KEYS, RECONFIRM_FALLBACK_TEXT,
+  reconfirmTitle, reconfirmBody, confirmCardBodyRecord, CONFIRM_CARD_BODY_MAX_BYTES, CARD_TITLE_MAX, CONFIRM_OPTION_KEYS, RECONFIRM_FALLBACK_TEXT, sameConfirmActions, confirmActionFingerprint,
 } from './connector-confirm.js';
 import {
   recordPendingQuestion, listPendingQuestions, trimPendingQuestions, PENDING_QUESTIONS_MAX, findPendingQuestion,
@@ -1032,6 +1032,20 @@ test('OPENM-1668 #7: a keyed confirmation form is still answered by position (in
   assert.equal(confirmActionsView(findPendingQuestion('k-no', { file: f }), { now: T0 + 120_000 }).answer, 'cancelled');
 });
 
+test('OPENM-1668 R2: sameConfirmActions is multiset equality of (connection, action, params digest)', () => {
+  const a = A(P1);
+  const b = A(P2);
+  assert.equal(sameConfirmActions([a, b], [b, a]), true, 'order does not matter');
+  assert.equal(sameConfirmActions([a, a], [a, a]), true);
+  assert.equal(sameConfirmActions([a], [a, a]), false, '[A] vs [A, A]: a write must not run twice');
+  assert.equal(sameConfirmActions([a, b], [a, a]), false, '[A, B] vs [A, A]');
+  assert.equal(sameConfirmActions([a], [{ ...a, action: 'other' }]), false, 'only the action name differs');
+  assert.equal(sameConfirmActions([a], [{ ...a, connectionId: 'c2' }]), false, 'only the connection differs');
+  assert.equal(sameConfirmActions([a], [{ ...a, summary: 'other words', effect: 'write' }]), true, 'summary / effect are not part of the fingerprint');
+  assert.equal(sameConfirmActions(undefined, [a]), false);
+  assert.notEqual(confirmActionFingerprint(a), confirmActionFingerprint({ ...a, digest: A(P2).digest }));
+});
+
 test('OPENM-1668 #6: reconfirmTitle prefixes 「再次确认：」, strips a leading 「确认」 and an earlier prefix, fits the title cap', () => {
   assert.equal(reconfirmTitle('确认修改库存'), '再次确认：修改库存');
   assert.equal(reconfirmTitle('确认：修改库存'), '再次确认：修改库存');
@@ -1113,6 +1127,9 @@ test('OPENM-1668 #6: a re-confirmation card (meta.reconfirmOf) is refused unless
   const { blocks: _b, ...noBlocks } = t;
   assert.match(check(t, noBlocks), /blocks must be exactly/);
   assert.match(check(t, { ...noBlocks, text: 'SKU-1' }), /blocks must be exactly/);
+  // OPENM-1668 R2: the actions compare as a multiset of (connection, action, digest): no de-dup.
+  assert.match(check({ ...t, meta: { ...t.meta, actions: [A(P1), A(P1)] } }), /each exactly once as on that card/, '[A] vs [A, A]');
+  assert.match(check({ ...t, meta: { ...t.meta, actions: [A(P1, { action: 'shopify-app-products/delete-variant' })] } }), /meta\.actions must be the actions/, 'only the action name differs');
   // Title and summary are the original's too (a 「当前库存 20」 in either is refused).
   assert.equal(t.title, '再次确认：修改库存');
   assert.match(check(t, { ...t, title: '再次确认：库存已是 20' }), /title must be exactly "再次确认：修改库存"/);

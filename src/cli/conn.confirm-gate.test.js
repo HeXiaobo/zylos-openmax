@@ -774,7 +774,7 @@ test('lang: without lang the requester\'s interface language (member locale) is 
 });
 
 test('reconfirmOf: only for a stale confirm that is not used up; passed actions must carry the original digests', async () => {
-  const home = setupHome({ confirm: ALL_ON });
+  const home = setupHome({ confirm: ALL_ON, connections: { 'c-gs2': { ...GS, id: 'c-gs2' } } });
   await withServer(async (url) => {
     const prep = JSON.parse((await runConn(home, 'conn.confirm_prepare', {
       requesterMemberId: 'u-req', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: '写入 A1' }],
@@ -798,6 +798,19 @@ test('reconfirmOf: only for a stale confirm that is not used up; passed actions 
       reconfirmOf: 'stale', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: '写入 A1' }],
     }, url);
     assert.equal(same.code, 0, same.stderr);
+    // OPENM-1668 R2: prepare compares what the send compares — connection, action and params digest, each
+    // as many times as on the original (no de-dup) — so a card it returns is never refused at send.
+    const reAsk = async (actions) => lastJsonLine((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'stale', actions }, url)).stderr);
+    const A1 = { connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: '写入 A1' };
+    const renamed = { ...A1, action: 'GOOGLESHEETS_VALUES_UPDATE' };
+    const ownCard = JSON.parse((await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions: [renamed] }, url)).stdout);
+    assert.equal(ownCard.meta.actions.length, 1, 'the renamed action needs confirmation too (same digest, other name)');
+    assert.equal(ownCard.meta.actions[0].digest, prep.meta.actions[0].digest);
+    const byName = await reAsk([renamed]);
+    assert.equal(byName.code, 'digest_mismatch', 'only the action name differs');
+    assert.match(byName.error, /each connection, action and params must be the same/);
+    assert.equal((await reAsk([{ ...A1, connectionId: 'c-gs2' }])).code, 'digest_mismatch', 'only the connection differs');
+    assert.equal((await reAsk([A1, A1])).code, 'digest_mismatch', '[A] re-asked as [A, A] would run the write twice');
     // Used up → refused.
     const file = path.join(runtimeOf(home), 'pending-questions.json');
     const recs = JSON.parse(fs.readFileSync(file, 'utf8'));

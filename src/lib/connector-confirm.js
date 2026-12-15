@@ -723,8 +723,28 @@ export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}
   return null;
 }
 
-// The fingerprint of a card action: which connection, which action, which params.
-const actionFingerprint = (a) => `${a?.connectionId}\u0000${a?.action}\u0000${a?.digest}`;
+/**
+ * The fingerprint of a card action: which connection (which also fixes the
+ * app), which action, which params (digest).
+ */
+export function confirmActionFingerprint(a) {
+  return `${a?.connectionId}\u0000${a?.action}\u0000${a?.digest}`;
+}
+
+/**
+ * Whether two meta.actions lists name the same actions, each as many times
+ * (multiset equality of the fingerprints; order does not matter). No
+ * de-duplication: the gate releases each entry once, so [A] and [A, A] differ
+ * (a re-confirmation card must not let a write run twice). conn.confirm_prepare
+ * {reconfirmOf} and the send check both use this, so a card prepare accepts
+ * is never refused at send for its actions.
+ */
+export function sameConfirmActions(a, b) {
+  const fp = (list) => (Array.isArray(list) ? list : []).map(confirmActionFingerprint).sort();
+  const x = fp(a);
+  const y = fp(b);
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+}
 
 /**
  * A re-confirmation card (meta.reconfirmOf) asks about the original card's
@@ -747,10 +767,8 @@ function reconfirmCardProblem(meta, card, findRecord) {
   if (!original || original.kind !== CONNECTOR_CONFIRM_KIND) {
     return `meta.reconfirmOf: no local record of confirmation card ${reconfirmOf} — run conn.confirm_prepare again and send the card it returns`;
   }
-  const want = [...new Set((Array.isArray(original.meta?.actions) ? original.meta.actions : []).map(actionFingerprint))].sort();
-  const got = [...new Set(meta.actions.map(actionFingerprint))].sort();
-  if (want.length !== got.length || want.some((x, i) => x !== got[i])) {
-    return `meta.actions must be the actions of card ${reconfirmOf} (same connections, actions and params digests) — copy meta from conn.confirm_prepare {"reconfirmOf":"${reconfirmOf}"} unchanged`;
+  if (!sameConfirmActions(original.meta?.actions, meta.actions)) {
+    return `meta.actions must be the actions of card ${reconfirmOf}, each exactly once as on that card (same connections, actions and params digests) — copy meta from conn.confirm_prepare {"reconfirmOf":"${reconfirmOf}"} unchanged`;
   }
   const keep = 'send title, summary and blocks exactly as conn.confirm_prepare returned them — do not add, drop or change anything, and do not re-read the current state into the card';
   const title = reconfirmTitle(original.title, meta.lang);
