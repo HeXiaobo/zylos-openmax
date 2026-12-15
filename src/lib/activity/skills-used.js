@@ -1386,7 +1386,14 @@ function skillFilesUsed(ev, isLocal, shellDirs) {
       if (!a || a.startsWith('-')) continue;
       // A variable not set in the command (`node $f`): which file is unknown. `'$p'` is text.
       if (a.startsWith('$') && !w.startsWith("'") && !/^(\$HOME|\$\{HOME\})(\/|$)/.test(a)) { out.maybe.push('any'); continue; }
-      if ((/^[~$]/.test(a) && !w.startsWith("'")) || path.isAbsolute(a)) continue;
+      if ((/^[~$]/.test(a) && !w.startsWith("'")) || path.isAbsolute(a)) {
+        // A skill dir run by its absolute or home path (`node ~/zylos/.claude/skills/x/`): its entry file.
+        const full = expandHome(a, shellDirs.homeDir);
+        let isDir = false;
+        try { isDir = path.isAbsolute(full) && fs.statSync(full).isDirectory(); } catch {}
+        if (isDir) for (const [skills, dir] of skillFilePaths(path.join(full, '.x'))) if (isLocal(skills, cwd)) add(dir);
+        continue;
+      }
       if (!cwd) { out.maybe.push({ rel: a }); continue; }
       const glob = a.search(/[*?[]/);
       const abs = path.join(cwd, a);

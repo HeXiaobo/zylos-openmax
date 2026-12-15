@@ -1740,6 +1740,10 @@ test('wsb#1053 look-back: what could not be told counts only when it could touch
     ['find … | xargs python3', () => [toolRec('Bash', { command: 'find .claude/skills -name grab.py | xargs python3' })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
     ['python3 $(find …)', () => [toolRec('Bash', { command: 'python3 $(find .claude/skills -name grab.py)' })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
     ['find … | xargs $(which python3)', () => [toolRec('Bash', { command: 'find .claude/skills/market--price-grab -name grab.py | xargs $(which python3)' })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
+    // a skill dir run by its absolute or home path (Alex R4); a dir in no skill is no use
+    ['node <abs skill dir>/', (h) => [toolRec('Bash', { command: `node ${P(h)}/` })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
+    ['node ~/<skill dir>', (h) => [toolRec('Bash', { command: `node ~/${path.relative(h.home, P(h))}` })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
+    ['node /tmp', () => [toolRec('Bash', { command: 'node /tmp' })], { complete: true, skillIds: [], reasons: [] }],
   ];
   for (const [label, mk, want] of cases) {
     const host = makeHost();
@@ -1793,6 +1797,14 @@ test('wsb#1053 (0T R3): xargs commands with ordinary words, code piped to an int
     ['cd; a path relative to home', (h) => [bash(`cd; python3 ${path.relative(h.home, run(h))}`)], [], USED(['sk_mkt_1'])],
     // a dir run: its entry file, a file of the skill
     ['node . in the skill dir', (h) => [bash('node .', P(h))], [], USED(['sk_mkt_1'])],
+    // …by its absolute or home path (Alex R4)
+    ['node <abs skill dir>', (h) => [bash(`node ${P(h)}`)], [], USED(['sk_mkt_1'])],
+    ['node <abs skill dir>/', (h) => [bash(`node ${P(h)}/`)], [], USED(['sk_mkt_1'])],
+    ['node ~/<skill dir>', (h) => [bash(`node ~/${path.relative(h.home, P(h))}`)], [], USED(['sk_mkt_1'])],
+    ['node $HOME/<skill dir>', (h) => [bash(`node $HOME/${path.relative(h.home, P(h))}`)], [], USED(['sk_mkt_1'])],
+    ['python3 <abs skill dir> (__main__.py)', (h) => { fs.writeFileSync(path.join(P(h), '__main__.py'), ''); return [bash(`python3 ${P(h)}`)]; }, [], USED(['sk_mkt_1'])],
+    ['cd /tmp && node <abs skill dir>', (h) => [bash(`cd /tmp && node ${P(h)}`)], [], USED(['sk_mkt_1'])],
+    ['node /tmp is no use', () => [bash('node /tmp')], ['sk_mkt_1'], USED([])],
     // a relative glob
     ['cat scripts/*.py in the skill dir', (h) => [bash('cat scripts/*.py', P(h))], [], USED(['sk_mkt_1'])],
     // the fallback leaves system skills out: an unclassified command inside one is no use
