@@ -8,7 +8,7 @@ import {
   registerSkillTurn, dropSkillTurn, readSkillTurn, buildSkillIdMap, feedTurnEvents, advanceScan, finalizeScan,
   decideReport, planFirstReply, readFirstReply, listSkillTurns, sweepOrphans,
   noteSkillTurnSessionGroup, groupSessionLog, postRecordingFirstReply, resolveTurnOutcome, readMergedVerdict,
-  MERGE_WAIT_MS,
+  MERGE_WAIT_MS, SCRIPT_RUNNERS, runnerValueOpts,
   MAX_SKILLS_USED_IDS, TURN_END_WAIT_MS, REPLY_WAIT_MS, SKILL_TURN_RETENTION_MS,
 } from './skills-used.js';
 import { encodeProjectDir } from './collector.js';
@@ -1827,6 +1827,12 @@ test('wsb#1053 (0T R3): xargs commands with ordinary words, code piped to an int
     ['python3 <abs skill dir> (__main__.py)', (h) => { fs.writeFileSync(path.join(P(h), '__main__.py'), ''); return [bash(`python3 ${P(h)}`)]; }, [], USED(['sk_mkt_1'])],
     ['cd /tmp && node <abs skill dir>', (h) => [bash(`cd /tmp && node ${P(h)}`)], [], USED(['sk_mkt_1'])],
     ['node /tmp is no use', () => [bash('node /tmp')], ['sk_mkt_1'], USED([])],
+    // …nor a skill dir of a cloned repo, not this host's skills dir (0T R5 p13)
+    ['node <cloned repo skill dir>', (h) => {
+      const clone = path.join(h.home, 'repo/.claude/skills/market--price-grab');
+      fs.mkdirSync(clone, { recursive: true });
+      return [bash(`node ${clone}`)];
+    }, [], USED([])],
     // options that take a value, per interpreter (0T R4): perl / ruby -I, php -d, sh = bash -o
     ['perl -I lib', (h) => [bash(`perl -I lib ${run(h)}`)], [], USED(['sk_mkt_1'])],
     ['ruby -I lib', (h) => [bash(`ruby -I lib ${run(h)}`)], [], USED(['sk_mkt_1'])],
@@ -1861,6 +1867,17 @@ test('wsb#1053 (0T R3): xargs commands with ordinary words, code piped to an int
   const ms = Date.now() - t0;
   assert.ok(ms < 20000, `${ms} ms`);
   assert.equal(out.complete, true);
+  // A long pipe of interpreters stays linear: each producer is walked back once (0T R5).
+  const pipeHost = makeHost();
+  const pipe = Array.from({ length: 3000 }, () => 'python3').join(' | ');
+  const p0 = Date.now();
+  runTurn(pipeHost, [userRec(inbound()), toolRec('Bash', { command: pipe }), turnEnd()]);
+  const pipeMs = Date.now() - p0;
+  assert.ok(pipeMs < 20000, `${pipeMs} ms`);
+});
+
+test('wsb#1053 (0T R5): every script runner has a table of options that take a value', () => {
+  for (const verb of SCRIPT_RUNNERS) assert.ok(Array.isArray(runnerValueOpts(verb)), verb);
 });
 
 test('wsb#1053 (0T R3) look-back: a command whose file is not on its line, .., a large pick', () => {

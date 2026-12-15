@@ -271,7 +271,7 @@ const NON_USE_VERBS = new Set([
   'tee', 'curl', 'wget',
 ]);
 // Interpreters whose first operand is the script they run (`node x.js`, `python3 -u x.py`).
-const SCRIPT_RUNNERS = new Set(['node', 'python', 'python3', 'bash', 'sh', 'zsh', 'ruby', 'perl', 'php', 'bun', 'deno', 'tsx', 'ts-node']);
+export const SCRIPT_RUNNERS = new Set(['node', 'python', 'python3', 'bash', 'sh', 'zsh', 'ruby', 'perl', 'php', 'bun', 'deno', 'tsx', 'ts-node']);
 // The 「不适用」 marker CLI (src/cli/skills.js decline <skill>).
 const DECLINE_CLI_RE = /(^|\/)src\/cli\/skills\.js$/;
 // Shell syntax words before a command's verb (`for …; do node x.js; done`, `if …; then …`).
@@ -298,7 +298,7 @@ const RUNNER_VALUE_OPTS = {
   deno: ['--config', '--import-map', '--env-file'],
 };
 // null: an interpreter with no table, whose every option may take a value.
-const runnerValueOpts = (verb) => RUNNER_VALUE_OPTS[/^python/.test(verb) ? 'python' : ['sh', 'zsh'].includes(verb) ? 'bash' : verb] || null;
+export const runnerValueOpts = (verb) => RUNNER_VALUE_OPTS[/^python/.test(verb) ? 'python' : ['sh', 'zsh'].includes(verb) ? 'bash' : verb] || null;
 // Interpreter options known to take no value; any other option before the script makes its operand unsure.
 const RUNNER_FLAG_RE = /^(-[uBOsSqbvdiEItwW]+|-OO|--[\w-]+=.*|--(no-warnings|trace-warnings|enable-source-maps|inspect|inspect-brk|watch|experimental-[\w-]+|no-deprecation|trace-uncaught|preserve-symlinks|abort-on-uncaught-exception|unbuffered|verbose|quiet)|-x|-e|-v|--)$/;
 // Inputs that start or enter a turn (an `enqueue` only queues a message).
@@ -1246,6 +1246,7 @@ function bashFileArgs(command, cwd, homeDir) {
     listEnd[j] = j < parts.length - 1 && /^\s*(&&|\|\|)\s*$/.test(parts[j].after) ? listEnd[j + 1] : j;
   }
   const firstCd = parts.findIndex(isCd);
+  let pipeWalked = -1; // the last part a pipe walk-back reached
   const vars = {}; // NAME → value set earlier in the command (null: not known)
   const setVar = (name, value, conditional) => {
     // A value built from values can double each time (`A=$B$B`): a long one is not followed.
@@ -1300,9 +1301,11 @@ function bashFileArgs(command, cwd, homeDir) {
     // An interpreter reading its script from a heredoc, or from a pipe, through
     // any number of hops (`cat <<'EOF' | sed … | python3`, `echo "…" | python3`): that text is inline code.
     if (!found.length && SCRIPT_RUNNERS.has(plain[0]) && typeof heredoc === 'string') others.push({ text: heredoc, cwd });
-    for (let j = i; !found.length && SCRIPT_RUNNERS.has(plain[0]) && j > 0 && pipeSep(parts[j].before); j--) {
+    // Each producer once: a later interpreter in the same pipe walks back only to the last one walked.
+    for (let j = i; !found.length && SCRIPT_RUNNERS.has(plain[0]) && j > pipeWalked + 1 && pipeSep(parts[j].before); j--) {
       others.push({ text: `${parts[j - 1].text}\n${parts[j - 1].heredoc ?? ''}`, cwd });
     }
+    if (!found.length && SCRIPT_RUNNERS.has(plain[0]) && pipeSep(before)) pipeWalked = Math.max(pipeWalked, i - 1);
     if (!found.length && !nonUse && !BASH_READ_VERBS.has(words[0])) {
       // xargs / parallel running anything but a known non-use: the file may
       // come from its input (`find … | xargs python3`, `… | xargs cat`), which cannot be told.
