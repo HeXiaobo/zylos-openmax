@@ -14,6 +14,7 @@ import test from 'node:test';
 import { CARD_PREFIX, CardMessageError, parseCardMessage, sendCardMessage } from './card-message.js';
 import { findPendingQuestion } from './pending-question.js';
 import { paramsDigest } from './conn-effect.js';
+import { CONFIRM_CARD_BODY_MAX_BYTES } from './connector-confirm.js';
 
 const action = (extra = {}) => ({
   app: 'shopify-app', action: 'shopify-app-products/update-variant', connectionId: 'c1',
@@ -124,4 +125,46 @@ test('meta.actions must be non-empty and each carry app/action/connectionId/summ
 test('other kinds are not affected', () => {
   const { fields: _f, answerers: _an, ...rest } = confirmCard();
   assert.ok(parseCardMessage(asMessage({ ...rest, options: ['确认执行', '取消'], kind: 'something-else', meta: {} })));
+});
+
+test('OPENM-1668 #6: a confirmation card\'s summary and blocks are kept on its record; other kinds keep none; an oversized body is not kept', async () => {
+  const { rec } = await send(confirmCard());
+  assert.equal(rec.summary, '操作人：林店主\n连接：Shopify · lin-store');
+  assert.deepEqual(rec.blocks, [{ type: 'markdown', text: '· 夏季亚麻衬衫 价格 ¥199.00 → ¥179.10' }]);
+  assert.equal(rec.title, '请确认：Shopify 改价 1 个商品');
+
+  // A 17 KB body (e.g. two quoted customer emails) is kept: the cap is cws-comm's 64 KB card body.
+  const mid = await send(confirmCard({ blocks: [{ type: 'quote', text: 'a'.repeat(8_000) }, { type: 'quote', text: 'b'.repeat(8_000) }, { type: 'text', text: 'c'.repeat(1_000) }] }));
+  assert.equal(mid.rec.blocks.length, 3);
+  assert.equal(mid.rec.bodyOmitted, undefined);
+  const big = await send(confirmCard({ blocks: [{ type: 'text', text: 'x'.repeat(CONFIRM_CARD_BODY_MAX_BYTES) }] }));
+  assert.equal(big.rec.blocks, undefined);
+  assert.equal(big.rec.summary, undefined);
+  assert.equal(big.rec.bodyOmitted, 'too_large');
+
+  const parsed = parseCardMessage(asMessage({
+    kind: 'some.other', askedOf: 'u-req', answerers: ['u-req'], title: 't', summary: 's', blocks: [{ type: 'text', text: 'b' }],
+    fields: [{ key: 'q', label: 'q?', options: [{ label: 'a' }, { label: 'b' }] }],
+  }));
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'card-confirm-')), 'pending.json');
+  await sendCardMessage('cv-1', parsed, {
+    post: async () => ({ message_id: 'msg-o', form_option_ids: { q: ['o1', 'o2'] } }),
+    conversationType: async () => 'group',
+    recordOptions: { file },
+  });
+  const other = findPendingQuestion('msg-o', { file });
+  assert.equal(other.blocks, undefined);
+  assert.equal(other.summary, undefined);
+});
+
+test('OPENM-1668 #7: options with keys confirm / cancel are posted with their keys and recorded; the answer is still read by position', async () => {
+  const keyed = confirmField({ options: [{ key: 'confirm', label: '确认执行' }, { key: 'cancel', label: '取消' }] });
+  const { body, rec } = await send(confirmCard({ fields: [keyed] }));
+  assert.deepEqual(body.form.fields[0].options, [{ key: 'confirm', label: '确认执行' }, { key: 'cancel', label: '取消' }]);
+  assert.deepEqual(rec.questions.confirm.optionKeys, ['confirm', 'cancel']);
+  assert.deepEqual(rec.fields.confirm, ['o1', 'o2']);
+  refused(confirmCard({ fields: [confirmField({ options: [{ key: 'cancel', label: '确认执行' }, { key: 'confirm', label: '取消' }] })] }), /options/);
+  // 继续执行 / 取消 is a re-confirmation card's: without meta.reconfirmOf it is refused before posting.
+  const proceed = confirmField({ options: [{ key: 'proceed', label: '继续执行' }, { key: 'cancel', label: '取消' }] });
+  refused(confirmCard({ fields: [proceed] }), /needs meta\.reconfirmOf/);
 });

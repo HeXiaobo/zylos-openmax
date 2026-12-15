@@ -33,7 +33,7 @@ import {
 } from '../lib/conn-effect.js';
 import {
   CONFIRM_CARD_STALE_MS, CONFIRM_DEFAULT_LANG, CONFIRM_LANGS, CONFIRM_OPTION_INDEX, confirmLang, CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, checkConfirmation, confirmActionsView, confirmPolicyLoosening, createExternalConfirmRecord,
-  confirmCardTemplate, confirmOperator, describeConfirmPolicy, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
+  confirmCardTemplate, confirmOperator, describeConfirmPolicy, reconfirmBody, RECONFIRM_FALLBACK_TEXT, sameConfirmActions, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { askedOfList, findPendingQuestion, storeConfirmParamsForCards } from '../lib/pending-question.js';
@@ -1981,11 +1981,11 @@ async function runConfirmPrepare() {
     .map(({ app, action, connectionId, summary, effect, digest }) => ({ app, action, connectionId, summary, effect, digest }));
   let requester = requesterMemberIdParam();
   if (original) {
-    // The re-confirmation asks about exactly the original card's actions.
-    const want = [...new Set((original.meta?.actions || []).map((a) => String(a?.digest)))].sort();
-    const got = [...new Set(metaActions.map((a) => a.digest))].sort();
-    if (want.length !== got.length || want.some((d, i) => d !== got[i])) {
-      throw Object.assign(bad(`reconfirmOf: the actions / params differ from card ${reconfirmOf}'s (digests must be the same set) — pass the original actions with identical params, or prepare a new card without reconfirmOf`), { code: 'digest_mismatch' });
+    // The re-confirmation asks about exactly the original card's actions:
+    // same connection, action and params digest, each as many times as on
+    // the original (the same check the send runs, so the card is not refused there).
+    if (!sameConfirmActions(original.meta?.actions, metaActions)) {
+      throw Object.assign(bad(`reconfirmOf: the actions differ from card ${reconfirmOf}'s (each connection, action and params must be the same, each exactly as many times as on that card) — pass the original actions with identical params, or prepare a new card without reconfirmOf`), { code: 'digest_mismatch' });
     }
     const was = askedOfList(original)[0];
     if (requester && was && requester !== was) {
@@ -2054,13 +2054,37 @@ async function runConfirmPrepare() {
       .map(({ x, i }) => ({ digest: x.digest, params: paramsOf[i], where: `actions[${i}]` })));
     // A one-question form only the requester can answer (OPENM-1667): in a
     // group, the platform refuses anyone else's submit and the card stays open.
-    res.card = confirmCardTemplate(requester, metaActions, { operatorLine: res.operator.line, lang: cardLang, ...(original ? { reconfirm: { sentAt: original.askedAt } } : {}) });
+    // A re-confirmation card repeats the original card's title, summary and
+    // body (OPENM-1668 #6): the Agent sends them as returned, and the send
+    // refuses changed blocks (confirmCardProblem). An original recorded before
+    // its body was kept gets one block per action summary instead.
+    const body = original ? reconfirmBody(original) : null;
+    res.card = confirmCardTemplate(requester, metaActions, {
+      operatorLine: res.operator.line,
+      lang: cardLang,
+      ...(original ? {
+        reconfirm: {
+          sentAt: original.askedAt, card: original.cardMessageId, title: original.title, summary: body.summary, blocks: body.blocks,
+        },
+      } : {}),
+    });
     res.meta = res.card.meta;
     const answer = res.card.fields[0].options[CONFIRM_OPTION_INDEX].label;
-    res.instruction = 'Send ONE [CARD] with this kind / askedOf / answerers (the requester) / fields / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
-      + `The card's summary is prefilled with the operator line ${JSON.stringify(res.operator.line)}: keep it verbatim (you may add text after it); a card without it is refused. `
-      + `Then end the turn; after the requester submits ${answer} (whenever that is), run conn.confirm_actions {"card":"<card message id>"} and call conn.invoke for each action with confirmation=<card message id> and EXACTLY the params it returns.`;
-    if (original) res.reconfirm_of = { card: String(original.cardMessageId), sent_at: original.askedAt };
+    const then = `Then end the turn; after the requester submits ${answer} (whenever that is), run conn.confirm_actions {"card":"<card message id>"} and call conn.invoke for each action with confirmation=<card message id> and EXACTLY the params it returns.`;
+    if (original) {
+      res.instruction = 'Send ONE [CARD] with this card exactly as returned: kind / title / summary / blocks / askedOf / answerers / fields / meta. '
+        + 'The title, summary and blocks are the original card\'s: do not add, drop or change a block, do not rewrite the title or summary, and do not re-read the current state (stock, price, …) into the card; a card whose title, summary or blocks differ is refused. '
+        + (body.stored ? '' : `${RECONFIRM_FALLBACK_TEXT[body.reason]} `)
+        + then;
+      res.reconfirm_of = {
+        card: String(original.cardMessageId), sent_at: original.askedAt,
+        body: body.stored ? 'original' : 'rebuilt_from_actions', ...(body.stored ? {} : { reason: body.reason }),
+      };
+    } else {
+      res.instruction = 'Send ONE [CARD] with this kind / askedOf / answerers (the requester) / fields / meta exactly, plus a title, summary and blocks listing each action in plain words (one quote block for any outside effect such as an email to a customer). '
+        + `The card's summary is prefilled with the operator line ${JSON.stringify(res.operator.line)}: keep it verbatim (you may add text after it); a card without it is refused. `
+        + then;
+    }
     if (refused.length) {
       res.params_not_stored = refused;
       res.warning = [res.warning, `params of ${refused.length} action(s) look like they carry a credential (${refused.map((r) => r.path).join(', ')}) and were NOT stored on this host: after the tap re-supply exactly the same params yourself.`].filter(Boolean).join(' ');
