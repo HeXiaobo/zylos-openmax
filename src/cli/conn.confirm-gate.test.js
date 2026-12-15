@@ -608,6 +608,87 @@ test('card tapped 3 days later → stale; confirm_actions returns the original p
   });
 });
 
+test('lang: an English card (question, options, operator line) confirms / cancels by option; old Chinese default unchanged; English re-confirmation card', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  await withServer(async (url, seen) => {
+    const prepare = async (extra) => {
+      const r = await runConn(home, 'conn.confirm_prepare', {
+        requesterMemberId: 'u-req', actions: [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: 'write A1' }], ...extra,
+      }, url);
+      assert.equal(r.code, 0, r.stderr);
+      return JSON.parse(r.stdout);
+    };
+    const prep = await prepare({ lang: 'en-US' });
+    assert.equal(prep.lang, 'en');
+    assert.deepEqual(prep.card.fields, [{
+      key: 'confirm', label: 'Run the actions above?', required: true, allow_other: false,
+      options: [{ label: 'Confirm' }, { label: 'Cancel' }],
+    }]);
+    assert.match(prep.card.summary, /^Operator: /);
+    assert.equal(prep.operator.line, prep.card.summary);
+    assert.equal(prep.card.meta.lang, 'en');
+    assert.deepEqual(prep.card.meta, prep.meta);
+    assert.match(prep.instruction, /submits Confirm/);
+    assert.equal(prep.warning, undefined);
+
+    // Cancel (second option) → nothing runs.
+    recordCard(home, 'm-en-no', prep.card, { askedAt: minAgo(2), tapAt: minAgo(1), option: 'opt_2' });
+    const rc = await runConn(home, 'conn.invoke', { ...WRITE, confirmation: 'm-en-no', requesterMemberId: 'u-req' }, url);
+    assert.equal(lastJsonLine(rc.stderr).reason, 'not_confirmed');
+    // Changed params → the re-confirm text in the card's language.
+    recordCard(home, 'm-en', prep.card, { askedAt: minAgo(2), tapAt: minAgo(1) });
+    const rm = await runConn(home, 'conn.invoke', { ...WRITE, params: { range: 'A1', values: [[999]] }, confirmation: 'm-en', requesterMemberId: 'u-req' }, url);
+    const em = lastJsonLine(rm.stderr);
+    assert.equal(em.reason, 'digest_mismatch');
+    assert.equal(em.user_message, 'The parameters differ from what you confirmed, so please confirm again.');
+    assert.equal(executes(seen).length, 0);
+    // Confirm (first option) → runs.
+    const ok = await runConn(home, 'conn.invoke', { ...WRITE, confirmation: 'm-en', requesterMemberId: 'u-req' }, url);
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.equal(executes(seen).length, 1);
+
+    // A stale tap on an English card → the re-confirmation card keeps English without lang.
+    recordCard(home, 'm-en-old', prep.card, { askedAt: minAgo(90), tapAt: minAgo(1) });
+    const re = JSON.parse((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-en-old' }, url)).stdout);
+    assert.deepEqual(re.card.fields[0].options, [{ label: 'Continue' }, { label: 'Cancel' }]);
+    assert.equal(re.card.fields[0].label, 'Sent more than 30 minutes ago. Still run the actions below?');
+    assert.match(re.card.fields[0].description, /^Sent: \d{4}-\d{2}-\d{2} /);
+    assert.match(re.instruction, /submits Continue/);
+    // ...or the language asked for.
+    const reDe = JSON.parse((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-en-old', lang: 'de' }, url)).stdout);
+    assert.deepEqual(reDe.card.fields[0].options, [{ label: 'Fortfahren' }, { label: 'Abbrechen' }]);
+
+    // No lang → the Chinese card exactly as before; an unknown lang → Chinese plus a warning.
+    const zh = await prepare({});
+    assert.equal(zh.lang, 'zh');
+    assert.equal(zh.card.fields[0].label, '是否执行以上操作？');
+    assert.deepEqual(zh.card.fields[0].options, [{ label: '确认执行' }, { label: '取消' }]);
+    assert.match(zh.card.summary, /^操作人：/);
+    assert.deepEqual(zh.card.meta, zh.meta);
+    assert.equal(zh.card.meta.lang, undefined, 'no lang → no meta.lang, the card as before');
+    const xx = await prepare({ lang: 'tlh' });
+    assert.deepEqual(xx.card.fields[0].options, [{ label: '确认执行' }, { label: '取消' }]);
+    assert.match(xx.warning, /lang "tlh" is not one of/);
+    assert.equal(xx.card.meta.lang, undefined);
+    const bad = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', lang: 7, actions: [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: 'x' }] }, url);
+    assert.equal(bad.code, 1);
+    assert.match(bad.stderr, /lang must be a language tag/);
+  });
+});
+
+test('lang: without lang the requester\'s interface language (member locale) is used; lang overrides it', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  const actions = [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: 'x' }];
+  await withServer(async (url) => {
+    const de = JSON.parse((await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions }, url)).stdout);
+    assert.equal(de.lang, 'de');
+    assert.deepEqual(de.card.fields[0].options, [{ label: 'Ausführen' }, { label: 'Abbrechen' }]);
+    assert.equal(de.operator.line, 'Ausgeführt von: Lena');
+    const en = JSON.parse((await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions, lang: 'en' }, url)).stdout);
+    assert.deepEqual(en.card.fields[0].options, [{ label: 'Confirm' }, { label: 'Cancel' }]);
+  }, { routes: { '/members/u-req': { display_name: 'Lena', locale: 'de-DE' } } });
+});
+
 test('reconfirmOf: only for a stale confirm that is not used up; passed actions must carry the original digests', async () => {
   const home = setupHome({ confirm: ALL_ON });
   await withServer(async (url) => {

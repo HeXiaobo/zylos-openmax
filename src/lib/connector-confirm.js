@@ -95,15 +95,141 @@ export const EXTERNAL_IM_CHANNELS = Object.freeze([
   'zalo', 'line', 'ms-teams',
 ]);
 
-/** The two options of a confirmation card, in this order: index 0 confirms. */
-export const CONFIRM_OPTIONS = Object.freeze(['确认执行', '取消']);
+/**
+ * The fixed wording of the confirmation card in each interface language
+ * (TikTok 7708 review: the main flow must be in the seller's language). The
+ * Agent passes the requester's language to conn.confirm_prepare as `lang`;
+ * none or an unknown one keeps Chinese (the wording before languages).
+ * Display text only: the gate decides by the chosen option's index / id
+ * (index 0 confirms), never by its text.
+ */
+const CONFIRM_TEXTS = Object.freeze({
+  zh: {
+    question: '是否执行以上操作？', confirm: '确认执行', cancel: '取消', proceed: '继续执行',
+    reconfirm: (when) => `这张卡发出已超过 30 分钟（发出时间 ${when}），是否仍按以下内容执行？`,
+    operator: '操作人：', mismatch: '参数和你确认的不一致，需要重新确认',
+  },
+  en: {
+    question: 'Run the actions above?', confirm: 'Confirm', cancel: 'Cancel', proceed: 'Continue',
+    reconfirm: 'Sent more than 30 minutes ago. Still run the actions below?', sent: (when) => `Sent: ${when}`,
+    operator: 'Operator: ', mismatch: 'The parameters differ from what you confirmed, so please confirm again.',
+  },
+  id: {
+    question: 'Jalankan tindakan di atas?', confirm: 'Konfirmasi', cancel: 'Batal', proceed: 'Lanjutkan',
+    reconfirm: 'Dikirim lebih dari 30 menit lalu. Tetap jalankan tindakan berikut?', sent: (when) => `Dikirim: ${when}`,
+    operator: 'Pelaksana: ', mismatch: 'Parameter berbeda dari yang Anda konfirmasi, harap konfirmasi ulang.',
+  },
+  vi: {
+    question: 'Thực hiện các thao tác trên?', confirm: 'Xác nhận', cancel: 'Hủy', proceed: 'Tiếp tục',
+    reconfirm: 'Đã gửi hơn 30 phút trước. Vẫn thực hiện các thao tác dưới đây?', sent: (when) => `Gửi lúc: ${when}`,
+    operator: 'Người thực hiện: ', mismatch: 'Tham số khác với nội dung bạn đã xác nhận, vui lòng xác nhận lại.',
+  },
+  th: {
+    question: 'ดำเนินการตามรายการข้างต้นหรือไม่?', confirm: 'ยืนยัน', cancel: 'ยกเลิก', proceed: 'ดำเนินการต่อ',
+    reconfirm: 'ส่งมาเกิน 30 นาทีแล้ว ยังต้องการดำเนินการตามรายการด้านล่างหรือไม่?', sent: (when) => `ส่งเมื่อ: ${when}`,
+    operator: 'ผู้ดำเนินการ: ', mismatch: 'พารามิเตอร์ไม่ตรงกับที่คุณยืนยันไว้ กรุณายืนยันอีกครั้ง',
+  },
+  de: {
+    question: 'Die obigen Aktionen ausführen?', confirm: 'Ausführen', cancel: 'Abbrechen', proceed: 'Fortfahren',
+    reconfirm: 'Vor über 30 Minuten gesendet. Die folgenden Aktionen trotzdem ausführen?', sent: (when) => `Gesendet: ${when}`,
+    operator: 'Ausgeführt von: ', mismatch: 'Die Parameter weichen von Ihrer Bestätigung ab. Bitte bestätigen Sie erneut.',
+  },
+  fr: {
+    question: 'Exécuter les actions ci-dessus ?', confirm: 'Confirmer', cancel: 'Annuler', proceed: 'Continuer',
+    reconfirm: 'Envoyée il y a plus de 30 min. Exécuter quand même les actions ci-dessous ?', sent: (when) => `Envoi : ${when}`,
+    operator: 'Opérateur : ', mismatch: 'Les paramètres diffèrent de ce que vous avez confirmé. Veuillez confirmer à nouveau.',
+  },
+  nl: {
+    question: 'De bovenstaande acties uitvoeren?', confirm: 'Bevestigen', cancel: 'Annuleren', proceed: 'Doorgaan',
+    reconfirm: 'Meer dan 30 minuten geleden verzonden. Onderstaande acties toch uitvoeren?', sent: (when) => `Verzonden: ${when}`,
+    operator: 'Uitgevoerd door: ', mismatch: 'De parameters wijken af van wat u hebt bevestigd. Bevestig opnieuw.',
+  },
+  es: {
+    question: '¿Ejecutar las acciones anteriores?', confirm: 'Confirmar', cancel: 'Cancelar', proceed: 'Continuar',
+    reconfirm: 'Enviada hace más de 30 minutos. ¿Ejecutar igualmente las acciones siguientes?', sent: (when) => `Envío: ${when}`,
+    operator: 'Operador: ', mismatch: 'Los parámetros no coinciden con lo que confirmaste. Vuelve a confirmar.',
+  },
+  it: {
+    question: 'Eseguire le azioni sopra indicate?', confirm: 'Conferma', cancel: 'Annulla', proceed: 'Continua',
+    reconfirm: 'Inviata più di 30 minuti fa. Eseguire comunque le azioni seguenti?', sent: (when) => `Invio: ${when}`,
+    operator: 'Operatore: ', mismatch: 'I parametri non corrispondono a quanto hai confermato. Conferma di nuovo.',
+  },
+  'pt-PT': {
+    question: 'Executar as ações acima?', confirm: 'Confirmar', cancel: 'Cancelar', proceed: 'Continuar',
+    reconfirm: 'Enviado há mais de 30 minutos. Executar mesmo assim as ações abaixo?', sent: (when) => `Envio: ${when}`,
+    operator: 'Operador: ', mismatch: 'Os parâmetros não correspondem ao que confirmou. Confirme novamente.',
+  },
+  'pt-BR': {
+    question: 'Executar as ações acima?', confirm: 'Confirmar', cancel: 'Cancelar', proceed: 'Continuar',
+    reconfirm: 'Enviado há mais de 30 minutos. Executar mesmo assim as ações abaixo?', sent: (when) => `Envio: ${when}`,
+    operator: 'Operador: ', mismatch: 'Os parâmetros não correspondem ao que você confirmou. Confirme novamente.',
+  },
+  pl: {
+    question: 'Wykonać powyższe działania?', confirm: 'Potwierdź', cancel: 'Anuluj', proceed: 'Kontynuuj',
+    reconfirm: 'Wysłano ponad 30 minut temu. Czy mimo to wykonać poniższe działania?', sent: (when) => `Wysłano: ${when}`,
+    operator: 'Wykonawca: ', mismatch: 'Parametry różnią się od potwierdzonych. Potwierdź ponownie.',
+  },
+  cs: {
+    question: 'Provést výše uvedené akce?', confirm: 'Potvrdit', cancel: 'Zrušit', proceed: 'Pokračovat',
+    reconfirm: 'Odesláno před více než 30 minutami. Přesto provést níže uvedené akce?', sent: (when) => `Odesláno: ${when}`,
+    operator: 'Provádí: ', mismatch: 'Parametry se liší od toho, co jste potvrdili. Potvrďte prosím znovu.',
+  },
+  hu: {
+    question: 'Végrehajtja a fenti műveleteket?', confirm: 'Végrehajtás', cancel: 'Mégse', proceed: 'Folytatás',
+    reconfirm: 'Több mint 30 perce küldték. Mégis végrehajtja az alábbi műveleteket?', sent: (when) => `Elküldve: ${when}`,
+    operator: 'Végrehajtó: ', mismatch: 'A paraméterek eltérnek attól, amit jóváhagyott. Kérjük, erősítse meg újra.',
+  },
+  el: {
+    question: 'Εκτέλεση των παραπάνω ενεργειών;', confirm: 'Επιβεβαίωση', cancel: 'Ακύρωση', proceed: 'Συνέχεια',
+    reconfirm: 'Στάλθηκε πριν από πάνω από 30 λεπτά. Να εκτελεστούν οι παρακάτω ενέργειες;', sent: (when) => `Αποστολή: ${when}`,
+    operator: 'Χειριστής: ', mismatch: 'Οι παράμετροι διαφέρουν από αυτές που επιβεβαιώσατε. Επιβεβαιώστε ξανά.',
+  },
+  ja: {
+    question: '上記の操作を実行しますか？', confirm: '実行する', cancel: 'キャンセル', proceed: '続行する',
+    reconfirm: 'このカードは送信から 30 分以上経過しています。以下の内容で実行しますか？', sent: (when) => `送信日時：${when}`,
+    operator: '操作者：', mismatch: 'パラメータが確認した内容と一致しません。もう一度確認してください。',
+  },
+});
+
+/** The card's default language: Chinese, the wording every card had before `lang`. */
+export const CONFIRM_DEFAULT_LANG = 'zh';
+/** The languages the card's fixed wording is available in. */
+export const CONFIRM_LANGS = Object.freeze(Object.keys(CONFIRM_TEXTS));
+
+/**
+ * The card language for a requested `lang` (a BCP 47-ish tag such as en,
+ * en-US, pt_BR, zh-Hans), or null when it is not one of CONFIRM_LANGS.
+ * A bare `pt` is European Portuguese.
+ */
+export function confirmLang(lang) {
+  if (typeof lang !== 'string') return null;
+  const tag = lang.trim().replace(/_/g, '-').toLowerCase();
+  if (!tag) return null;
+  const exact = CONFIRM_LANGS.find((l) => l.toLowerCase() === tag);
+  if (exact) return exact;
+  const base = tag.split('-')[0];
+  if (base === 'pt') return tag === 'pt-br' ? 'pt-BR' : 'pt-PT';
+  return CONFIRM_LANGS.includes(base) ? base : null;
+}
+
+/** The fixed wording for `lang`, falling back to Chinese. */
+export function confirmTexts(lang) {
+  return CONFIRM_TEXTS[confirmLang(lang) || CONFIRM_DEFAULT_LANG];
+}
+
+/** The two options of a confirmation card, in this order: index 0 confirms (Chinese; see confirmTexts). */
+export const CONFIRM_OPTIONS = Object.freeze([CONFIRM_TEXTS.zh.confirm, CONFIRM_TEXTS.zh.cancel]);
 /**
  * The options of a re-confirmation card (OPENM-1668 Q4: a card tapped more
  * than 30 minutes after it was sent is asked again). Same mechanism, same
  * order: index 0 confirms.
  */
-export const RECONFIRM_OPTIONS = Object.freeze(['继续执行', '取消']);
+export const RECONFIRM_OPTIONS = Object.freeze([CONFIRM_TEXTS.zh.proceed, CONFIRM_TEXTS.zh.cancel]);
 export const CONFIRM_OPTION_INDEX = 0;
+
+/** Every option pair a card may carry: [confirm, cancel] and [continue, cancel] in each language. */
+const CONFIRM_OPTION_SETS = Object.freeze(Object.values(CONFIRM_TEXTS)
+  .flatMap((t) => [[t.confirm, t.cancel], [t.proceed, t.cancel]]));
 
 /**
  * The confirmation card is a one-question form (OPENM-1667) whose
@@ -116,13 +242,27 @@ export const CONFIRM_OPTION_INDEX = 0;
  * The question's key and its fixed settings; its label is free text.
  */
 export const CONFIRM_FIELD_KEY = 'confirm';
-export const CONFIRM_FIELD_LABEL = '是否执行以上操作？';
+export const CONFIRM_FIELD_LABEL = CONFIRM_TEXTS.zh.question;
 
 /** The question of a re-confirmation card, naming when the original card was sent. */
-export function reconfirmFieldLabel(sentAt) {
-  const when = formatLocalTime(sentAt) || String(sentAt || '');
-  return `这张卡发出已超过 30 分钟（发出时间 ${when}），是否仍按以下内容执行？`;
+export function reconfirmFieldLabel(sentAt, lang) {
+  return reconfirmField(sentAt, lang).label;
 }
+
+// cws-comm caps a form field label at 80 characters (description 200, option
+// 64). Chinese keeps its one-line question with the send time, as before;
+// the other languages ask a shorter question and put the send time in the
+// field's description, so no label goes over the cap.
+function reconfirmField(sentAt, lang) {
+  const when = formatLocalTime(sentAt) || String(sentAt || '');
+  const t = confirmTexts(lang);
+  return typeof t.reconfirm === 'function'
+    ? { label: t.reconfirm(when) }
+    : { label: t.reconfirm, description: t.sent(when) };
+}
+
+/** cws-comm card_form.go limits (runes) the card's fixed wording must fit. */
+export const CARD_FORM_LIMITS = Object.freeze({ fieldLabel: 80, fieldDescription: 200, optionLabel: 64 });
 
 /**
  * The card conn.confirm_prepare returns for the Agent to send unchanged
@@ -131,7 +271,9 @@ export function reconfirmFieldLabel(sentAt) {
  * re-confirmation card for a stale tap (OPENM-1668): the question names the
  * original card's send time and the options are 继续执行 / 取消.
  */
-export function confirmCardTemplate(requesterMemberId, metaActions, { reconfirm, operatorLine } = {}) {
+export function confirmCardTemplate(requesterMemberId, metaActions, { reconfirm, operatorLine, lang } = {}) {
+  const t = confirmTexts(lang);
+  const cardLang = confirmLang(lang);
   return {
     kind: CONNECTOR_CONFIRM_KIND,
     ...(operatorLine ? { summary: operatorLine } : {}),
@@ -139,12 +281,14 @@ export function confirmCardTemplate(requesterMemberId, metaActions, { reconfirm,
     answerers: [requesterMemberId],
     fields: [{
       key: CONFIRM_FIELD_KEY,
-      label: reconfirm ? reconfirmFieldLabel(reconfirm.sentAt) : CONFIRM_FIELD_LABEL,
+      ...(reconfirm ? reconfirmField(reconfirm.sentAt, lang) : { label: t.question }),
       required: true,
       allow_other: false,
-      options: (reconfirm ? RECONFIRM_OPTIONS : CONFIRM_OPTIONS).map((label) => ({ label })),
+      options: (reconfirm ? [t.proceed, t.cancel] : [t.confirm, t.cancel]).map((label) => ({ label })),
     }],
-    meta: { actions: metaActions },
+    // meta.lang: the card's language, so later messages about it (digest
+    // mismatch, re-confirmation) use the same one.
+    meta: { actions: metaActions, ...(cardLang ? { lang: cardLang } : {}) },
   };
 }
 
@@ -153,15 +297,16 @@ export function confirmCardTemplate(requesterMemberId, metaActions, { reconfirm,
  * the card's summary (the receipt after execution names the operator too):
  * the requester's display name, or their member id when it is unknown.
  */
-export function confirmOperator(requesterMemberId, name) {
+export function confirmOperator(requesterMemberId, name, lang) {
   const id = String(requesterMemberId || '');
   const clean = operatorNameText(name);
   const shown = clean || id;
-  return { member_id: id, name: shown, line: `${CONFIRM_OPERATOR_PREFIX}${shown}` };
+  return { member_id: id, name: shown, line: `${confirmTexts(lang).operator}${shown}` };
 }
 
-/** The marker every connector.write_confirm card summary must carry. */
-export const CONFIRM_OPERATOR_PREFIX = '操作人：';
+/** The marker every connector.write_confirm card summary must carry (Chinese; any language's marker is accepted). */
+export const CONFIRM_OPERATOR_PREFIX = CONFIRM_TEXTS.zh.operator;
+const CONFIRM_OPERATOR_PREFIXES = Object.freeze([...new Set(Object.values(CONFIRM_TEXTS).map((t) => t.operator))]);
 const OPERATOR_NAME_MAX = 64;
 
 // A display name goes into the agent's instruction and the card summary: drop
@@ -174,7 +319,7 @@ function operatorNameText(name) {
 }
 
 /** What the agent tells the user when a card's parameters no longer match. */
-export const DIGEST_MISMATCH_USER_TEXT = '参数和你确认的不一致，需要重新确认';
+export const DIGEST_MISMATCH_USER_TEXT = CONFIRM_TEXTS.zh.mismatch;
 
 // ---------------------------------------------------------------------------
 //  Config: switch + scope
@@ -372,7 +517,8 @@ function optionLabel(o) {
  * well formed. `parsed` = { interactionType?, askedOf, meta, card }.
  *
  * It must be the form confirmCardTemplate builds: one required single-choice
- * question keyed `confirm`, options exactly 确认执行 / 取消, no "other", and
+ * question keyed `confirm`, options exactly 确认执行 / 取消 (or the same pair in
+ * another CONFIRM_LANGS language, or a re-confirmation pair), no "other", and
  * `answerers` exactly [the requester] — so the platform lets only the
  * requester answer (OPENM-1667).
  */
@@ -390,7 +536,7 @@ export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}
     return `answerers must be exactly ["${asked}"] (the requester, the same member as askedOf), so no one else can answer the card`;
   }
   if (card.group !== undefined) return 'must not carry `group`: a confirmation is one card';
-  if (typeof card.summary !== 'string' || !card.summary.includes(CONFIRM_OPERATOR_PREFIX)) {
+  if (typeof card.summary !== 'string' || !CONFIRM_OPERATOR_PREFIXES.some((p) => card.summary.includes(p))) {
     return `summary must name the operator with the line conn.confirm_prepare returns in \`operator.line\` ("${CONFIRM_OPERATOR_PREFIX}<name>")`;
   }
   const fields = Array.isArray(card.fields) ? card.fields : [];
@@ -407,8 +553,11 @@ export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}
   }
   const opts = Array.isArray(f.options) ? f.options : [];
   const sameOptions = (want) => opts.length === want.length && opts.every((o, i) => optionLabel(o) === want[i]);
-  if (!sameOptions(CONFIRM_OPTIONS) && !sameOptions(RECONFIRM_OPTIONS)) {
-    return `fields[0].options must be exactly ${JSON.stringify(CONFIRM_OPTIONS)} (or ${JSON.stringify(RECONFIRM_OPTIONS)} on a re-confirmation card) in this order (index 0 confirms)`;
+  if (!CONFIRM_OPTION_SETS.some(sameOptions)) {
+    return `fields[0].options must be exactly the two options conn.confirm_prepare returned, e.g. ${JSON.stringify(CONFIRM_OPTIONS)} (or ${JSON.stringify(RECONFIRM_OPTIONS)} on a re-confirmation card), in this order (index 0 confirms) — copy them unchanged`;
+  }
+  if (meta?.lang !== undefined && !CONFIRM_LANGS.includes(meta.lang)) {
+    return `meta.lang must be one of ${JSON.stringify(CONFIRM_LANGS)} — copy meta from conn.confirm_prepare unchanged`;
   }
   const actions = meta?.actions;
   if (!Array.isArray(actions) || actions.length === 0) {
@@ -432,20 +581,20 @@ export function confirmCardProblem({ interactionType, askedOf, meta, card } = {}
 const REQUIRED_HINT = 'This action changes data or sends a message outside (effect=%EFFECT%). Nothing was sent. '
   + 'Run conn.confirm_prepare for the action(s), send ONE confirmation card copied from its `card` (kind=connector.write_confirm, '
   + `askedOf and answerers = the requester, the one question with options ${JSON.stringify(CONFIRM_OPTIONS)}, meta.actions), end the turn, and after the requester `
-  + 'submits 确认执行 retry with confirmation=<card message id>. 先用 conn.confirm_prepare 生成确认卡，原样发给发起人（仅发起人可作答），发起人选「确认执行」并提交后带 confirmation=<卡编号> 重试。';
+  + 'submits the first option (确认执行, or the same in the card\'s language) retry with confirmation=<card message id>. 先用 conn.confirm_prepare 生成确认卡，原样发给发起人（仅发起人可作答），发起人选「确认执行」并提交后带 confirmation=<卡编号> 重试。';
 
 export const GATE_HINTS = Object.freeze({
   card_not_found: 'No local record of this confirmation card (not sent by this Agent, cleared, or pushed out). Send a new card. 找不到这张确认卡，请重新发卡确认。',
   wrong_kind: 'This card is not a connector write confirmation card and cannot authorize a connector write. 这张卡不是连接器写操作确认卡，不能用来授权。',
   not_answered: 'The requester has not confirmed yet. End the turn and wait for the interaction receipt; do not poll. 发起人还没确认，等回执唤醒后再调用，不要轮询。',
-  not_confirmed: 'The requester chose 取消. Do not execute; tell them it was cancelled (已取消（未确认）). 发起人选择了取消：不执行。',
+  not_confirmed: 'The requester chose cancel (取消 / Cancel / …). Do not execute; tell them it was cancelled (已取消（未确认）). 发起人选择了取消：不执行。',
   answerer_not_asked: 'The card was answered by someone other than the requester it was asked of; that does not count. If the card is still open, ask the requester to answer it; if it was closed by that answer (only an older quick-reply card can be), run conn.confirm_prepare again and send a new card. 作答的不是发起人，不算数；若卡片已因此关闭，请重新 conn.confirm_prepare 并发新卡。',
   not_requester: 'The card was asked of a different member than this task\'s requester. Send a new card asked of the requester. 确认卡的确认人不是本次任务的发起人，请给发起人重新发卡。',
   expired: 'The external-IM confirmation expired (the requester did not reply within 30 minutes of conn.confirm_prepare). Nothing was executed; tell the user (「已过期，未执行」) and prepare and ask again if it is still wanted. 外部 IM 确认已过期，未执行。',
-  stale_reconfirm_required: 'The requester tapped this card more than 30 minutes after it was sent, so its actions are not released as they are. Nothing was executed. Run conn.confirm_actions {"card":"<card id>"} for the original params, then conn.confirm_prepare {"reconfirmOf":"<card id>", "requesterMemberId":…} and send the re-confirmation card it returns (继续执行 / 取消); run the actions only after the requester taps 继续执行 on that new card. 这张卡发出超过 30 分钟才确认：原卡不放行，请用原参数发再确认卡（继续执行 / 取消），用户点「继续执行」后再执行。',
-  execution_window_expired: 'The requester confirmed in time, but more than 30 minutes have passed since they tapped 确认执行, so this confirmation can no longer run actions. Nothing was executed; tell the user (「确认后 30 分钟内未执行，已失效」) and send a new card if it is still wanted. 确认后超过 30 分钟未执行，确认已失效，需重新发卡确认。',
+  stale_reconfirm_required: 'The requester tapped this card more than 30 minutes after it was sent, so its actions are not released as they are. Nothing was executed. Run conn.confirm_actions {"card":"<card id>"} for the original params, then conn.confirm_prepare {"reconfirmOf":"<card id>", "requesterMemberId":…} and send the re-confirmation card it returns (继续执行 / 取消, or the same two in the card\'s language); run the actions only after the requester taps its first option (继续执行 / Continue / …) on that new card. 这张卡发出超过 30 分钟才确认：原卡不放行，请用原参数发再确认卡（继续执行 / 取消），用户点「继续执行」后再执行。',
+  execution_window_expired: 'The requester confirmed in time, but more than 30 minutes have passed since they tapped the confirm option (确认执行 / Confirm / …), so this confirmation can no longer run actions. Nothing was executed; tell the user (「确认后 30 分钟内未执行，已失效」) and send a new card if it is still wanted. 确认后超过 30 分钟未执行，确认已失效，需重新发卡确认。',
   action_not_listed: 'This call (app / action / connection / parameters) is not one of the actions listed on the card. Send a new card for it. 本次调用不在卡上列出的动作里，需要发新卡确认。',
-  digest_mismatch: `The parameters differ from what the requester confirmed. Do NOT change them silently: tell the user in plain words 「${DIGEST_MISMATCH_USER_TEXT}」 and send a new card built from the current parameters with conn.confirm_prepare.`,
+  digest_mismatch: `The parameters differ from what the requester confirmed. Do NOT change them silently: tell the user in plain words what \`user_message\` says (in the card's language; Chinese: 「${DIGEST_MISMATCH_USER_TEXT}」) and send a new card built from the current parameters with conn.confirm_prepare.`,
   already_used: 'This confirmation was already used for this action (or the whole card is used up); it cannot authorize again. 这张卡已用过，不能再次授权。',
   card_stopped: 'An earlier action on this card failed, so the remaining ones were stopped. Send a new card for them. 前一条失败后已停止；剩余操作需重新发卡确认。',
   external_malformed: 'An external-IM confirmation needs external:true with id (from conn.confirm_prepare with external:{channel, endpoint}), by (who confirmed), at (when) and text (their exact reply). 外部 IM 确认需带 conn.confirm_prepare 返回的 id，并写明确认人、时间和原话。',
@@ -457,7 +606,7 @@ export const GATE_HINTS = Object.freeze({
   confirmation_malformed: 'confirmation must be the card message id (string), {cardMessageId}, or {external:true, id, by, at, text}.',
 });
 
-export function gateError(code, reason, { effect, cardMessageId, irreversible = false } = {}) {
+export function gateError(code, reason, { effect, cardMessageId, irreversible = false, lang } = {}) {
   const hint = code === 'confirmation_required'
     ? REQUIRED_HINT.replace('%EFFECT%', effect || 'write')
     : GATE_HINTS[reason] || '';
@@ -472,7 +621,7 @@ export function gateError(code, reason, { effect, cardMessageId, irreversible = 
   return Object.assign(new Error(msg), {
     status: 403, code, ...(reason ? { reason } : {}), hint, sent: false, gate: true,
     ...(irreversible ? { irreversible: true } : {}),
-    ...(reason === 'digest_mismatch' ? { user_message: DIGEST_MISMATCH_USER_TEXT } : {}),
+    ...(reason === 'digest_mismatch' ? { user_message: confirmTexts(lang).mismatch } : {}),
   });
 }
 
@@ -541,7 +690,7 @@ export function checkConfirmation({
     return checkExternalConfirmation({ c, call, requesterMemberId, externalRows, now, file });
   }
   const cardMessageId = c.cardMessageId;
-  const fail = (reason) => gateError('confirmation_invalid', reason, { cardMessageId });
+  const fail = (reason, lang) => gateError('confirmation_invalid', reason, { cardMessageId, lang });
   return mutatePendingQuestions((records, changed) => {
     const r = records.find((x) => String(x.cardMessageId) === cardMessageId);
     if (!r) throw fail('card_not_found');
@@ -590,7 +739,7 @@ function consumeAction(r, call, now, fail) {
   const consumed = new Set(Array.isArray(r.consumed) ? r.consumed : []);
   const same = actions.map((a, i) => ({ a, i })).filter(({ a }) => a && matches(a, call));
   const exact = same.filter(({ a }) => String(a.digest) === String(call.digest));
-  if (exact.length === 0) throw fail(same.length ? 'digest_mismatch' : 'action_not_listed');
+  if (exact.length === 0) throw fail(same.length ? 'digest_mismatch' : 'action_not_listed', r.meta?.lang);
   const free = exact.find(({ i }) => !consumed.has(i));
   if (!free) throw fail('already_used');
   consumed.add(free.i);
@@ -750,7 +899,7 @@ export function findExternalReply(rows, record, text) {
  * conn.invoke then passes {external:true, id, by, at, text}.
  */
 export function createExternalConfirmRecord({
-  actions, requesterMemberId, channel, endpoint, requestRow, now = Date.now(), file = PENDING_QUESTIONS_PATH,
+  actions, requesterMemberId, channel, endpoint, requestRow, lang, now = Date.now(), file = PENDING_QUESTIONS_PATH,
 }) {
   if (!Array.isArray(actions) || actions.length === 0) throw new Error('external confirmation: actions are required');
   if (!nonEmptyString(requesterMemberId)) throw new Error('external confirmation: requesterMemberId is required');
@@ -780,7 +929,7 @@ export function createExternalConfirmRecord({
     requesterSender: reqMsg.sender,
     requestRowId: Number.isInteger(Number(requestRow.id)) ? Number(requestRow.id) : null,
     askedAt: new Date(now).toISOString(),
-    meta: { actions },
+    meta: { actions, ...(confirmLang(lang) ? { lang: confirmLang(lang) } : {}) },
     consumed: [],
   };
   mutatePendingQuestions((records, changed) => {
@@ -805,7 +954,7 @@ export function createExternalConfirmRecord({
  */
 function checkExternalConfirmation({ c, call, requesterMemberId, externalRows, now, file }) {
   const id = String(c.id);
-  const fail = (reason) => gateError('confirmation_invalid', reason, { cardMessageId: id });
+  const fail = (reason, lang) => gateError('confirmation_invalid', reason, { cardMessageId: id, lang });
   return mutatePendingQuestions((records, changed) => {
     const r = records.find((x) => String(x.cardMessageId) === id);
     if (!r) throw fail('external_not_found');
@@ -1014,7 +1163,7 @@ export function confirmActionsView(r, { now = Date.now(), paramsOf = () => undef
   if (answer === 'not_answered') {
     instruction = 'The requester has not answered this card yet. End the turn and wait for the receipt; do not poll.';
   } else if (answer === 'cancelled') {
-    instruction = 'The requester chose 取消. Do not execute; tell them it was cancelled.';
+    instruction = 'The requester chose cancel (the second option). Do not execute; tell them it was cancelled.';
   } else if (r.status === 'used' || r.status === 'stopped') {
     instruction = `This card is ${r.status}; it cannot authorize anything more. Send a new card if something is still wanted.`;
   } else if (stale) {
@@ -1022,8 +1171,8 @@ export function confirmActionsView(r, { now = Date.now(), paramsOf = () => undef
       + (allParams
         ? `Run conn.confirm_prepare {"reconfirmOf":"${out.card}","requesterMemberId":"${out.requesterMemberId}"} (it rebuilds the same actions and params, same digests) `
         : 'Run conn.confirm_prepare with these same actions and their original params (same digests; actions without stored params must be re-supplied identically) plus "reconfirmOf":"' + out.card + '" ')
-      + 'and send the re-confirmation card it returns unchanged (question 「这张卡发出已超过 30 分钟（发出时间 …），是否仍按以下内容执行？」, options 继续执行 / 取消, the action list in the card body). '
-      + 'After the requester taps 继续执行 on the NEW card, run conn.invoke with confirmation=<new card id> and these params; 取消 → do nothing.';
+      + 'and send the re-confirmation card it returns unchanged (question 「这张卡发出已超过 30 分钟（发出时间 …），是否仍按以下内容执行？」, options 继续执行 / 取消 — or the same in the original card\'s language — the action list in the card body). '
+      + 'After the requester taps the first option (继续执行 / Continue / …) on the NEW card, run conn.invoke with confirmation=<new card id> and these params; the second option (取消 / Cancel / …) → do nothing.';
   } else {
     instruction = `Run conn.invoke for each action not yet used with confirmation="${out.card}", requesterMemberId, and EXACTLY the params listed here, within 30 minutes of the tap.`
       + (allParams ? '' : ' Actions with params_available:false have no stored params (an older card or credential-bearing params): re-supply exactly the params you prepared, or the gate rejects them (digest_mismatch).');

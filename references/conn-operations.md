@@ -1368,7 +1368,15 @@ New `conn.invoke` params:
 ### The flow
 
 1. **Prepare.** Run
-   `conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId}`.
+   `conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang?}`.
+   `lang` (the requester's language: zh, en, id, vi, th, de, fr, nl, es, it,
+   pt-PT, pt-BR, pl, cs, hu, el, ja; region tags like en-US are accepted)
+   sets the card's fixed question, options and operator line. Without it:
+   the original card's language for `reconfirmOf`, else the requester's
+   interface language (cws-core member `locale`), else Chinese; an unknown
+   `lang` → the same fallback plus a `warning`. The answer `lang` says which
+   was used. The gate decides by the chosen option (the first one
+   confirms), never by its wording.
    `requesterMemberId` is required when any action needs confirmation
    (else 400 `requester_missing`, no card).
    It resolves each connection (several connections for one app → 400 with
@@ -1391,10 +1399,11 @@ New `conn.invoke` params:
    It also returns `operator` `{member_id, name, line}`: who performs the
    actions (the requester; display name from `GET /members/{id}`, else the
    member id; on external IM the chat sender name). `line` is
-   `操作人：<name>` (control characters removed, name capped at 64
-   characters). The card's `summary` comes prefilled with that line: keep it
+   `操作人：<name>` (or the same label in `lang`, e.g. `Operator: <name>`;
+   control characters removed, name capped at 64 characters). The card's `summary` comes prefilled with that line: keep it
    verbatim (text may follow it). A `connector.write_confirm` card whose
-   `summary` lacks `操作人：` is refused before it is posted. On external IM
+   `summary` lacks the operator label (`操作人：` or its `lang` form) is
+   refused before it is posted. On external IM
    (no card) state the same line in the chat.
    The params of the actions that need confirmation are stored on this host
    by digest, in ONE place: `confirm-params.json` beside
@@ -1634,7 +1643,7 @@ in plain words; never show codes.
 | `… / expired` | external-IM confirmation only: no accepted reply within 30 minutes of the prepare → 「已过期，未执行」, prepare and ask again if still wanted |
 | `… / execution_window_expired` | confirmed in time, but this call came more than 30 minutes after the tap → 「确认后 30 分钟内未执行，已失效」, new card if still wanted |
 | `… / action_not_listed` | app / action / connection not on the card → new card |
-| `… / digest_mismatch` | params differ from what was confirmed → send `user_message` 「参数和你确认的不一致，需要重新确认」 and a new card; never adjust params silently |
+| `… / digest_mismatch` | params differ from what was confirmed → send `user_message` (「参数和你确认的不一致，需要重新确认」, in the card's language) and a new card; never adjust params silently |
 | `… / already_used` | this action (or the whole card) was already used |
 | `… / card_stopped` | an earlier action on the card failed → new card for the rest |
 
