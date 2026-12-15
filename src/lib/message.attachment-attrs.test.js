@@ -129,7 +129,7 @@ test('#220 senderText normalizes without escaping (for the quote block, escaped 
 
 test('#220 an artifact id outside the safe format is not fetched (fail closed)', async () => {
   assert.equal(isSafeArtifactId('01a0475b-5512-772a-b343-ea6265f312cc'), true);
-  for (const id of ['../x', 'a/b', 'a b', 'a ---- image_ x', '', 'x'.repeat(129), 7, null]) {
+  for (const id of ['../x', 'a/b', 'a b', 'a.b', '..', 'a%2fb', 'a ---- image_ x', '', 'x'.repeat(129), 7, null]) {
     assert.equal(isSafeArtifactId(id), false, String(id));
   }
   let called = 0;

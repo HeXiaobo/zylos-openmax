@@ -40,4 +40,9 @@ test('comm-bridge downloads both own and quoted attachments by id in the receivi
   assert.ok(handlerStart > 0);
   assert.ok(src.indexOf('collectInboundMedia(orgConfig') > handlerStart);
   assert.ok(src.indexOf('downloadInboundAttachment(orgConfig') > handlerStart);
+  // #220: the quoted attachment's sender-written name goes through senderText
+  // in both places it is written (the [kind: name] label and name="…").
+  assert.match(src, /a\?\.file_name \? ': ' \+ senderText\(a\.file_name\)/);
+  assert.match(src, /if \(qOrigName\) qText \+= ` name="\$\{senderText\(qOrigName\)\}"`;/);
+  assert.doesNotMatch(src, /': ' \+ a\.file_name\b|name="\$\{qOrigName\}"/);
 });
