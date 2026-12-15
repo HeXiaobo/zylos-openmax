@@ -1,0 +1,290 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  registerSkillTurn, readSkillTurn, writeSkillTurn, advanceScan, finalizeScan, resolveTurnOutcome, planFirstReply,
+  followable, CONTEXT_LOOKBACK_BYTES,
+} from './skills-used.js';
+import { encodeProjectDir } from './collector.js';
+import { createRunStore } from './run-store.js';
+
+// OPENM-1396, PRD v0.3.43 §6.5 (Mia 12-15): a picked skill loaded in an
+// earlier turn of the same session may be answered from context without a
+// new load. Per picked skill: loaded earlier + used → listed; loaded earlier +
+// not used → 已指定 (skill_in_context); not loaded + not used → 没用到
+// (complete); not loaded + used → listed.
+
+const S = '781396000000000101';
+const S2 = '781396000000000102';
+const CONV = 'cv-dm-ctx';
+const ORG = 'org-ctx';
+const AGENT = 'agent-member-ctx';
+const WEATHER = 'sk_mkt_weather_7';
+const FAQ = 'local:openmax-product-faq';
+
+function makeHost() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-ctx-'));
+  const zylosDir = path.join(home, 'zylos');
+  const skills = path.join(zylosDir, '.claude/skills');
+  const mk = (dir, name, extra = {}) => {
+    fs.mkdirSync(path.join(skills, dir), { recursive: true });
+    fs.writeFileSync(path.join(skills, dir, 'SKILL.md'), `---\nname: ${name}\n---\n# ${name}\n`);
+    for (const [f, c] of Object.entries(extra)) fs.writeFileSync(path.join(skills, dir, f), c);
+  };
+  mk('market--weather', '天气查询', { '.market-managed': JSON.stringify({ skill_id: WEATHER }) });
+  mk('openmax-product-faq', 'openmax-product-faq');
+  mk('weekly-report', 'weekly-report');
+  fs.mkdirSync(path.join(zylosDir, '.zylos'), { recursive: true });
+  fs.writeFileSync(path.join(zylosDir, '.zylos/config.json'), JSON.stringify({ runtime: 'claude' }));
+  const projDir = path.join(home, '.claude/projects', encodeProjectDir(fs.realpathSync(zylosDir)));
+  fs.mkdirSync(projDir, { recursive: true });
+  return { home, zylosDir, projDir, stateDir: path.join(home, 'state'), runsDir: path.join(home, 'runs') };
+}
+
+let clock = Date.parse('2026-12-15T08:26:00.000Z');
+const ts = () => new Date((clock += 1000)).toISOString();
+
+function inbound(id = S) {
+  return `[OPENMAX DM]\n<message-context conversation-id="${CONV}" source-message-id="${id}"/>\n<current-message>\n知予 said: 今天上海天气\n</current-message>\n---- reply via: node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "openmax" "${CONV}|type:dm|msg:${id}"`;
+}
+const userRec = (content, extra = {}) => ({ type: 'user', timestamp: ts(), uuid: `u${clock}`, message: { content }, ...extra });
+const toolRec = (name, input, extra = {}) => ({ type: 'assistant', timestamp: ts(), uuid: `a${clock}`, message: { content: [{ type: 'tool_use', id: `toolu_${clock}`, name, input }] }, ...extra });
+const skillRec = (skill, extra) => toolRec('Skill', { skill }, extra);
+const sendRec = (id = S) => toolRec('Bash', { command: `node c4-send.js "openmax" "${CONV}|type:dm|msg:${id}" "晴"` });
+const turnEnd = () => ({ type: 'system', subtype: 'turn_duration', timestamp: ts() });
+const queued = (prompt) => ({ type: 'attachment', timestamp: ts(), uuid: `q${clock}`, attachment: { type: 'queued_command', commandMode: 'prompt', prompt } });
+// Claude Code 2.1.280's compaction records (shape from this host's logs; ids made up).
+const compactBoundary = () => ({
+  type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', isMeta: false, timestamp: ts(), uuid: `c${clock}`,
+  level: 'info', compactMetadata: { trigger: 'auto', preTokens: 167818, postTokens: 13976 },
+});
+const compactSummary = () => userRec('This session is being continued from a previous conversation that ran out of context. …', { isCompactSummary: true, isVisibleInTranscriptOnly: true });
+const line = (r) => `${typeof r === 'string' ? r : JSON.stringify(r)}\n`;
+const LOG = 'sess-ctx.jsonl';
+
+function appendLog(host, records, name = LOG) {
+  const p = path.join(host.projDir, name);
+  fs.appendFileSync(p, records.flat().map(line).join(''));
+  return p;
+}
+
+function register(host, { id = S, selected = [WEATHER] } = {}) {
+  return registerSkillTurn({
+    sourceMessageId: id, conversationId: CONV, orgId: ORG, memberId: AGENT, selectedSkillIds: selected,
+    dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir, now: clock,
+  });
+}
+
+function advance(host, id = S, extra = {}) {
+  const reg = readSkillTurn(id, { dir: host.stateDir });
+  const r = advanceScan(reg, { dir: host.stateDir, homeDir: host.home, zylosDir: host.zylosDir, now: clock, ...extra });
+  writeSkillTurn(reg, { dir: host.stateDir });
+  return { reg, ...r };
+}
+
+const outcomeOf = (host, reg) => finalizeScan(reg, { runStore: createRunStore({ dir: host.runsDir }) });
+
+/** Earlier turns (`before`), then register and write this turn; scan to its end. */
+function turnAfter(host, before, records, { selected = [WEATHER] } = {}) {
+  appendLog(host, before);
+  assert.equal(register(host, { selected }), true);
+  appendLog(host, records);
+  const { reg, ended } = advance(host);
+  assert.equal(ended, true, 'turn ended');
+  return { reg, out: outcomeOf(host, reg) };
+}
+
+const EARLIER_WEATHER = [userRec('16:26 上海天气?'), skillRec('天气查询'), turnEnd()];
+const COMPLETE_NONE = { complete: true, skillIds: [], reasons: [] };
+const IN_CONTEXT = { complete: false, skillIds: [], reasons: ['skill_in_context'] };
+
+test('case 1: loaded in an earlier turn and used again this turn → listed, complete', () => {
+  const host = makeHost();
+  const { out } = turnAfter(host, EARLIER_WEATHER, [userRec(inbound()), skillRec('天气查询'), sendRec(), turnEnd()]);
+  assert.deepEqual(out, { complete: true, skillIds: [WEATHER], reasons: [] });
+});
+
+test('case 2: loaded in an earlier turn, answered from context (no new load) → 已指定 (skill_in_context), no ids', () => {
+  const host = makeHost();
+  const { reg, out } = turnAfter(host, EARLIER_WEATHER, [userRec(inbound()), sendRec(), turnEnd()]);
+  assert.deepEqual(out, IN_CONTEXT);
+  assert.deepEqual(reg.scan.ctx, { status: 'whole', loaded: [WEATHER] });
+  // An earlier SKILL.md read is a load too (the topic's openmax-product-faq case).
+  const host2 = makeHost();
+  const readFaq = toolRec('Read', { file_path: path.join(host2.zylosDir, '.claude/skills/openmax-product-faq/SKILL.md') });
+  assert.deepEqual(turnAfter(host2, [userRec('积分怎么算'), readFaq, turnEnd()], [userRec(inbound()), sendRec(), turnEnd()], { selected: [FAQ] }).out, IN_CONTEXT);
+});
+
+test('case 3: not loaded earlier, not used → 没用到 stays complete with no ids', () => {
+  const host = makeHost();
+  // An earlier turn used another skill only.
+  const { reg, out } = turnAfter(host, [userRec('周报'), skillRec('weekly-report'), turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
+  assert.deepEqual(out, COMPLETE_NONE);
+  assert.deepEqual(reg.scan.ctx, { status: 'whole', loaded: ['local:weekly-report'] });
+});
+
+test('case 4: not loaded earlier, used this turn → listed, complete; no look-back is read when every pick was used', () => {
+  const host = makeHost();
+  const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), skillRec('天气查询'), turnEnd()]);
+  assert.deepEqual(out, { complete: true, skillIds: [WEATHER], reasons: [] });
+  assert.deepEqual(reg.scan.ctx, { status: 'skipped' });
+});
+
+test('mixed picks: one in context and unused makes the whole turn 已指定; an unpicked skill loaded earlier does not matter', () => {
+  const host = makeHost();
+  assert.deepEqual(turnAfter(host, EARLIER_WEATHER, [userRec(inbound()), skillRec('openmax-product-faq'), turnEnd()], { selected: [WEATHER, FAQ] }).out, IN_CONTEXT);
+  const host2 = makeHost();
+  assert.deepEqual(turnAfter(host2, EARLIER_WEATHER, [userRec(inbound()), sendRec(), turnEnd()], { selected: [FAQ] }).out, COMPLETE_NONE);
+});
+
+test('a load inside a subagent (sidechain record) earlier is not the main session\'s context', () => {
+  const host = makeHost();
+  const { out } = turnAfter(host, [userRec('x'), skillRec('天气查询', { isSidechain: true }), turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
+  assert.deepEqual(out, COMPLETE_NONE);
+});
+
+test('another session\'s log: a load there is not this session\'s context', () => {
+  const host = makeHost();
+  appendLog(host, EARLIER_WEATHER, 'other-session.jsonl');
+  const { out } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
+  assert.deepEqual(out, COMPLETE_NONE);
+});
+
+test('compaction: a load before a compact_boundary still counts as in context (Claude Code re-attaches invoked skills)', () => {
+  const host = makeHost();
+  const before = [
+    ...EARLIER_WEATHER, compactBoundary(), compactSummary(),
+    { type: 'attachment', timestamp: ts(), uuid: `i${clock}`, attachment: { type: 'invoked_skills', skills: [{ name: '天气查询', path: '/x', content: '…' }] } },
+    userRec('别的问题'), turnEnd(),
+  ];
+  assert.deepEqual(turnAfter(host, before, [userRec(inbound()), sendRec(), turnEnd()]).out, IN_CONTEXT);
+  // A boundary with nothing loaded before or after it: still 没用到.
+  const host2 = makeHost();
+  assert.deepEqual(turnAfter(host2, [userRec('hi'), turnEnd(), compactBoundary(), compactSummary()], [userRec(inbound()), sendRec(), turnEnd()]).out, COMPLETE_NONE);
+});
+
+test('look-back failure → 已指定, never 没用到: an unreadable record before the anchor, an anchor too far in, the log rewritten', () => {
+  // A record before the anchor that does not parse (it may have hidden a load).
+  let host = makeHost();
+  let r = turnAfter(host, [userRec('hi'), '{not json', turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, IN_CONTEXT);
+  assert.equal(r.reg.scan.ctx.status, 'partial');
+  // The anchor further into the log than CONTEXT_LOOKBACK_BYTES: nothing is read back.
+  host = makeHost();
+  const p = path.join(host.projDir, LOG);
+  fs.writeFileSync(p, line(userRec('x'.repeat(1024))).repeat(Math.ceil(CONTEXT_LOOKBACK_BYTES / 1024) + 1));
+  assert.equal(register(host), true);
+  appendLog(host, [userRec(inbound()), sendRec(), turnEnd()]);
+  const a = advance(host);
+  assert.equal(a.ended, true);
+  assert.ok(a.bytes < 4096, `read ${a.bytes} bytes`);
+  assert.deepEqual(outcomeOf(host, a.reg), IN_CONTEXT);
+  assert.equal(a.reg.scan.ctx.status, 'partial');
+  // The log rewritten (shorter than the anchor) while the look-back is read over ticks.
+  host = makeHost();
+  turnAfterTicks(host, (file) => fs.writeFileSync(file, ''));
+});
+
+/** Earlier turns, then this turn, with a tiny budget so the look-back spans ticks; `between` runs after the first tick. */
+function turnAfterTicks(host, between) {
+  const before = Array.from({ length: 20 }, (_, i) => [userRec(`q${i}`), turnEnd()]).flat();
+  appendLog(host, before);
+  assert.equal(register(host), true);
+  const turn = [userRec(inbound()), sendRec(), turnEnd()];
+  const file = appendLog(host, turn);
+  let r = advance(host, S, { budget: Buffer.byteLength(turn.map(line).join('')) });
+  assert.equal(r.ended, false, 'turn_end seen, look-back not started within the budget yet');
+  r = advance(host, S, { budget: 300 });
+  assert.equal(r.ended, false);
+  between(file);
+  r = advance(host, S, { budget: 1 << 20 });
+  assert.equal(r.ended, true);
+  assert.equal(r.reg.scan.ctx.status, 'partial');
+  assert.deepEqual(outcomeOf(host, r.reg), IN_CONTEXT);
+}
+
+test('cost: the look-back reads only the anchored log up to the anchor, within the per-tick budget, then the turn ends', () => {
+  const host = makeHost();
+  const before = [...EARLIER_WEATHER, ...Array.from({ length: 30 }, (_, i) => [userRec(`q${i}`), turnEnd()]).flat()];
+  const p = appendLog(host, before);
+  const prefix = fs.statSync(p).size;
+  assert.equal(register(host), true);
+  const turn = [userRec(inbound()), sendRec(), turnEnd()];
+  appendLog(host, turn);
+  const budget = 1000;
+  let total = 0;
+  let r;
+  let ticks = 0;
+  do {
+    r = advance(host, S, { budget });
+    assert.ok(r.bytes <= budget + 1024, `tick read ${r.bytes}`);
+    total += r.bytes;
+    ticks++;
+  } while (!r.ended && ticks < 100);
+  assert.equal(r.ended, true);
+  assert.ok(ticks > 3, `${ticks} ticks`);
+  assert.equal(total, prefix + Buffer.byteLength(turn.map(line).join('')), 'each byte once: the prefix by the look-back, the turn by the scan');
+  assert.deepEqual(outcomeOf(host, r.reg), IN_CONTEXT);
+  // A turn with no pick never reads back.
+  const host2 = makeHost();
+  const p2 = appendLog(host2, EARLIER_WEATHER);
+  assert.equal(register(host2, { selected: [] }), true);
+  appendLog(host2, turn);
+  const r2 = advance(host2);
+  assert.equal(r2.ended, true);
+  assert.equal(r2.bytes, Buffer.byteLength(turn.map(line).join('')), `the turn only, not the ${fs.statSync(p2).size}-byte log`);
+  assert.deepEqual(r2.reg.scan.ctx, { status: 'skipped' });
+});
+
+test('a registration that ended with no look-back result (older plugin) → a pick left open is 已指定', () => {
+  const host = makeHost();
+  const { reg } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
+  delete reg.scan.ctx;
+  assert.deepEqual(outcomeOf(host, reg), IN_CONTEXT);
+});
+
+test('a redelivered message: the look-back runs up to the last delivery, so the first delivery\'s load is context', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('hi'), turnEnd()]);
+  assert.equal(register(host), true);
+  appendLog(host, [userRec(inbound()), skillRec('天气查询'), userRec(inbound()), sendRec(), turnEnd()]);
+  const { reg, ended } = advance(host);
+  assert.equal(ended, true);
+  assert.deepEqual(outcomeOf(host, reg), IN_CONTEXT);
+});
+
+test('skill_in_context is not followable: a background turn with a pick left in context is not followed', () => {
+  const host = makeHost();
+  const bg = toolRec('Bash', { command: 'sleep 5', run_in_background: true });
+  const { reg, out } = turnAfter(host, EARLIER_WEATHER, [userRec(inbound()), sendRec(), bg, turnEnd()]);
+  assert.deepEqual(out.reasons, ['deferred_work'], 'another reason already says 已指定');
+  assert.equal(followable(reg, { runStore: createRunStore({ dir: host.runsDir }) }), false);
+  // The same turn without the earlier load is followed as before.
+  const host2 = makeHost();
+  const r2 = turnAfter(host2, [userRec('hi'), turnEnd()], [userRec(inbound()), sendRec(), bg, turnEnd()]);
+  assert.equal(followable(r2.reg, { runStore: createRunStore({ dir: host2.runsDir }) }), true);
+});
+
+test('merged turn: the lead\'s own picks decide skill_in_context (msg2 leads, its pick loaded in an earlier turn)', () => {
+  const run = (msg1Used) => {
+    const host = makeHost();
+    appendLog(host, EARLIER_WEATHER);
+    for (const [id, selected] of [[S, []], [S2, [WEATHER]]]) assert.equal(register(host, { id, selected }), true);
+    appendLog(host, [userRec(inbound()), ...msg1Used, queued(inbound(S2)), skillRec('weekly-report'), sendRec(S2), turnEnd()]);
+    for (const id of [S, S2]) assert.equal(advance(host, id).ended, true, id);
+    planFirstReply({ sourceMessageId: S2, convId: CONV, dir: host.stateDir }).settle('ok', '7913960000000000002');
+    const runStore = createRunStore({ dir: host.runsDir });
+    const head = readSkillTurn(S, { dir: host.stateDir });
+    // msg1 has no reply: msg2 leads once REPLY_WAIT_MS has passed.
+    assert.equal(resolveTurnOutcome(head, { dir: host.stateDir, now: head.scan.ended_at + 6 * 60 * 1000, runStore }).action, 'go');
+    const lead = readSkillTurn(S2, { dir: host.stateDir });
+    return resolveTurnOutcome(lead, { dir: host.stateDir, now: lead.scan.ended_at, runStore }).outcome;
+  };
+  // msg2's pick, loaded in the earlier turn, not used in the merged turn → 已指定.
+  assert.deepEqual(run([]), IN_CONTEXT);
+  // Used in msg1's part of the turn (before msg2 was inserted): the turn's skills are the lead's → listed.
+  assert.deepEqual(run([skillRec('天气查询')]), { complete: true, skillIds: [WEATHER, 'local:weekly-report'], reasons: [] });
+});

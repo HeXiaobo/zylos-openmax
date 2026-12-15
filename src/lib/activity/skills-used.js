@@ -58,7 +58,47 @@
  *     skill at all (PRD v0.3.37 §6.5 ③) — never for a message merged into
  *     another message's turn (Mia 12-10);
  *   - more than 50 distinct skills;
- *   - no turn_end within TURN_END_WAIT_MS.
+ *   - no turn_end within TURN_END_WAIT_MS;
+ *   - a skill the user picked was not used this turn but may still be in the
+ *     session's context from an earlier turn (`skill_in_context`, below).
+ *
+ * A picked skill already in context (PRD v0.3.43 §6.5, Mia 12-15): the Agent
+ * may answer from a skill it loaded in an earlier turn of the same session
+ * without loading it again (天气查询 called at 16:26, asked again at 16:59).
+ * So for each skill the user picked, "not used this turn" is only a definite
+ * 「这次没用到」 when the skill was NOT loaded earlier in the same session log:
+ *   1. loaded earlier, used this turn       → used (listed);
+ *   2. loaded earlier, not used this turn   → incomplete, `skill_in_context`;
+ *   3. not loaded earlier, not used         → not used (complete);
+ *   4. not loaded earlier, used this turn   → used (listed).
+ * "Loaded" is what applyWorkEvent counts as a use (a Skill call, a SKILL.md
+ * read), in the anchored log before the anchor; the main session only
+ * (sidechain records are filtered out by the adapter). Skills the user did
+ * not pick are not looked for (a known limitation: one the Agent answered
+ * from context is not listed). The reason is added only to a turn that is
+ * otherwise complete (any other reason already says 已指定), is never
+ * followed (OPENM-1734), and for a merged turn's lead its own picks and its
+ * own look-back decide.
+ * Context compaction does not end the look-back. The boundary is a
+ * `{type:'system', subtype:'compact_boundary', content:'Conversation
+ * compacted', compactMetadata:{trigger, preTokens, postTokens, …}}` record
+ * (the adapter ignores it), followed by the summary (a user record with
+ * isCompactSummary) and attachments. Claude Code (2.1.280, read in its
+ * bundle) re-attaches the skills invoked before a compaction right after it
+ * (an `invoked_skills` attachment: "The following skills were invoked EARLIER
+ * in this session (before the conversation was compacted)…", most recent
+ * first, within a token budget), and files read before it may come back as
+ * `file` attachments; which loads survive cannot be told from the log with
+ * confidence. So the whole log before the anchor counts: a load before a
+ * boundary still means "in context" (better 已指定 than a wrong 没用到).
+ * The look-back runs once the turn_end is seen, only when a pick is left
+ * unused, over the anchored log from its start to the anchor line, within
+ * the scan's per-tick byte budget (the report waits for it); it reads nothing
+ * when the anchor is more than CONTEXT_LOOKBACK_BYTES into the log. It is
+ * `partial` — every pick left unused then counts as in context — in that
+ * case, when a record there does not parse or is too long, or when the log
+ * is rewritten under it. A registration with no look-back result is treated
+ * the same way.
  *
  * Merged turns (Mia, 12-10): messages of the same conversation batched into
  * one input or queued into the running turn (queued_command / absorbed) are
@@ -147,6 +187,13 @@ export const NEW_LOG_LOOKBACK_BYTES = 8 * 1024 * 1024;
  * clock than Date.now(). A reclaimed group's log is far older.
  */
 export const POINTER_FRESH_SLACK_MS = 5 * 1000;
+/**
+ * The anchored log is read back from its start to the anchor, to find the
+ * picked skills loaded earlier in the session (skill_in_context), only when
+ * the anchor is at most this far into the log; further in, the look-back is
+ * partial without reading anything.
+ */
+export const CONTEXT_LOOKBACK_BYTES = 32 * 1024 * 1024;
 
 const SKILL_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
 const LOCATION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
@@ -169,7 +216,8 @@ const resultInBackground = (meta) => meta?.isAsync === true
 export const MAX_FOLLOWUP_TURNS = 3;
 // Another input in the turn (comm-bridge's scan, or the activity run's notice).
 const MERGED_REASONS = new Set(['merged_input', 'merged_turn']);
-// The only reasons a first turn may carry and still be followed.
+// The only reasons a first turn may carry and still be followed (not
+// skill_in_context: such a turn stays 已指定).
 const FOLLOWABLE_REASONS = new Set(['deferred_work', 'delegated']);
 const TASK_NOTIFICATION_RE = /<task-notification>([\s\S]*?)<\/task-notification>/g;
 // A path to a skill's SKILL.md: <path> and <dir> captured.
@@ -781,6 +829,7 @@ export function feedTurnEvents(scan, events, ctx) {
       // ③ needs the whole turn: the message starts it, or its start was read.
       const whole = ev.form === 'user' || (scan.pre_known === true && scan.pre_used !== true);
       scan.anchored = true;
+      scan.anchor_hit = true; // advanceScan records where the anchor line starts
       scan.ids = [];
       scan.reasons = [];
       scan.delegated = false;
@@ -1065,6 +1114,19 @@ export function advanceScan(reg, {
   const known = (name) => map().known(name);
   const isLocalSkillMd = (p) => isHostSkillMd(p, { homeDir, zylosDir, skillsDir });
   const firstSight = (size) => ({ offset: Math.max(0, size - NEW_LOG_LOOKBACK_BYTES), skipping: size > NEW_LOG_LOOKBACK_BYTES });
+  // The turn_end was seen: the look-back for picked skills already in context
+  // (skill_in_context), then the turn is over.
+  const endTurn = () => {
+    try {
+      bytes += advanceLookback(reg, { budget: budget - bytes, ctx: { resolve, resolveDir, known, isLocalSkillMd } });
+    } catch {
+      // An unreadable log is retried on the next tick.
+    }
+    if (scan.ctx?.status === 'reading') return { ended: false, bytes };
+    scan.ended_at = now;
+    return { ended: true, bytes };
+  };
+  if (scan.turn_ended) return endTurn();
   try {
     let files;
     if (scan.anchor_log) {
@@ -1117,13 +1179,17 @@ export function advanceScan(reg, {
         };
         if (skippedLine && state.anchored) addReason(scan, 'unknown_record');
         let consumedBytes = 0;
+        const chunkStart = cur.offset - n;
         for (const line of lines) {
+          const lineStart = chunkStart + consumedBytes;
           consumedBytes += Buffer.byteLength(line, 'utf8') + 1;
           if (!line.trim()) continue;
           const wasAnchored = state.anchored;
+          state.anchor_hit = false;
           feedTurnEvents(state, parseLine(line, sessionId), {
             sourceMessageId: reg.source_message_id, conversationId: reg.conversation_id, resolve, resolveDir, known, isLocalSkillMd,
           });
+          if (state.anchor_hit) scan.anchor_offset = lineStart; // a redelivery moves it
           if (state.anchored && !wasAnchored) {
             // Found: the other logs are not read again.
             scan.anchor_log = file;
@@ -1145,7 +1211,7 @@ export function advanceScan(reg, {
         }
         cur.pre_known = state.pre_known === true;
         cur.pre_used = state.pre_used === true;
-        if (state.ended) { scan.ended_at = now; return { ended: true, bytes }; }
+        if (state.ended) { scan.turn_ended = true; return endTurn(); }
       }
       if (scan.anchor_log) break;
       if (bytes >= budget) break;
@@ -1158,6 +1224,74 @@ export function advanceScan(reg, {
 
 function addReason(scan, r) {
   if (!scan.reasons.includes(r)) scan.reasons.push(r);
+}
+
+// ── picked skills already in context (skill_in_context) ──────────────────────
+
+/** The picks of `reg` that `turn` ({ ids }) did not use: the ones the session's context decides. */
+function openPicks(reg, turn) {
+  const ids = Array.isArray(turn?.ids) ? turn.ids : [];
+  return (reg.selected_skill_ids || []).filter((id) => !ids.includes(id));
+}
+
+/**
+ * Whether a pick `turn` did not use may still be in the session's context:
+ * loaded earlier in the anchored log, or not known (no look-back, or a
+ * partial one). False when every pick was used.
+ */
+function pickInContext(reg, turn) {
+  const open = openPicks(reg, turn);
+  if (open.length === 0) return false;
+  const c = reg.scan?.ctx;
+  if (c?.status !== 'whole' || !Array.isArray(c.loaded)) return true;
+  return open.some((id) => c.loaded.includes(id));
+}
+
+/**
+ * Read the anchored log back from its start to the anchor line, at most
+ * `budget` bytes per call, for the skills loaded before the turn
+ * (reg.scan.ctx: { status: 'reading' | 'whole' | 'partial' | 'skipped',
+ * loaded, offset, end }). Skipped when no pick is left open by the turn; partial
+ * when the anchor is further in than CONTEXT_LOOKBACK_BYTES, a record there
+ * does not parse or is too long, or the log is now shorter than the anchor.
+ * @returns {number} bytes read
+ */
+function advanceLookback(reg, { budget, ctx }) {
+  const scan = reg.scan;
+  if (!scan.ctx) {
+    const end = scan.anchor_offset;
+    if (reg.runtime !== 'claude' || !scan.anchor_log || openPicks(reg, scan).length === 0) scan.ctx = { status: 'skipped' };
+    else if (!Number.isInteger(end) || end < 0 || end > CONTEXT_LOOKBACK_BYTES) scan.ctx = { status: 'partial', loaded: [] };
+    else scan.ctx = { status: 'reading', loaded: [], offset: 0, end };
+  }
+  const c = scan.ctx;
+  if (c.status !== 'reading') return 0;
+  const file = scan.anchor_log;
+  let size;
+  try { size = fs.statSync(file).size; } catch { c.status = 'partial'; return 0; }
+  if (size < c.end) { c.status = 'partial'; return 0; }
+  const sessionId = path.basename(file, '.jsonl');
+  let bytes = 0;
+  while (c.status === 'reading' && bytes < budget && c.offset < c.end) {
+    const { lines, bytes: n, skippedLine } = readLines(file, c, budget - bytes, c.end, { allowLong: bytes === 0 });
+    if (n === 0) break;
+    bytes += n;
+    if (skippedLine) { c.status = 'partial'; break; }
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      for (const ev of parseLine(line, sessionId)) {
+        if (!ev || ev.t === 'unknown') { c.status = 'partial'; break; }
+        if (ev.t !== 'tool_start') continue;
+        const probe = { ids: [], reasons: [], bg_calls: [], bg_untracked: false, delegated: false };
+        applyWorkEvent(probe, ev, ctx);
+        for (const id of probe.ids) if (!c.loaded.includes(id)) c.loaded.push(id);
+      }
+      if (c.status !== 'reading') break;
+    }
+  }
+  if (c.status === 'reading' && c.offset >= c.end) c.status = 'whole';
+  if (c.status !== 'reading') { delete c.offset; delete c.end; delete c.skipping; }
+  return bytes;
 }
 
 // The turn state advanceScan carries between ticks (feedTurnEvents works on a copy).
@@ -1239,6 +1373,10 @@ export function finalizeScan(reg, { runStore, verdict } = {}) {
     if (turn.delegated === true && picked.some((id) => !ids.includes(id)) && !reasons.includes('delegated')) {
       reasons.push('delegated');
     }
+    // A pick not used this turn but loaded earlier in the session (or not
+    // known not to be): 已指定, never 没用到. A lead's own picks decide. Only
+    // added to an otherwise complete turn (another reason already says 已指定).
+    if (reasons.length === 0 && pickInContext(reg, { ids })) reasons.push('skill_in_context');
   }
   const complete = reasons.length === 0;
   return { complete, skillIds: complete ? [...ids] : [], reasons };
@@ -1436,7 +1574,7 @@ export function followable(reg, { runStore } = {}) {
     const raw = [...scan.reasons, ...(scan.merged_reason ? [scan.merged_reason] : []), ...activityReasons({
       ...(runStore ? { runStore } : {}), convId: reg.conversation_id, sourceMessageId: reg.source_message_id,
       waiveMergedTurn: headsMergedTurn(reg),
-    })];
+    }), ...(pickInContext(reg, scan) ? ['skill_in_context'] : [])];
     return raw.includes('deferred_work') && raw.every((r) => FOLLOWABLE_REASONS.has(r));
   } catch {
     return false;
