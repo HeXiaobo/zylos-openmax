@@ -1602,11 +1602,13 @@ test('wsb#1053 edge cases: a quoted path with a space, a cd that fails, a pathol
     assert.deepEqual(out, want, label);
   }
   // 200 KB tokens with no path end and many skills/ fragments: linear, not quadratic.
+  // ~1–2 s here (~4 s with 6 suites in parallel); the old regex took ~156 s. Loose so a busy CI box does not flake.
   const host = makeHost();
   const big = [`cat ${'skill'.repeat(40000)}`, `cat ${'x/'.repeat(100000)}`, `cat ${'skills/a'.repeat(25000)}`, `cat ${Array.from({ length: 20000 }, (_, i) => `f${i}`).join(' ')}`];
   const t0 = Date.now();
   const { out } = runTurn(host, [userRec(inbound()), ...big.map((command) => toolRec('Bash', { command })), turnEnd()]);
-  assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
+  const ms = Date.now() - t0;
+  assert.ok(ms < 20000, `${ms} ms`);
   assert.equal(out.complete, true);
 });
 
