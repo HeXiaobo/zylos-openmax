@@ -2,11 +2,16 @@
 name: openmax
 version: 2.41.0
 description: >-
-  OpenMax Task Agent (Guided Autonomy) for OpenMax Workspace work.
-  For any user message received via openmax, you MUST load and follow this skill before handling the task.
-  Covers explicit automation-create/update-request form handoffs and the full Issue-backed flow
-  (never skip it for tracked work). From any channel, also use it for org usage queries
-  and credit balance/plan/renewal/per-Agent spend questions.
+  OpenMax Task Agent (Guided Autonomy) for OpenMax Workspace work. For any user
+  message received via openmax, you MUST load and follow this skill before
+  handling the task: route automation-create/update-request form handoffs before
+  generic Issue intake; work one Agent can finish quickly - do it directly, no
+  Issue card; for work that needs other teams, several people or Agents, or spans
+  time, or when the human asks to track it, resolve the missing Issue-creation
+  and owning-Project decisions first, then run the full flow; do not skip that
+  flow for tracked work. From any channel, also use it for org usage queries,
+  credit balance/plan/renewal/per-Agent spend, and this component itself
+  (config ~/zylos/components/openmax/config.json, service pm2 zylos-openmax).
 type: communication
 
 lifecycle:
