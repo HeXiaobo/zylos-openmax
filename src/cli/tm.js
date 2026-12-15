@@ -27,6 +27,7 @@
 import { getForOrg, postForOrg, patchForOrg, putForOrg, delForOrg, apiPath } from '../lib/client.js';
 import { resolveDefaultOrgId } from '../lib/config.js';
 import { automationAuthorizationPreview, automationAuthorizationProposal, automationMutation } from '../lib/automation-configuration.js';
+import { exitAfterFlush } from '../lib/cli-exit.js';
 
 const [command, ...rest] = process.argv.slice(2);
 // pause / resume / run report an unparseable argument as INVALID_PARAMS with
@@ -748,14 +749,13 @@ Environment:
 async function main() {
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     printUsage();
-    return;
+    return exitAfterFlush(0);
   }
   const handler = COMMANDS[command];
   if (!handler) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exitCode = 1;
-    return;
+    return exitAfterFlush(1);
   }
   try {
     const result = await handler();
@@ -767,7 +767,7 @@ async function main() {
     if (Array.isArray(fieldErrors) && fieldErrors.length > 0) payload.errors = fieldErrors;
     if (err.report) Object.assign(payload, err.report);
     console.error(JSON.stringify(payload));
-    process.exitCode = 1;
+    return exitAfterFlush(1);
   }
 }
 

@@ -19,12 +19,13 @@ import { get, post, patch, apiPath, frontendUrl, getForOrg, getForOrgWithHeaders
 import { enabledOrgs, updateConfig, resolveDefaultOrgId, getOrgByOrgId } from '../lib/config.js';
 import { resolveAgentBaseUrl } from '../lib/agent-domain.js';
 import { agentTimeZone, isValidTimeZone, canonicalTimeZone, nextWallClockTime, describeLocalMinute } from '../lib/local-time.js';
+import { exitAfterFlush } from '../lib/cli-exit.js';
 
 const [command, ...rest] = process.argv.slice(2);
 const params = rest.length ? JSON.parse(rest.join(' ')) : {};
 
 // A command's structured failure result: main() prints it on stdout and exits
-// 1 (via process.exitCode, so a piped stdout is flushed first — #475).
+// 1 once stdout is flushed (exitAfterFlush — #475).
 class FailedResult extends Error {
   constructor(result) {
     super('command failed with a structured result');
@@ -312,14 +313,14 @@ function selfPauseRefusal(err) {
   return null;
 }
 
-function printSelfPauseRefusal(dryRun, code) {
-  throw new FailedResult({ ok: false, dry_run: dryRun, code, reason: SELF_PAUSE_REASONS[code], retryable: false });
+function selfPauseRefusalResult(dryRun, code) {
+  return new FailedResult({ ok: false, dry_run: dryRun, code, reason: SELF_PAUSE_REASONS[code], retryable: false });
 }
 
 async function pauseSelf() {
   const { issueId, dryRun, resumeAt, timeZone, tooClose } = selfPauseRequest();
   const orgId = requireOrgId();
-  if (tooClose) printSelfPauseRefusal(dryRun, 'SELF_PAUSE_TOO_CLOSE');
+  if (tooClose) throw selfPauseRefusalResult(dryRun, 'SELF_PAUSE_TOO_CLOSE');
   const memberId = await selfMemberIdForOrg(orgId);
   let data;
   try {
@@ -340,7 +341,7 @@ async function pauseSelf() {
   // This run's pause was not confirmed (refused, cancelled first, or still
   // unconfirmed close to the resume time): the platform keeps that answer for
   // the run, and the Agent is not paused.
-  if (data.status === 'not_paused') printSelfPauseRefusal(dryRun, 'SELF_PAUSE_NOT_PAUSED');
+  if (data.status === 'not_paused') throw selfPauseRefusalResult(dryRun, 'SELF_PAUSE_NOT_PAUSED');
   const zone = isValidTimeZone(data.time_zone) ? data.time_zone : timeZone;
   const at = typeof data.resume_at === 'string' && data.resume_at ? data.resume_at : resumeAt;
   const local = describeLocalMinute(at, zone);
@@ -627,14 +628,13 @@ Environment:
 async function main() {
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     printUsage();
-    return;
+    return exitAfterFlush(0);
   }
   const handler = COMMANDS[command];
   if (!handler) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exitCode = 1;
-    return;
+    return exitAfterFlush(1);
   }
   try {
     const result = await handler();
@@ -642,15 +642,14 @@ async function main() {
   } catch (err) {
     if (err instanceof FailedResult) {
       console.log(JSON.stringify(err.result, null, 2));
-      process.exitCode = 1;
-      return;
+      return exitAfterFlush(1);
     }
     const payload = { error: err.message };
     if (err.status) payload.status = err.status;
     const fieldErrors = err.body?.error?.errors;
     if (Array.isArray(fieldErrors) && fieldErrors.length > 0) payload.errors = fieldErrors;
     console.error(JSON.stringify(payload));
-    process.exitCode = 1;
+    return exitAfterFlush(1);
   }
 }
 

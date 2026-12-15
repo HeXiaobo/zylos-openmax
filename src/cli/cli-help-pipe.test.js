@@ -2,10 +2,11 @@
 // process.exit(). When stdout is a pipe whose writes complete asynchronously
 // (macOS, or a non-blocking pipe on Linux), process.exit() ended the process
 // before the buffer was flushed, so `node src/cli/comm.js help | …` was cut at
-// 8192 bytes. They now set process.exitCode and return, so Node flushes stdout
-// and stderr before it exits.
+// 8192 bytes. They now wait until stdout and stderr are flushed and then exit
+// (src/lib/cli-exit.js), so the output is whole and the exit still immediate.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -68,8 +69,41 @@ test('an error JSON on stderr is flushed before exit 1 on an asynchronous pipe',
   // No conversationId: the handler throws before any request.
   const out = await run(t, 'comm', ['comm.get_messages', '{}'], { asyncStdio: true });
   assert.equal(out.code, 1);
-  assert.equal(out.stdout, '');
+  // [rpc] lines go to stdout until #474; nothing else may.
+  assert.deepEqual(out.stdout.split('\n').filter((line) => line && !line.startsWith('[rpc]')), []);
   const payload = JSON.parse(out.stderr.trim().split('\n').at(-1));
   assert.equal(typeof payload.error, 'string');
   assert.ok(payload.error.length > 0);
+});
+
+test('a failed request exits at once with the error JSON last, even while another request is in flight', async (t) => {
+  // kb.page_get with includeBody sends the metadata and content requests
+  // together: the metadata answers 404 at once, the content answers after 5s.
+  const server = createServer((req, res) => {
+    req.resume();
+    const reply = () => {
+      res.writeHead(req.url.endsWith('/content') ? 200 : 404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(req.url.endsWith('/content') ? { body: 'late', revision_id: 'r1' } : { error: { status: 404, detail: 'page gone' } }));
+    };
+    if (req.url.endsWith('/content')) setTimeout(reply, 5000); else reply();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise((resolve) => server.close(resolve)); });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-help-pipe-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const started = Date.now();
+  const out = await new Promise((resolve) => {
+    execFile(process.execPath, ['--import', ASYNC_STDIO, path.join(cliDir, 'kb.js'), 'kb.page_get', JSON.stringify({ pageId: 'p1', includeBody: true })], {
+      env: { ...process.env, HOME: home, COCO_ORG_ID: 'org-test', COCO_API_URL: `http://127.0.0.1:${server.address().port}`,
+        COCO_AUTH_TOKEN: 'kb-test-token', COCO_USER_TOKEN: '', COCO_RPC_LOG: '1', COCO_RPC_LOG_FILE: '' },
+      timeout: 20000,
+    }, (error, stdout, stderr) => resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr }));
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(out.code, 1);
+  // [rpc] lines go to stdout until #474; nothing else may.
+  assert.deepEqual(out.stdout.split('\n').filter((line) => line && !line.startsWith('[rpc]')), []);
+  const payload = JSON.parse(out.stderr.trim().split('\n').at(-1));
+  assert.equal(payload.status, 404);
+  assert.ok(elapsed < 4000, `exited after ${elapsed} ms, not after the slow request`);
 });
