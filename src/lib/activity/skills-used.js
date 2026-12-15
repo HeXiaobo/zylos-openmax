@@ -277,7 +277,19 @@ const DECLINE_CLI_RE = /(^|\/)src\/cli\/skills\.js$/;
 // Shell syntax words before a command's verb (`for …; do node x.js; done`, `if …; then …`).
 const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{', '}', 'done', 'fi']);
 // Words before a command's verb that only change how it runs.
-const COMMAND_PREFIXES = new Set(['sudo', 'command', 'env', 'nohup', 'exec', 'time']);
+const COMMAND_PREFIXES = new Set(['sudo', 'command', 'env', 'nohup', 'exec', 'time', 'nice', 'ionice', 'timeout']);
+// Options of those prefixes that take a value (`sudo -u bob`, `nice -n 5`, `timeout -s KILL 30`, `env -u X`).
+const PREFIX_VALUE_OPTS = {
+  sudo: ['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U'], nice: ['-n'], ionice: ['-c', '-n', '-p'],
+  timeout: ['-s', '-k', '--signal', '--kill-after'], env: ['-u', '-C', '-S', '--unset', '--chdir', '--split-string'],
+};
+// Interpreter options that take a separate value (`python3 -X utf8 a.py`, `node -r dotenv/config a.js`).
+const RUNNER_VALUE_OPTS = new Set([
+  '-X', '-W', '-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions',
+  '--env-file', '--input-type', '-I', '-E', '--title', '-O', '--compiler-options', '--config', '--cwd',
+]);
+// Interpreter options known to take no value; any other option before the script makes its operand unsure.
+const RUNNER_FLAG_RE = /^(-[uBOsSqbvdiEItwW]+|-OO|--[\w-]+=.*|--(no-warnings|trace-warnings|enable-source-maps|inspect|inspect-brk|watch|experimental-[\w-]+|no-deprecation|trace-uncaught|preserve-symlinks|abort-on-uncaught-exception|unbuffered|verbose|quiet)|-x|-e|-v|--)$/;
 // Inputs that start or enter a turn (an `enqueue` only queues a message).
 const TURN_INPUT_FORMS = new Set(['user', 'queued_command', 'absorbed']);
 // Claude Code's own input after an interrupt (Esc / interrupted tool use).
@@ -805,8 +817,11 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
   // A read or run of a non-system skill's file is a use of that skill —
   // unless the skill was declined in this turn.
   const files = skillFilesUsed(ev, isLocalSkillsDir, shellDirs);
-  // A relative path read or run where the shell's dir is unknown: finalizeScan decides.
-  if (files.unsure) acc.cwd_unknown = true;
+  // A read or run that cannot be told (skillFilesUsed's `maybe`): finalizeScan decides.
+  if (files.unsure) {
+    acc.cwd_unknown = true;
+    if (loadsOnly) (acc.maybe ||= []).push(...files.maybe);
+  }
   for (const dir of files.dirs) {
     if (isSystemSkillDir(dir)) continue;
     const id = resolveDir(dir);
@@ -868,8 +883,9 @@ function notePreAnchor(scan, ev, ctx) {
  * of this host at all; without it every unresolved name counts.
  * `isLocalSkillsDir(path, base)`: whether the skills dir of a skill file read
  * or run is this host's (a relative path from the shell's dir `base`);
- * without it every such path counts. `shellDirs` ({ homeDir, zylosDir }):
- * where the shell starts when the record has no cwd, and what `cd ~` means;
+ * without it every such path counts. `shellDirs` ({ homeDir, zylosDir, skillsDir }):
+ * where the shell starts when the record has no cwd, what `cd ~` means, and
+ * (skillsDir) where the look-back finds the picked skills' files (maybeTouches);
  * without it only paths naming a skills dir are seen, relative to the zylos dir. `resolveDir(dir)`
  * maps the directory of that file to its skill_id (default: `resolve`).
  * A synchronous subagent call only sets `delegated`; finalizeScan decides
@@ -954,8 +970,9 @@ export function splitShellCommands(cmd) {
 
 /**
  * splitShellCommands with the separators around each simple command:
- * { text, before, after }, `before` / `after` the separator text between it
- * and the previous / next one (`&&`, `|`, `;\n`, `$(` …; '' at the ends).
+ * { text, before, after, heredoc? }, `before` / `after` the separator text between it
+ * and the previous / next one (`&&`, `|`, `;\n`, `$(` …; '' at the ends),
+ * `heredoc` the body of a heredoc it opened. A `#` at a word start begins a comment to the end of the line.
  */
 function splitShellParts(cmd) {
   const out = [];
@@ -989,6 +1006,12 @@ function splitShellParts(cmd) {
       cur += c;
       continue;
     }
+    // A comment runs to the end of the line (`# Let's …` opens no quote).
+    if (c === '#' && (i === 0 || /[\s;&|()]/.test(cmd[i - 1]))) {
+      const nl = cmd.indexOf('\n', i);
+      i = (nl === -1 ? cmd.length : nl) - 1;
+      continue;
+    }
     if (c === "'" || c === '"') { q = c; cur += c; continue; }
     if (c === '\\' && i + 1 < cmd.length) { cur += c + cmd[++i]; continue; }
     if (c === '<' && cmd.startsWith('<<<', i)) { cur += '<<<'; i += 2; continue; }
@@ -997,7 +1020,7 @@ function splitShellParts(cmd) {
       // body starts on the next line; a here-string `<<<` is not one.
       const m = HEREDOC_OP_RE.exec(cmd.slice(i));
       if (m) {
-        heredocs.push({ strip: m[1] === '-', delim: m[2] ?? m[3] ?? m[4] });
+        heredocs.push({ strip: m[1] === '-', delim: m[2] ?? m[3] ?? m[4], owner: out.length });
         cur += m[0];
         i += m[0].length - 1;
         continue;
@@ -1007,13 +1030,17 @@ function splitShellParts(cmd) {
       push();
       sep += c;
       // Skip each pending heredoc's body, through its terminator line, in order.
-      for (const { strip, delim } of heredocs.splice(0)) {
+      for (const { strip, delim, owner } of heredocs.splice(0)) {
+        const body = [];
         while (i < cmd.length) {
           const end = cmd.indexOf('\n', i + 1);
           const lineText = cmd.slice(i + 1, end === -1 ? cmd.length : end);
           i = end === -1 ? cmd.length : end;
           if ((strip ? lineText.replace(/^\t+/, '') : lineText) === delim) break;
+          body.push(lineText);
         }
+        // The body is input of the command that opened it (`python3 <<'EOF'` runs it).
+        if (out[owner]) out[owner].heredoc = `${out[owner].heredoc ?? ''}${body.join('\n')}\n`;
       }
       continue;
     }
@@ -1054,9 +1081,13 @@ function commandWords(simple) {
   if (comment >= 0) words = words.slice(0, comment);
   let k = 0;
   while (k < words.length) {
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]) || COMMAND_PREFIXES.has(words[k]) || SHELL_KEYWORDS.has(words[k])) k++;
-    else if (words[k] === 'timeout') k += 2;
-    else break;
+    const w = words[k];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || SHELL_KEYWORDS.has(w)) k++;
+    else if (COMMAND_PREFIXES.has(w)) {
+      // The prefix's own options (and their values), then timeout's duration.
+      for (k++; k < words.length && words[k].startsWith('-'); k++) if (PREFIX_VALUE_OPTS[w]?.includes(words[k])) k++;
+      if (w === 'timeout') k++;
+    } else break;
   }
   return words.slice(k);
 }
@@ -1085,24 +1116,33 @@ function bashReadArgs(simple) {
  * The files a Bash command runs: for each simple command, its verb when that
  * is a path (`~/…/scripts/x.sh arg`), or the first operand of an interpreter
  * (`node …/y.js`, `python3 -u …/z.py`, `bash …/r.sh`; `deno run` / `bun run`
- * skip `run`). Output redirection targets are not run; nor is anything an
- * interpreter gets inline (`bash -c '…'`, `node -e …`) or a later argument
- * (`node /tmp/x.js skills/a/data.json` runs /tmp/x.js).
+ * skip `run`; options that take a value skip it, `-X utf8`, `-r dotenv/config`),
+ * or the file an interpreter reads on stdin (`python3 < a.py`). Output
+ * redirection targets are not run; nor is anything an interpreter gets
+ * inline (`bash -c '…'`, `node -e …`) or a later argument (`node /tmp/x.js
+ * skills/a/data.json` runs /tmp/x.js). { text, loose }: `loose` when an
+ * option this code does not know came first, so the operand may be its value.
  */
 function bashRunArgs(simple) {
   const words = commandWords(stripOutputRedirects(simple));
   const verb = words[0];
   if (!verb) return [];
-  if (verb.includes('/')) return [verb];
-  if ((verb === 'source' || verb === '.') && words[1]) return [words[1]];
+  if (verb.includes('/')) return [{ text: verb }];
+  if ((verb === 'source' || verb === '.') && words[1]) return [{ text: words[1] }];
   if (!SCRIPT_RUNNERS.has(verb)) return [];
   let k = 1;
+  let loose = false;
   if ((verb === 'deno' || verb === 'bun') && words[k] === 'run') k++;
-  while (k < words.length && words[k].startsWith('-')) {
-    if (/^-(c|e|m|p|-eval|-print)$/.test(words[k])) return []; // inline code or a module, no script
+  while (k < words.length && words[k].startsWith('-') && words[k] !== '-' && !words[k].startsWith('<')) {
+    if (/^-(c|e|m|p|-eval|-print)$/.test(words[k]) && !(verb === 'bash' && words[k] === '-e')) return []; // inline code or a module, no script
+    if (RUNNER_VALUE_OPTS.has(words[k])) k++;
+    else if (!RUNNER_FLAG_RE.test(words[k])) loose = true;
     k++;
   }
-  return k < words.length ? [words[k]] : [];
+  // The script on stdin: `python3 < scripts/a.py` (a heredoc body is handled by the caller).
+  const stdin = /(?:^|\s)<(?![<&])\s*(\S+)/.exec(simple);
+  if ((k >= words.length || words[k] === '-' || words[k].startsWith('<')) && stdin) return [{ text: stdin[1] }];
+  return k < words.length && words[k] !== '-' && !words[k].startsWith('<') ? [{ text: words[k], loose }] : [];
 }
 
 // A shell given inline code that changes dir: `bash -c 'cd X; python3 scripts/a.py'`.
@@ -1116,8 +1156,8 @@ const expandHome = (p, homeDir) => p.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, h
 
 /**
  * The shell's dir after `cd` / `pushd` (words from the verb on), from `cwd`;
- * null when it cannot be told (`cd -`, a variable or glob, `popd`, or a
- * relative move from an unknown dir).
+ * null when it cannot be told (`cd -`, a variable or glob, `popd`, a
+ * relative move from an unknown dir, or a dir that does not exist: the cd fails).
  */
 function cdTarget(words, cwd, homeDir) {
   if (words[0] === 'popd') return null;
@@ -1137,6 +1177,8 @@ const UNTRACKED_SEP_RE = /[(`|]|(^|[^&])&($|[^&])/;
 const pipeSep = (sep) => /(^|[^|])\|($|[^|])/.test(sep);
 // The separator ends a list in the background (`&`, not `&&`).
 const bgSep = (sep) => /(^|[^&])&($|[^&])/.test(sep);
+// Longest variable value followed (a value built from values can double each time).
+const MAX_VAR_LENGTH = 4096;
 // Commands that run a command with arguments read from their input.
 const ARG_FEEDERS = new Set(['xargs', 'parallel']);
 // Flags with which a script runner only prints its version or help.
@@ -1155,7 +1197,10 @@ const BLOCK_CLOSE = new Set(['fi', 'esac', 'done']);
  * a `cd` to a variable whose value cannot be told: one assigned inside
  * if / case / a loop, after `&&` / `||`, or twice with different values.
  * `preCd`: the use comes before the command's first `cd`, so the record's
- * cwd may be where the command ended (skillFilesUsed).
+ * cwd may be where the command ended; `loose`: a run operand after an
+ * unknown option (bashRunArgs) — skillFilesUsed. A runner's heredoc body is
+ * an `others` text (inline code); xargs / parallel feeding anything but a
+ * known non-use is `unknown`.
  */
 function bashFileArgs(command, cwd, homeDir) {
   const uses = [];
@@ -1163,14 +1208,17 @@ function bashFileArgs(command, cwd, homeDir) {
   const parts = splitShellParts(command);
   let tainted = false;
   let depth = 0; // inside if / case / a loop
-  let cdSeen = false;
+  const isCd = (p) => ['cd', 'pushd', 'popd'].includes(commandWords(p.text)[0]);
+  const firstCd = parts.findIndex(isCd);
   const vars = {}; // NAME → value set earlier in the command (null: not known)
   const setVar = (name, value, conditional) => {
-    vars[name] = conditional || (name in vars && vars[name] !== value) ? null : value;
+    // A value built from values can double each time (`A=$B$B`): a long one is not followed.
+    const tooLong = typeof value === 'string' && value.length > MAX_VAR_LENGTH;
+    vars[name] = conditional || tooLong || (name in vars && vars[name] !== value) ? null : value;
   };
   const expand = (text) => text.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name) => (typeof vars[name] === 'string' ? vars[name] : m));
   for (let i = 0; i < parts.length; i++) {
-    const { text: raw, before, after } = parts[i];
+    const { text: raw, before, after, heredoc } = parts[i];
     if (UNTRACKED_SEP_RE.test(before)) tainted = true;
     const first = shellWords(raw)[0];
     if (BLOCK_OPEN.has(first)) depth++;
@@ -1193,7 +1241,6 @@ function bashFileArgs(command, cwd, homeDir) {
     if (BLOCK_CLOSE.has(first)) depth = Math.max(0, depth - 1);
     if (!words[0]) continue;
     if (['cd', 'pushd', 'popd'].includes(words[0])) {
-      cdSeen = true;
       // The list this cd is in (joined by && / ||) runs in the background.
       let j = i;
       while (j < parts.length - 1 && /^\s*(&&|\|\|)\s*$/.test(parts[j].after)) j++;
@@ -1201,20 +1248,22 @@ function bashFileArgs(command, cwd, homeDir) {
       cwd = tainted || subshell ? null : cdTarget(words, cwd, homeDir);
       continue;
     }
-    const preCd = !cdSeen && parts.slice(i + 1).some((p) => ['cd', 'pushd', 'popd'].includes(commandWords(p.text)[0]));
-    const found = [...bashReadArgs(simple), ...bashRunArgs(simple)];
-    for (const text of found) uses.push({ text, cwd, preCd });
+    const preCd = firstCd > i;
+    const found = [...bashReadArgs(simple).map((text) => ({ text })), ...bashRunArgs(simple)];
+    for (const { text, loose } of found) uses.push({ text, cwd, preCd, loose: loose === true });
     // A command that is neither a read, a run nor a known non-use (ls, grep,
     // git, cp …): `uv run scripts/x.py`, `make`, `npx …`, `jq . data.json`,
     // `node -e "import('…')"`, `$CMD args`. `node -v`, `python3 --help` are no use.
     const plain = commandWords(stripOutputRedirects(simple));
     const nonUse = (NON_USE_VERBS.has(words[0]) && !words.some((w) => /^-(exec|execdir|ok)$/.test(w))) // find -exec runs
       || (SCRIPT_RUNNERS.has(plain[0]) && plain.length > 1 && plain.slice(1).every((w) => VERSION_FLAGS.has(w)));
+    // An interpreter reading its script from a heredoc: the body is inline code (`python3 <<'EOF'`).
+    if (!found.length && SCRIPT_RUNNERS.has(plain[0]) && typeof heredoc === 'string') others.push({ text: heredoc, cwd });
     if (!found.length && !nonUse && !BASH_READ_VERBS.has(words[0])
       && !declinedArgs({ name: 'Bash', input: { command: simple } }).length) {
-      // xargs / parallel running a script or a path: the file may come from
-      // its input (`find … | xargs python3`), which cannot be told.
-      const fed = ARG_FEEDERS.has(plain[0]) && plain.slice(1).some((w) => SCRIPT_RUNNERS.has(w) || w.includes('/'));
+      // xargs / parallel running anything but a known non-use: the file may
+      // come from its input (`find … | xargs python3`, `… | xargs cat`), which cannot be told.
+      const fed = ARG_FEEDERS.has(plain[0]) && plain.length > 1 && !plain.slice(1).some((w) => NON_USE_VERBS.has(unquote(w).split(/\s+/)[0]));
       others.push({ text: stripOutputRedirects(words.join(' ')), cwd, unknown: fed });
     }
   }
@@ -1270,23 +1319,26 @@ function skillFilesUsed(ev, isLocal, shellDirs) {
   const start = typeof ev.cwd === 'string' && path.isAbsolute(ev.cwd) ? ev.cwd : null;
   let uses = [];
   let others = [];
-  let unsure = false;
+  // What could not be told, for the look-back: 'any' (any skill), { rel } (a
+  // relative path from an unknown dir), { dir } (a skill dir touched).
+  const maybe = [];
   if (ev.name === 'Read') uses = [{ text: ev.input?.file_path, cwd: start }];
   else if (ev.name === 'Bash' && typeof ev.input?.command === 'string') {
     ({ uses, others } = bashFileArgs(ev.input.command, start, shellDirs?.homeDir || '~'));
     // Inline shell code that moves the dir (`bash -c 'cd X; …'`) is not followed.
-    if (shellDirs && inlineShellCd(ev.input.command)) unsure = true;
+    if (shellDirs && inlineShellCd(ev.input.command)) maybe.push('any');
   }
   /**
    * The skill dirs a text names: a path naming this host's skills dir, or
    * (with shellDirs) a path relative to the shell's dir naming an existing
    * file or dir there — so `head -n 20` or an awk program names nothing.
-   * `unknown`: a relative operand where the shell's dir is unknown, or (preCd)
-   * a relative path missing there before a `cd` in the command — the
-   * record's cwd may be where the command ended, not where it started.
+   * `maybe` (unknown): a relative operand where the shell's dir is unknown,
+   * (preCd) a relative path missing there before a `cd` in the command — the
+   * record's cwd may be where the command ended, not where it started — or
+   * (loose) a missing operand that may be an unknown option's value.
    */
-  const named = (text, cwd, preCd = false) => {
-    const out = { dirs: [], unknown: false };
+  const named = (text, cwd, { preCd = false, loose = false } = {}) => {
+    const out = { dirs: [], maybe: [] };
     const add = (dir) => { if (!out.dirs.includes(dir)) out.dirs.push(dir); };
     if (typeof text !== 'string') return out;
     for (const [skills, dir] of skillFilePaths(text)) if (isLocal(skills, cwd)) add(dir);
@@ -1294,15 +1346,15 @@ function skillFilesUsed(ev, isLocal, shellDirs) {
     for (const w of shellWords(text)) {
       const a = unquote(w);
       if (!a || a.startsWith('-')) continue;
-      // A variable not set in the command (`node $f`): which file is unknown.
-      if (a.startsWith('$') && !/^(\$HOME|\$\{HOME\})(\/|$)/.test(a)) { out.unknown = true; continue; }
-      if (/^[~$]/.test(a) || path.isAbsolute(a)) continue;
-      if (!cwd) { out.unknown = true; continue; }
+      // A variable not set in the command (`node $f`): which file is unknown. `'$p'` is text.
+      if (a.startsWith('$') && !w.startsWith("'") && !/^(\$HOME|\$\{HOME\})(\/|$)/.test(a)) { out.maybe.push('any'); continue; }
+      if ((/^[~$]/.test(a) && !w.startsWith("'")) || path.isAbsolute(a)) continue;
+      if (!cwd) { out.maybe.push({ rel: a }); continue; }
       const glob = a.search(/[*?[]/);
       const abs = path.join(cwd, a);
       const probe = glob < 0 ? abs : path.dirname(path.join(cwd, `${a.slice(0, glob)}x`));
       if (!fs.existsSync(probe)) {
-        if (preCd && /\/|\.\w+$/.test(a)) out.unknown = true;
+        if (loose || (preCd && /\/|\.\w+$/.test(a))) out.maybe.push({ rel: a });
         continue;
       }
       for (const [skills, dir] of skillFilePaths(abs)) if (isLocal(skills, cwd)) add(dir);
@@ -1310,9 +1362,9 @@ function skillFilesUsed(ev, isLocal, shellDirs) {
     return out;
   };
   const dirs = [];
-  for (const { text, cwd, preCd } of uses) {
-    const n = named(text, cwd, preCd);
-    if (n.unknown) unsure = true;
+  for (const { text, cwd, preCd, loose } of uses) {
+    const n = named(text, cwd, { preCd, loose });
+    maybe.push(...n.maybe);
     for (const d of n.dirs) if (!dirs.includes(d)) dirs.push(d);
   }
   // Any other command touching a non-system skill (by a path, or run from
@@ -1321,10 +1373,12 @@ function skillFilesUsed(ev, isLocal, shellDirs) {
     for (const { text, cwd, unknown } of others) {
       const n = named(text, cwd);
       const inside = cwd ? named(path.join(cwd, '.x'), cwd).dirs : [];
-      if (unknown || n.unknown || [...n.dirs, ...inside].some((d) => !isSystemSkillDir(d))) unsure = true;
+      if (unknown) maybe.push('any');
+      maybe.push(...n.maybe);
+      for (const dir of [...n.dirs, ...inside]) if (!isSystemSkillDir(dir)) maybe.push({ dir });
     }
   }
-  return { dirs, unsure };
+  return { dirs, unsure: maybe.length > 0, maybe };
 }
 
 function parseLine(line, sessionId) {
@@ -1447,7 +1501,7 @@ export function advanceScan(reg, {
   const resolveDir = (dir) => map().resolveDir(dir);
   const known = (name) => map().known(name);
   const isLocalSkillsDir = (p, base) => isHostSkillsDir(p, { homeDir, zylosDir, skillsDir }, base);
-  const shellDirs = { homeDir, zylosDir };
+  const shellDirs = { homeDir, zylosDir, skillsDir };
   const firstSight = (size) => ({ offset: Math.max(0, size - NEW_LOG_LOOKBACK_BYTES), skipping: size > NEW_LOG_LOOKBACK_BYTES });
   // The turn_end was seen: the look-back for picked skills already in context
   // (skill_in_context), then the turn is over.
@@ -1586,11 +1640,60 @@ function pickInContext(reg, turn) {
   return open.some((id) => c.loaded.includes(id));
 }
 
+// Most entries walked in a picked skill's dir to match a relative path; past it, any path may match.
+const PICK_WALK_LIMIT = 5000;
+
+/** The dirs (absolute, with their files) of the skills `ids` in this host's skills dir. */
+function pickDirs(ids, { resolveDir, shellDirs }) {
+  const root = shellDirs?.skillsDir;
+  const out = [];
+  if (!root) return null;
+  let names = [];
+  try { names = fs.readdirSync(root); } catch { return null; }
+  for (const name of names) {
+    if (!ids.includes(resolveDir(name))) continue;
+    const files = [];
+    const stack = [path.join(root, name)];
+    let full = false;
+    while (stack.length && !full) {
+      const dir = stack.pop();
+      let ents = [];
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      for (const e of ents) {
+        if (files.length >= PICK_WALK_LIMIT) { full = true; break; }
+        const f = path.join(dir, e.name);
+        files.push(f);
+        if (e.isDirectory()) stack.push(f);
+      }
+    }
+    out.push({ name, files, full });
+  }
+  return out;
+}
+
+/**
+ * Whether what a call left unknown (skillFilesUsed's `maybe`) could touch one
+ * of the picked skills' dirs (pickDirs; null: not known, so it could).
+ */
+function maybeTouches(maybe, picks) {
+  if (!picks) return maybe.length > 0;
+  for (const m of maybe) {
+    if (m === 'any') return true;
+    if (m.dir !== undefined && picks.some((p) => p.name === m.dir)) return true;
+    if (m.rel === undefined) continue;
+    const rel = path.normalize(m.rel).replace(/\/+$/, '');
+    if (rel.startsWith('..') || /[*?[]/.test(rel)) { if (picks.length) return true; continue; }
+    if (picks.some((p) => p.full || p.files.some((f) => f.endsWith(`/${rel}`)))) return true;
+  }
+  return false;
+}
+
 /**
  * Read the anchored log back from its start to the anchor line, at most
  * `budget` bytes per call, for the skills loaded before the turn
  * (reg.scan.ctx: { status: 'reading' | 'whole' | 'partial' | 'skipped',
- * loaded, offset, end }). Skipped when no pick is left open by the turn; partial
+ * loaded, offset, end, unsure }). `unsure`: a call there could not be told and
+ * could touch an open pick (maybeTouches). Skipped when no pick is left open by the turn; partial
  * when the anchor is further in than CONTEXT_LOOKBACK_BYTES, a record there
  * does not parse or is too long, or the log is now shorter than the anchor.
  * @returns {number} bytes read
@@ -1610,6 +1713,8 @@ function advanceLookback(reg, { budget, ctx }) {
   try { size = fs.statSync(file).size; } catch { c.status = 'partial'; return 0; }
   if (size < c.end) { c.status = 'partial'; return 0; }
   const sessionId = path.basename(file, '.jsonl');
+  let picks = null;
+  const openDirs = () => (picks ||= pickDirs(openPicks(reg, scan), ctx));
   let bytes = 0;
   while (c.status === 'reading' && bytes < budget && c.offset < c.end) {
     const { lines, bytes: n, skippedLine } = readLines(file, c, budget - bytes, c.end, { allowLong: bytes === 0 });
@@ -1624,8 +1729,9 @@ function advanceLookback(reg, { budget, ctx }) {
         const probe = { ids: [], reasons: [], bg_calls: [], bg_untracked: false, delegated: false };
         applyWorkEvent(probe, ev, ctx, { loadsOnly: true });
         for (const id of probe.ids) if (!c.loaded.includes(id)) c.loaded.push(id);
-        // A relative read / run from an unknown dir may have loaded any pick.
-        if (probe.cwd_unknown) c.unsure = true;
+        // A read / run that cannot be told may have loaded a pick: only when
+        // it could touch one (a relative path one of them has, its dir, or any).
+        if (probe.cwd_unknown && maybeTouches(probe.maybe || [], openDirs())) c.unsure = true;
       }
       if (c.status !== 'reading') break;
     }
@@ -2088,7 +2194,7 @@ export function advanceFollow(reg, {
       resolveDir: (dir) => map().resolveDir(dir),
       known: (name) => map().known(name),
       isLocalSkillsDir: (p, base) => isHostSkillsDir(p, { homeDir, zylosDir, skillsDir }, base),
-      shellDirs: { homeDir, zylosDir },
+      shellDirs: { homeDir, zylosDir, skillsDir },
     };
     const sessionId = path.basename(file, '.jsonl');
     while (bytes < budget && cur.offset < size && !f.result && !f.abandoned) {
