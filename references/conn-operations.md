@@ -835,7 +835,7 @@ them except `signed_request_redirected` nothing was sent; the CLI error carries
 | `CONNECT_BODY_TOO_LARGE` | 400 | The body is over the signing limit; send less per call. |
 | `CONNECT_CLIENT_UPGRADE_REQUIRED` | 426 | The plugin is too old for this connection — the plugin must be upgraded. |
 | `CONNECT_SIGNING_NOT_ENABLED` | 422 | The local credential disagrees with the server: `conn.clear_cache` for that connection and retry once; report if it persists. |
-| `request_signing_unsupported_path` | 422 | `_download`, `request_spec` actions other than a single `multipart_form` upload, and the Meta page-token exchange are not supported on these connections yet. |
+| `request_signing_unsupported_path` | 422 | `_download`, `request_spec` actions other than a single `multipart_form` or `media` upload, and the Meta page-token exchange are not supported on these connections yet. |
 | `request_signing_unsupported_auth` | 422 | The connection places its credential in the URL query, which cannot be combined with signing. Report it; do not retry. |
 | `request_signing_unsupported` | 501 | The server does not support signing yet (usually the platform is not upgraded yet). Tell the user; do not retry. |
 | `request_signing_expired` | 502 | The server returned an already-expired signature twice. This host's clock may be wrong; report it. |
@@ -851,20 +851,27 @@ the old token) and it puts the token into your context. Report if it fails
 again.
 
 **File uploads (`multipart_form` `request_spec` actions, e.g. a product image
-upload)** work on these connections too: call them like any upload action (file
-param + text params). The plugin builds the multipart body once, has the URL
-and its `Content-Type` (with the boundary) signed — the body itself is not part
-of the signature, so the signing body limit does not apply; the file limits of
-the action do — and sends those same bytes. A retry after an expired signature
-or a provider 401 is signed again without rebuilding the body. Every other
-`request_spec` shape (JSON / form bodies, `multipart_related`, `media`,
-resumable uploads, batches, or a multipart action with a prefetch step) is
-still refused with `request_signing_unsupported_path`. Upload actions of a
-signing connector list `request_signing_multipart` in their
-`request_spec.requires`, so plugin builds without this support never see them.
+upload, and `media` actions whose body is the raw file, e.g. a Xero document
+attachment)** work on these connections too: call them like any upload action
+(file param + text params). The plugin builds the body once, has the URL and
+its `Content-Type` (with the boundary for multipart) signed — the body itself
+is not sent to the signer, so the signing body limit does not apply; the file
+limits of the action do — and sends those same bytes. A retry after an expired
+signature or a provider 401 is signed again without rebuilding the body. Every
+other `request_spec` shape (JSON / form bodies, `multipart_related`, resumable
+uploads, batches, or an upload action with a prefetch step) is still refused
+with `request_signing_unsupported_path`. Upload actions of a signing connector
+list `request_signing_multipart` (multipart) or `request_signing_media` (raw
+bytes) in their `request_spec.requires`, so plugin builds without this support
+never see them. If an older build still runs one from a stale catalog, it
+refuses it first with 422 `request_signing_unsupported_path` and sends nothing.
 
 Signed URLs, signatures and request bodies never appear in the logs (only
-method, host, path and the provider's status code).
+method, host, path and the provider's status code). For a signed upload the
+host is the real one the request went to (also when the template names it
+with a placeholder such as `{lazada_host}`), and the path is the action's
+`url_template` path with its `{placeholders}`, not the real one, so document
+ids and file names stay out of the audit.
 
 ## Capability Cache & Call Chain (runtime/connect/)
 
@@ -981,11 +988,16 @@ complement (e.g. a raw-MIME `…/messages-send`) keep working unchanged.
   `conn.app_actions`, `conn.actions_search`, `conn.action_describe`, and the
   catalog warm-up after authorize) sends `X-Connect-Client-Capabilities:
   request_spec.v1, body_template, prefetch, file_source, file_upload,
-  resumable_upload, batch, request_signing_multipart`. The server hides actions
+  resumable_upload, batch, request_signing_multipart, request_signing_media,
+  multipart_part_name_template`. The server hides actions
   whose `request_spec.requires` this list does not cover. `request_signing_multipart`
   (this plugin signs `multipart_form` uploads of connections that require
   request signing) is optional in `requires` and valid only on a single
-  `multipart_form` send. The local catalog cache records the value; after a
+  `multipart_form` send; `request_signing_media` is the same for a single
+  `media` (raw file bytes) send. `multipart_part_name_template` lets a
+  `multipart_form` part `name` be a `{{param}}` template (e.g. Xero Files names
+  the file part after the file); a missing, blank or non-scalar value fails
+  with 400 before anything is sent. The local catalog cache records the value; after a
   plugin upgrade the cache is refetched at once instead of waiting for the 24h TTL.
 - Audit logs for these actions show only parameter names with type and size
   (`text:<string 1.2KB> attachments:<2 files 3.4MB>`), never values.
@@ -1356,7 +1368,15 @@ New `conn.invoke` params:
 ### The flow
 
 1. **Prepare.** Run
-   `conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId}`.
+   `conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang?}`.
+   `lang` (the requester's language: zh, en, id, vi, th, de, fr, nl, es, it,
+   pt-PT, pt-BR, pl, cs, hu, el, ja; region tags like en-US are accepted)
+   sets the card's fixed question, options and operator line. Without it:
+   the original card's language for `reconfirmOf`, else the requester's
+   interface language (cws-core member `locale`), else Chinese; an unknown
+   `lang` → the same fallback plus a `warning`. The answer `lang` says which
+   was used. The gate decides by the chosen option (the first one
+   confirms), never by its wording.
    `requesterMemberId` is required when any action needs confirmation
    (else 400 `requester_missing`, no card).
    It resolves each connection (several connections for one app → 400 with
@@ -1376,6 +1396,15 @@ New `conn.invoke` params:
    `confirm`, `required: true`, `allow_other: false`, options `确认执行` /
    `取消` — and `meta`) and `instruction`. Put all writes of one task in one
    call, so they go on one card.
+   It also returns `operator` `{member_id, name, line}`: who performs the
+   actions (the requester; display name from `GET /members/{id}`, else the
+   member id; on external IM the chat sender name). `line` is
+   `操作人：<name>` (or the same label in `lang`, e.g. `Operator: <name>`;
+   control characters removed, name capped at 64 characters). The card's `summary` comes prefilled with that line: keep it
+   verbatim (text may follow it). A `connector.write_confirm` card whose
+   `summary` lacks the operator label (`操作人：` or its `lang` form) is
+   refused before it is posted. On external IM
+   (no card) state the same line in the chat.
    The params of the actions that need confirmation are stored on this host
    by digest, in ONE place: `confirm-params.json` beside
    `pending-questions.json` (mode 0600, compact JSON). The card record keeps
@@ -1421,14 +1450,36 @@ New `conn.invoke` params:
    after it was sent and that is not used up (else 400 `not_stale`). Same
    actions — rebuilt from the stored params when `actions` is omitted (400
    `params_missing` when some are not stored: pass the original `actions`
-   with identical params); passed `actions` must have exactly the original
-   card's digests (else 400 `digest_mismatch`) — same requester, the question
+   with identical params); passed `actions` must be exactly the original
+   card's actions — same connection, action and params, each as many times
+   as on that card (else 400 `digest_mismatch`) — same requester, the question
    「这张卡发出已超过 30 分钟（发出时间 X），是否仍按以下内容执行？」 and the
-   options `继续执行` / `取消`.
+   options `继续执行` / `取消`. The returned card also carries the original
+   card's body: `title` 「再次确认：」 + the original title (a leading 「确认」
+   taken off), the original `summary` and the original `blocks` verbatim,
+   and `meta.reconfirmOf`. The send path keeps each confirmation card's
+   `summary` and `blocks` on its local record for this (up to 64 KB, the
+   platform's own card body limit; same retention and 200-card cap as the
+   record). Without a kept body the blocks list the actions' `summary` lines
+   instead: `reconfirm_of.body` is `rebuilt_from_actions` (else `original`)
+   and `reconfirm_of.reason` says why — `older_version` (a card sent before
+   this version), `too_large` (a body over 64 KB is not kept) or
+   `empty_body`; the instruction says the same.
 2. **Send the card**, as a `[CARD]` through the reply command (see
    comm-operations.md "Asking a question you intend to act on"). Copy `kind`,
-   `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. Add a
-   `title`, `summary` and `blocks` listing every action in plain words; put
+   `askedOf`, `answerers`, `fields` and `meta` from `card` unchanged. A
+   re-confirmation card (`meta.reconfirmOf`) is sent exactly as returned,
+   `title`, `summary` and `blocks` included: do not add, drop or change a
+   block and do not re-read the target's current state into it. The send
+   refuses a re-confirmation card whose `title` is not
+   「再次确认：」+ the original title, whose `summary` differs from the
+   original card's kept summary, whose `blocks` differ from the original
+   card's (or from the actions' summaries without a kept body), or whose
+   `meta.actions` are not the original card's; 继续执行 / 取消 without
+   `meta.reconfirmOf` is refused too. Otherwise keep
+   the prefilled `summary` line `操作人：<name>` verbatim (you may add text
+   after it; a summary without it is refused). Add a `title` and `blocks`
+   listing every action in plain words; put
    any outside effect (e.g. an invoice email to the customer) in its own
    quote block. The card is a one-question form that only the requester can
    answer: in a group, other members see it greyed out with
@@ -1440,7 +1491,10 @@ New `conn.invoke` params:
    `askedOf`, `answerers` exactly `[askedOf]`, no `group`, exactly one
    question keyed `confirm` (single choice, `required: true`,
    `allow_other: false`, options exactly `["确认执行","取消"]` — or
-   `["继续执行","取消"]` on a re-confirmation card — in that order),
+   `["继续执行","取消"]` on a re-confirmation card — in that order; each
+   option may carry the key `conn.confirm_prepare` returns, `confirm` /
+   `proceed` then `cancel`, and no other; the answer is still read by
+   position, index 0 confirms),
    and every `meta.actions[i]` carrying `app`, `action`, `connectionId`,
    `summary` and a `sha256:<hex>` `digest`. The requester must be a human
    member of the conversation (the platform refuses the send otherwise, 400). Keep the `message_id` the send prints: it
@@ -1475,7 +1529,8 @@ New `conn.invoke` params:
      original card's actions are not released (`conn.invoke` answers
      `stale_reconfirm_required`). Do not read the target's current state —
      ask the requester: `conn.confirm_prepare {"reconfirmOf":"<card id>","requesterMemberId":…}`,
-     send the re-confirmation card it returns (as in step 2), end the turn.
+     send the re-confirmation card it returns exactly as returned (step 2:
+     its title, summary and blocks are the original card's), end the turn.
      继续执行 on that card → steps 4–5 with the new card id; 取消 → do
      nothing (「已取消（未确认）」). A re-confirmation card tapped more than 30
      minutes after it was sent is asked again the same way.
@@ -1612,7 +1667,7 @@ in plain words; never show codes.
 | `… / expired` | external-IM confirmation only: no accepted reply within 30 minutes of the prepare → 「已过期，未执行」, prepare and ask again if still wanted |
 | `… / execution_window_expired` | confirmed in time, but this call came more than 30 minutes after the tap → 「确认后 30 分钟内未执行，已失效」, new card if still wanted |
 | `… / action_not_listed` | app / action / connection not on the card → new card |
-| `… / digest_mismatch` | params differ from what was confirmed → send `user_message` 「参数和你确认的不一致，需要重新确认」 and a new card; never adjust params silently |
+| `… / digest_mismatch` | params differ from what was confirmed → send `user_message` (「参数和你确认的不一致，需要重新确认」, in the card's language) and a new card; never adjust params silently |
 | `… / already_used` | this action (or the whole card) was already used |
 | `… / card_stopped` | an earlier action on the card failed → new card for the rest |
 

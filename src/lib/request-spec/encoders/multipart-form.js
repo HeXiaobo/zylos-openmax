@@ -17,7 +17,9 @@ function pct(s) {
 
 function disposition(name, filename) {
   if (/[\r\n\0"]/.test(name)) throw specError(400, 'multipart_form: invalid part name');
-  let d = `Content-Disposition: form-data; name="${name}"`;
+  // Escape a backslash as filename does below, so a trailing one cannot
+  // escape the closing quote (name="a.pdf\" …).
+  let d = `Content-Disposition: form-data; name="${name.replace(/\\/g, '\\\\')}"`;
   if (filename !== undefined) {
     if (/[\r\n\0]/.test(filename)) throw specError(400, 'multipart_form: invalid filename');
     if (/^[\x20-\x7e]*$/.test(filename)) d += `; filename="${filename.replace(/(["\\])/g, '\\$1')}"`;

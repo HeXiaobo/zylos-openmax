@@ -630,7 +630,8 @@ test('the old wake-up merged into a new message\'s turn with no skill used → n
   const host = makeHost();
   const { reg } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), sendRec(), bgAgent(BG_A), turnEnd()]);
   follow(host, reg);
-  assert.equal(register(host, { id: S2, selected: [PICK] }), true);
+  // S2 picks a skill not loaded earlier (PICK, loaded in S's turn, would be skill_in_context).
+  assert.equal(register(host, { id: S2, selected: ['local:weekly-report'] }), true);
   appendLog(host, [userRec(inbound(S2)), absorbedWake(BG_A), sendRec(S2), turnEnd()]);
   const { reg: reg2 } = advance(host, S2);
   assert.deepEqual(finalizeScan(reg2, { runStore: runStore(host) }), { complete: true, skillIds: [], reasons: [] });

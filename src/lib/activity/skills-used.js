@@ -58,7 +58,48 @@
  *     skill at all (PRD v0.3.37 §6.5 ③) — never for a message merged into
  *     another message's turn (Mia 12-10);
  *   - more than 50 distinct skills;
- *   - no turn_end within TURN_END_WAIT_MS.
+ *   - no turn_end within TURN_END_WAIT_MS;
+ *   - a skill the user picked was not used this turn but may still be in the
+ *     session's context from an earlier turn (`skill_in_context`, below).
+ *
+ * A picked skill already in context (PRD v0.3.43 §6.5, Mia 12-15): the Agent
+ * may answer from a skill it loaded in an earlier turn of the same session
+ * without loading it again (天气查询 called at 16:26, asked again at 16:59).
+ * So for each skill the user picked, "not used this turn" is only a definite
+ * 「这次没用到」 when the skill was NOT loaded earlier in the same session log:
+ *   1. loaded earlier, used this turn       → used (listed);
+ *   2. loaded earlier, not used this turn   → incomplete, `skill_in_context`;
+ *   3. not loaded earlier, not used         → not used (complete);
+ *   4. not loaded earlier, used this turn   → used (listed).
+ * "Loaded" is what applyWorkEvent counts as a use (a Skill call, a read of
+ * a skill's file, a run of its script; no 「不适用」 decline applied, below),
+ * in the anchored log before the anchor; the main session only
+ * (sidechain records are filtered out by the adapter). Skills the user did
+ * not pick are not looked for (a known limitation: one the Agent answered
+ * from context is not listed). The reason is added only to a turn that is
+ * otherwise complete (any other reason already says 已指定), is never
+ * followed (OPENM-1734), and for a merged turn's lead its own picks and its
+ * own look-back decide.
+ * Context compaction does not end the look-back. The boundary is a
+ * `{type:'system', subtype:'compact_boundary', content:'Conversation
+ * compacted', compactMetadata:{trigger, preTokens, postTokens, …}}` record
+ * (the adapter ignores it), followed by the summary (a user record with
+ * isCompactSummary) and attachments. Claude Code (2.1.280, read in its
+ * bundle) re-attaches the skills invoked before a compaction right after it
+ * (an `invoked_skills` attachment: "The following skills were invoked EARLIER
+ * in this session (before the conversation was compacted)…", most recent
+ * first, within a token budget), and files read before it may come back as
+ * `file` attachments; which loads survive cannot be told from the log with
+ * confidence. So the whole log before the anchor counts: a load before a
+ * boundary still means "in context" (better 已指定 than a wrong 没用到).
+ * The look-back runs once the turn_end is seen, only when a pick is left
+ * neither used nor declined (below), over the anchored log from its start to the anchor line, within
+ * the scan's per-tick byte budget (the report waits for it); it reads nothing
+ * when the anchor is more than CONTEXT_LOOKBACK_BYTES into the log. It is
+ * `partial` — every pick left unused then counts as in context — in that
+ * case, when a record there does not parse or is too long, or when the log
+ * is rewritten under it. A registration with no look-back result is treated
+ * the same way.
  *
  * Merged turns (Mia, 12-10): messages of the same conversation batched into
  * one input or queued into the running turn (queued_command / absorbed) are
@@ -83,6 +124,23 @@
  * A Read, or a Bash read (cat / head / sed …), of the skills/<dir>/SKILL.md of
  * a non-system skill of this host is a use of that skill (PRD v0.3.35 §6.5),
  * listed like a Skill call (a dir that maps to no skill_id: unrecognized_skill).
+ * So is a read of any other file under skills/<dir>/ (references/*.md …) and
+ * a Bash command running one (`node …/scripts/y.js`, `python3 …/z.py`,
+ * `bash …/x.sh`, `…/scripts/x.sh`) (PRD v0.3.43 §6.5); writes, edits, copies,
+ * grep and ls are not.
+ *
+ * 「不适用」 (d518, PRD v0.3.43 §6.5): having read a picked skill and found it
+ * does not apply, the Agent runs `node …/src/cli/skills.js decline <skill_id
+ * | dir>` (a no-op CLI; references/message-context.md). That command in the
+ * turn takes the skill out of the turn's list: a read before it is not a use
+ * after all. It only removes: a Skill call of the skill after it lists it
+ * again (later reads or runs do not), a decline of a skill the turn did not
+ * use changes nothing, and an unknown name is ignored. A declined pick is a
+ * definite 没用到 even when it was loaded in an earlier turn (no
+ * skill_in_context). Marks of earlier turns do not count: the look-back
+ * records loads only and applies no decline, so an earlier command that both
+ * reads a skill's file and declines it (`cat …/SKILL.md && node …/skills.js
+ * decline x`) still leaves the skill loaded.
  *
  * skill_id: a market-installed skill lives in skills/market--<slug>/ with a
  * `.market-managed` file naming its skill_id; any other skill directory is
@@ -147,6 +205,13 @@ export const NEW_LOG_LOOKBACK_BYTES = 8 * 1024 * 1024;
  * clock than Date.now(). A reclaimed group's log is far older.
  */
 export const POINTER_FRESH_SLACK_MS = 5 * 1000;
+/**
+ * The anchored log is read back from its start to the anchor, to find the
+ * picked skills loaded earlier in the session (skill_in_context), only when
+ * the anchor is at most this far into the log; further in, the look-back is
+ * partial without reading anything.
+ */
+export const CONTEXT_LOOKBACK_BYTES = 32 * 1024 * 1024;
 
 const SKILL_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
 const LOCATION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
@@ -169,13 +234,21 @@ const resultInBackground = (meta) => meta?.isAsync === true
 export const MAX_FOLLOWUP_TURNS = 3;
 // Another input in the turn (comm-bridge's scan, or the activity run's notice).
 const MERGED_REASONS = new Set(['merged_input', 'merged_turn']);
-// The only reasons a first turn may carry and still be followed.
+// The only reasons a first turn may carry and still be followed (not
+// skill_in_context: such a turn stays 已指定).
 const FOLLOWABLE_REASONS = new Set(['deferred_work', 'delegated']);
 const TASK_NOTIFICATION_RE = /<task-notification>([\s\S]*?)<\/task-notification>/g;
-// A path to a skill's SKILL.md: <path> and <dir> captured.
-const SKILL_MD_RE = /([^\s"'`;|&()<>]*skills\/([^/\s"'`;|&()<>]+)\/SKILL\.md)(?![^\s"'`;|&()<>])/g;
+// A path to a file under a skill's directory (SKILL.md, references/…,
+// scripts/…): the <skills> dir and the <dir> captured; a dot dir is no skill.
+const SKILL_FILE_RE = /([^\s"'`;|&()<>]*skills)\/([^./\s"'`;|&()<>][^/\s"'`;|&()<>]*)\/[^\s"'`;|&()<>]+/g;
 // Commands that print a file's content (not ls / grep -l / edits).
 const BASH_READ_VERBS = new Set(['cat', 'head', 'tail', 'sed', 'less', 'more', 'awk', 'bat', 'nl', 'view']);
+// Interpreters whose first operand is the script they run (`node x.js`, `python3 -u x.py`).
+const SCRIPT_RUNNERS = new Set(['node', 'python', 'python3', 'bash', 'sh', 'zsh', 'ruby', 'perl', 'php', 'bun', 'deno', 'tsx', 'ts-node']);
+// The 「不适用」 marker CLI (src/cli/skills.js decline <skill>).
+const DECLINE_CLI_RE = /(^|\/)src\/cli\/skills\.js$/;
+// Words before a command's verb that only change how it runs.
+const COMMAND_PREFIXES = new Set(['sudo', 'command', 'env', 'nohup', 'exec', 'time']);
 // Inputs that start or enter a turn (an `enqueue` only queues a message).
 const TURN_INPUT_FORMS = new Set(['user', 'queued_command', 'absorbed']);
 // Claude Code's own input after an interrupt (Esc / interrupted tool use).
@@ -547,7 +620,7 @@ const inputSegments = (ev) => (Array.isArray(ev.segments) && ev.segments.length 
 function freshTurnFields() {
   return {
     bg_calls: [], bg_done: [], bg_tasks: {}, bg_agents: [], bg_untracked: false, bg_failed: false, whole_turn: false,
-    members: [], merged: false,
+    members: [], merged: false, declined: [],
   };
 }
 
@@ -654,7 +727,7 @@ const backgroundTaskId = (meta) => [meta?.agentId, meta?.backgroundTaskId]
  * OPENM-1734), deferred work that cannot be followed (bg_untracked), a
  * synchronous subagent (delegated).
  */
-function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => true, isLocalSkillMd = () => true }) {
+function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => true, isLocalSkillsDir = () => true }, { loadsOnly = false } = {}) {
   const why = (r) => addReason(acc, r);
   const bg = (callId) => {
     if (typeof callId === 'string' && callId && !acc.bg_calls.includes(callId)) acc.bg_calls.push(callId);
@@ -689,6 +762,7 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
       return;
     }
     if (!acc.ids.includes(id)) acc.ids.push(id);
+    if (acc.declined) acc.declined = acc.declined.filter((d) => d !== id);
     return;
   }
   if (defersWork(ev)) {
@@ -699,12 +773,23 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
   }
   // A synchronous subagent: finalizeScan decides (PRD v0.3.35 §6.5).
   if (DELEGATE_TOOLS.has(ev.name)) { acc.delegated = true; return; }
-  // A direct read of a non-system skill's SKILL.md is a use of that skill.
-  for (const dir of skillFilesRead(ev, isLocalSkillMd)) {
+  // A read or run of a non-system skill's file is a use of that skill —
+  // unless the skill was declined in this turn.
+  for (const dir of skillFilesUsed(ev, isLocalSkillsDir)) {
     if (isSystemSkillDir(dir)) continue;
     const id = resolveDir(dir);
     if (!id) { why('unrecognized_skill'); continue; }
-    if (!acc.ids.includes(id)) acc.ids.push(id);
+    if (!acc.ids.includes(id) && !(acc.declined || []).includes(id)) acc.ids.push(id);
+  }
+  // 「不适用」: the skill leaves the turn's list. Not in the look-back
+  // (loadsOnly): marks of earlier turns do not count, and a read is a load
+  // even when the same command declines the skill.
+  if (loadsOnly) return;
+  for (const arg of declinedArgs(ev)) {
+    // A skill dir or name maps to its id; anything else is taken as the id itself.
+    const id = resolveDir(arg) || resolve(arg) || arg;
+    acc.ids = acc.ids.filter((x) => x !== id);
+    if (!(acc.declined ||= []).includes(id)) acc.declined.push(id);
   }
 }
 
@@ -749,9 +834,9 @@ function notePreAnchor(scan, ev, ctx) {
  * second `user` input — is `merged_input`.
  * `known(name)` (buildSkillIdMap): whether an unresolved Skill name is a skill
  * of this host at all; without it every unresolved name counts.
- * `isLocalSkillMd(path)`: whether a SKILL.md path read is one of this host's
- * skills dir; without it every such path counts. `resolveDir(dir)` maps the
- * directory of a SKILL.md read to its skill_id (default: `resolve`).
+ * `isLocalSkillsDir(path)`: whether the skills dir of a skill file read or
+ * run is this host's; without it every such path counts. `resolveDir(dir)`
+ * maps the directory of that file to its skill_id (default: `resolve`).
  * A synchronous subagent call only sets `delegated`; finalizeScan decides
  * whether it makes the turn incomplete (a picked skill not seen in the main
  * session). A background one (run_in_background, or a result marked isAsync)
@@ -781,6 +866,7 @@ export function feedTurnEvents(scan, events, ctx) {
       // ③ needs the whole turn: the message starts it, or its start was read.
       const whole = ev.form === 'user' || (scan.pre_known === true && scan.pre_used !== true);
       scan.anchored = true;
+      scan.anchor_hit = true; // advanceScan records where the anchor line starts
       scan.ids = [];
       scan.reasons = [];
       scan.delegated = false;
@@ -888,6 +974,21 @@ export function splitShellCommands(cmd) {
   return out;
 }
 
+/** The words of a simple command from its verb on: `VAR=…`, `sudo`, `env`, `timeout 30` … skipped. */
+function commandWords(simple) {
+  const words = simple.split(/\s+/).filter(Boolean);
+  let k = 0;
+  while (k < words.length) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]) || COMMAND_PREFIXES.has(words[k])) k++;
+    else if (words[k] === 'timeout') k += 2;
+    else break;
+  }
+  return words.slice(k);
+}
+
+// Output redirections (`> f`, `2>>f`, `&>f`) with their targets: a written file is not read or run.
+const stripOutputRedirects = (text) => text.replace(/\d*>>?&?\s*\S*/g, ' ');
+
 /**
  * The text of a Bash command whose files a read verb prints: for each simple
  * command whose verb (after `VAR=…` / `sudo`) is a read verb, its arguments
@@ -900,48 +1001,91 @@ export function splitShellCommands(cmd) {
 function bashReadArgs(command) {
   const out = [];
   for (const simple of splitShellCommands(command)) {
-    const words = simple.split(/\s+/);
-    let k = 0;
-    while (k < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]) || words[k] === 'sudo' || words[k] === 'command')) k++;
-    if (!BASH_READ_VERBS.has(words[k])) continue;
-    const args = words.slice(k + 1);
+    const words = commandWords(simple);
+    if (!BASH_READ_VERBS.has(words[0])) continue;
+    const args = words.slice(1);
     if (args.some((a) => /^-i/.test(a) || a === '--in-place' || a.startsWith('--in-place='))) continue;
-    out.push(args.join(' ').replace(/\d*>>?&?\s*\S*/g, ' '));
+    out.push(stripOutputRedirects(args.join(' ')));
+  }
+  return out;
+}
+
+/**
+ * The files a Bash command runs: for each simple command, its verb when that
+ * is a path (`~/…/scripts/x.sh arg`), or the first operand of an interpreter
+ * (`node …/y.js`, `python3 -u …/z.py`, `bash …/r.sh`; `deno run` / `bun run`
+ * skip `run`). Output redirection targets are not run; nor is anything an
+ * interpreter gets inline (`bash -c '…'`, `node -e …`) or a later argument
+ * (`node /tmp/x.js skills/a/data.json` runs /tmp/x.js).
+ */
+function bashRunArgs(command) {
+  const out = [];
+  for (const simple of splitShellCommands(command)) {
+    const words = commandWords(stripOutputRedirects(simple));
+    const verb = words[0];
+    if (!verb) continue;
+    if (verb.includes('/')) { out.push(verb); continue; }
+    if (!SCRIPT_RUNNERS.has(verb)) continue;
+    let k = 1;
+    if ((verb === 'deno' || verb === 'bun') && words[k] === 'run') k++;
+    while (k < words.length && words[k].startsWith('-')) {
+      if (/^-(c|e|p|-eval|-print)$/.test(words[k])) { k = words.length; break; } // inline code, no script
+      k++;
+    }
+    if (k < words.length) out.push(words[k]);
   }
   return out;
 }
 
 /**
  * Expand a path as the runtime's shell would see it (`~`, `$HOME`, relative
- * to the zylos dir, where the runtime runs) and tell whether it names a
- * <skillsDir>/<dir>/SKILL.md of this host.
+ * to the zylos dir, where the runtime runs) and tell whether it names this
+ * host's skills dir.
  */
-function isHostSkillMd(raw, { homeDir, zylosDir, skillsDir }) {
-  let p = raw.replace(/^(~|\$HOME|\$\{HOME\})(?=\/)/, homeDir);
+function isHostSkillsDir(raw, { homeDir, zylosDir, skillsDir }) {
+  let p = raw.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, homeDir);
   if (!path.isAbsolute(p)) p = path.join(zylosDir, p);
-  const parent = path.dirname(path.dirname(path.normalize(p)));
-  if (parent === path.normalize(skillsDir)) return true;
-  try { return fs.realpathSync(parent) === fs.realpathSync(skillsDir); } catch { return false; }
+  p = path.normalize(p);
+  if (p === path.normalize(skillsDir)) return true;
+  try { return fs.realpathSync(p) === fs.realpathSync(skillsDir); } catch { return false; }
 }
 
 /**
- * Skill dirs whose SKILL.md this tool call reads (Read, or a Bash read),
- * kept only where `isLocal(path)` (a SKILL.md of this host's skills dir).
- * Only Read and Bash reads count; Grep / Glob / Edit / writes and the like
- * are not a use, nor is a SKILL.md outside this host's skills dir (a cloned
- * repo, a user-level skill). The caller skips system skills
- * (system-skills.js — the runtime reads comm-bridge's before its first send,
- * Memory Sync reads zylos-memory's); create-skill is not a system skill (PRD
- * §6.7 lists it), so reading its SKILL.md is a use of it.
+ * The skills a Bash call declines (「不适用」): the operand of each
+ * `node …/src/cli/skills.js decline <skill>` in it, quotes stripped.
  */
-function skillFilesRead(ev, isLocal) {
+function declinedArgs(ev) {
+  if (ev.name !== 'Bash' || typeof ev.input?.command !== 'string') return [];
+  const out = [];
+  for (const simple of splitShellCommands(ev.input.command)) {
+    const w = commandWords(simple).map((x) => x.replace(/^(["'])(.*)\1$/, '$2'));
+    if (w[0] === 'node' && DECLINE_CLI_RE.test(w[1] || '') && w[2] === 'decline' && w[3]) out.push(w[3]);
+  }
+  return out;
+}
+
+/**
+ * Skill dirs this tool call reads a file of (Read, or a Bash read: SKILL.md,
+ * references/…, any file under skills/<dir>/) or runs a file of (a Bash
+ * command running a script there, bashRunArgs), kept only where
+ * `isLocal(skillsDir)` (this host's skills dir). Grep / Glob / Edit / Write,
+ * ls, copies and other writes are not a use, nor is a file outside this
+ * host's skills dir (a cloned repo, a user-level skill). The caller skips
+ * system skills (system-skills.js — the runtime reads comm-bridge's SKILL.md
+ * and runs its c4-send.js, Memory Sync reads zylos-memory's, the openmax
+ * CLIs run under openmax/); create-skill is not a system skill (PRD §6.7
+ * lists it), so reading its SKILL.md is a use of it.
+ */
+function skillFilesUsed(ev, isLocal) {
   let texts = [];
   if (ev.name === 'Read') texts = [ev.input?.file_path];
-  else if (ev.name === 'Bash' && typeof ev.input?.command === 'string') texts = bashReadArgs(ev.input.command);
+  else if (ev.name === 'Bash' && typeof ev.input?.command === 'string') {
+    texts = [...bashReadArgs(ev.input.command), ...bashRunArgs(ev.input.command)];
+  }
   const dirs = [];
   for (const t of texts) {
     if (typeof t !== 'string') continue;
-    for (const m of t.matchAll(SKILL_MD_RE)) if (isLocal(m[1])) dirs.push(m[2]);
+    for (const m of t.matchAll(SKILL_FILE_RE)) if (isLocal(m[1]) && !dirs.includes(m[2])) dirs.push(m[2]);
   }
   return dirs;
 }
@@ -1063,8 +1207,21 @@ export function advanceScan(reg, {
   const resolve = (name) => map().resolve(name);
   const resolveDir = (dir) => map().resolveDir(dir);
   const known = (name) => map().known(name);
-  const isLocalSkillMd = (p) => isHostSkillMd(p, { homeDir, zylosDir, skillsDir });
+  const isLocalSkillsDir = (p) => isHostSkillsDir(p, { homeDir, zylosDir, skillsDir });
   const firstSight = (size) => ({ offset: Math.max(0, size - NEW_LOG_LOOKBACK_BYTES), skipping: size > NEW_LOG_LOOKBACK_BYTES });
+  // The turn_end was seen: the look-back for picked skills already in context
+  // (skill_in_context), then the turn is over.
+  const endTurn = () => {
+    try {
+      bytes += advanceLookback(reg, { budget: budget - bytes, ctx: { resolve, resolveDir, known, isLocalSkillsDir } });
+    } catch {
+      // An unreadable log is retried on the next tick.
+    }
+    if (scan.ctx?.status === 'reading') return { ended: false, bytes };
+    scan.ended_at = now;
+    return { ended: true, bytes };
+  };
+  if (scan.turn_ended) return endTurn();
   try {
     let files;
     if (scan.anchor_log) {
@@ -1117,13 +1274,17 @@ export function advanceScan(reg, {
         };
         if (skippedLine && state.anchored) addReason(scan, 'unknown_record');
         let consumedBytes = 0;
+        const chunkStart = cur.offset - n;
         for (const line of lines) {
+          const lineStart = chunkStart + consumedBytes;
           consumedBytes += Buffer.byteLength(line, 'utf8') + 1;
           if (!line.trim()) continue;
           const wasAnchored = state.anchored;
+          state.anchor_hit = false;
           feedTurnEvents(state, parseLine(line, sessionId), {
-            sourceMessageId: reg.source_message_id, conversationId: reg.conversation_id, resolve, resolveDir, known, isLocalSkillMd,
+            sourceMessageId: reg.source_message_id, conversationId: reg.conversation_id, resolve, resolveDir, known, isLocalSkillsDir,
           });
+          if (state.anchor_hit) scan.anchor_offset = lineStart; // a redelivery moves it
           if (state.anchored && !wasAnchored) {
             // Found: the other logs are not read again.
             scan.anchor_log = file;
@@ -1145,7 +1306,7 @@ export function advanceScan(reg, {
         }
         cur.pre_known = state.pre_known === true;
         cur.pre_used = state.pre_used === true;
-        if (state.ended) { scan.ended_at = now; return { ended: true, bytes }; }
+        if (state.ended) { scan.turn_ended = true; return endTurn(); }
       }
       if (scan.anchor_log) break;
       if (bytes >= budget) break;
@@ -1160,10 +1321,82 @@ function addReason(scan, r) {
   if (!scan.reasons.includes(r)) scan.reasons.push(r);
 }
 
+// ── picked skills already in context (skill_in_context) ──────────────────────
+
+/**
+ * The picks of `reg` that `turn` ({ ids, declined }) neither used nor
+ * declined: the ones the session's context decides.
+ */
+function openPicks(reg, turn) {
+  const ids = Array.isArray(turn?.ids) ? turn.ids : [];
+  const declined = Array.isArray(turn?.declined) ? turn.declined : [];
+  return (reg.selected_skill_ids || []).filter((id) => !ids.includes(id) && !declined.includes(id));
+}
+
+/**
+ * Whether a pick `turn` did not use may still be in the session's context:
+ * loaded earlier in the anchored log, or not known (no look-back, or a
+ * partial one). False when every pick was used.
+ */
+function pickInContext(reg, turn) {
+  const open = openPicks(reg, turn);
+  if (open.length === 0) return false;
+  const c = reg.scan?.ctx;
+  if (c?.status !== 'whole' || !Array.isArray(c.loaded)) return true;
+  return open.some((id) => c.loaded.includes(id));
+}
+
+/**
+ * Read the anchored log back from its start to the anchor line, at most
+ * `budget` bytes per call, for the skills loaded before the turn
+ * (reg.scan.ctx: { status: 'reading' | 'whole' | 'partial' | 'skipped',
+ * loaded, offset, end }). Skipped when no pick is left open by the turn; partial
+ * when the anchor is further in than CONTEXT_LOOKBACK_BYTES, a record there
+ * does not parse or is too long, or the log is now shorter than the anchor.
+ * @returns {number} bytes read
+ */
+function advanceLookback(reg, { budget, ctx }) {
+  const scan = reg.scan;
+  if (!scan.ctx) {
+    const end = scan.anchor_offset;
+    if (reg.runtime !== 'claude' || !scan.anchor_log || openPicks(reg, scan).length === 0) scan.ctx = { status: 'skipped' };
+    else if (!Number.isInteger(end) || end < 0 || end > CONTEXT_LOOKBACK_BYTES) scan.ctx = { status: 'partial', loaded: [] };
+    else scan.ctx = { status: 'reading', loaded: [], offset: 0, end };
+  }
+  const c = scan.ctx;
+  if (c.status !== 'reading') return 0;
+  const file = scan.anchor_log;
+  let size;
+  try { size = fs.statSync(file).size; } catch { c.status = 'partial'; return 0; }
+  if (size < c.end) { c.status = 'partial'; return 0; }
+  const sessionId = path.basename(file, '.jsonl');
+  let bytes = 0;
+  while (c.status === 'reading' && bytes < budget && c.offset < c.end) {
+    const { lines, bytes: n, skippedLine } = readLines(file, c, budget - bytes, c.end, { allowLong: bytes === 0 });
+    if (n === 0) break;
+    bytes += n;
+    if (skippedLine) { c.status = 'partial'; break; }
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      for (const ev of parseLine(line, sessionId)) {
+        if (!ev || ev.t === 'unknown') { c.status = 'partial'; break; }
+        if (ev.t !== 'tool_start') continue;
+        const probe = { ids: [], reasons: [], bg_calls: [], bg_untracked: false, delegated: false };
+        applyWorkEvent(probe, ev, ctx, { loadsOnly: true });
+        for (const id of probe.ids) if (!c.loaded.includes(id)) c.loaded.push(id);
+      }
+      if (c.status !== 'reading') break;
+    }
+  }
+  if (c.status === 'reading' && c.offset >= c.end) c.status = 'whole';
+  if (c.status !== 'reading') { delete c.offset; delete c.end; delete c.skipping; }
+  return bytes;
+}
+
 // The turn state advanceScan carries between ticks (feedTurnEvents works on a copy).
 const SCAN_FIELDS = [
   'ids', 'reasons', 'delegated', 'bg_calls', 'bg_done', 'bg_tasks', 'bg_agents', 'bg_untracked', 'bg_failed', 'whole_turn',
-  'members', 'merged',
+  'members', 'merged', 'declined',
 ];
 function pickScanFields(o) {
   const out = {};
@@ -1239,6 +1472,10 @@ export function finalizeScan(reg, { runStore, verdict } = {}) {
     if (turn.delegated === true && picked.some((id) => !ids.includes(id)) && !reasons.includes('delegated')) {
       reasons.push('delegated');
     }
+    // A pick not used this turn but loaded earlier in the session (or not
+    // known not to be): 已指定, never 没用到. A lead's own picks decide. Only
+    // added to an otherwise complete turn (another reason already says 已指定).
+    if (reasons.length === 0 && pickInContext(reg, { ids, declined: turn.declined })) reasons.push('skill_in_context');
   }
   const complete = reasons.length === 0;
   return { complete, skillIds: complete ? [...ids] : [], reasons };
@@ -1312,7 +1549,7 @@ function settleMergedHead(reg, { dir, now }) {
   for (const m of scan.members) {
     if (!fs.existsSync(regPath(dir, m))) continue;
     const verdict = m === lead
-      ? { lead: true, head: reg.source_message_id, ids: [...scan.ids], reasons: [], delegated: scan.delegated === true }
+      ? { lead: true, head: reg.source_message_id, ids: [...scan.ids], reasons: [], delegated: scan.delegated === true, declined: [...(scan.declined || [])] }
       : { lead: false, head: reg.source_message_id };
     try { writeJson(mergedPath(dir, m), verdict); } catch { return false; }
   }
@@ -1436,7 +1673,7 @@ export function followable(reg, { runStore } = {}) {
     const raw = [...scan.reasons, ...(scan.merged_reason ? [scan.merged_reason] : []), ...activityReasons({
       ...(runStore ? { runStore } : {}), convId: reg.conversation_id, sourceMessageId: reg.source_message_id,
       waiveMergedTurn: headsMergedTurn(reg),
-    })];
+    }), ...(pickInContext(reg, scan) ? ['skill_in_context'] : [])];
     return raw.includes('deferred_work') && raw.every((r) => FOLLOWABLE_REASONS.has(r));
   } catch {
     return false;
@@ -1602,7 +1839,7 @@ export function advanceFollow(reg, {
       resolve: (name) => map().resolve(name),
       resolveDir: (dir) => map().resolveDir(dir),
       known: (name) => map().known(name),
-      isLocalSkillMd: (p) => isHostSkillMd(p, { homeDir, zylosDir, skillsDir }),
+      isLocalSkillsDir: (p) => isHostSkillsDir(p, { homeDir, zylosDir, skillsDir }),
     };
     const sessionId = path.basename(file, '.jsonl');
     while (bytes < budget && cur.offset < size && !f.result && !f.abandoned) {

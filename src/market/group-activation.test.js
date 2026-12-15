@@ -973,14 +973,17 @@ test('starter message: sent at once when its DM group is not running; held while
   assert.equal(f.alerts()[WELCOME_ALERT], undefined);
 });
 
-test('starter message: a busy DM group is checked every 5 s while the message is held and restarted once idle', async (t) => {
+test('starter message: a busy DM group is checked at the first hold tick, then every 5 s while the message is held, and restarted once idle', async (t) => {
   const f = await harness(t);
   f.dash.groups.set(DM, idle(DM, { stateKind: 'working' }));
   const a = f.make();
   await f.write(a);
   assert.ok(await a.welcome(A1, { conversationId: 'cv-1' }));
   const checks = () => f.dash.calls.filter((c) => c[0] === 'group' && c[1] === DM).length;
-  const n = checks();
+  let n = checks();
+  await a.holdTick();
+  assert.equal(checks(), n + 1, 'checked at once, not 5 s after the hold');
+  n = checks();
   f.advance(DM_RESTART_CHECK_MS - 1);
   await a.holdTick();
   assert.equal(checks(), n);
@@ -995,6 +998,42 @@ test('starter message: a busy DM group is checked every 5 s while the message is
   await a.holdTick();
   assert.deepEqual(f.restarted(), [DM]);
 });
+
+test('starter message: the DM group of a just hired Agent, idle 0 s with nothing running or queued, is restarted at the first hold tick; other groups keep the 5 s idle rule', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(DM, idle(DM, { duration: 0 }));
+  f.dash.groups.set(OTHER, idle(OTHER, { duration: 0 }));
+  const a = f.make();
+  await f.write(a);
+  assert.deepEqual(f.restarted(), [], 'idle 0 s: not restarted by the write check');
+  assert.ok(await a.welcome(A1, { conversationId: 'cv-1' }));
+  await a.holdTick();
+  assert.deepEqual(f.restarted(), [DM]);
+  f.dash.groups.set(OTHER, idle(OTHER, { duration: 5 }));
+  await a.tick();
+  assert.deepEqual(f.restarted(), [DM, OTHER]);
+});
+
+for (const [name, over] of [
+  ['working', { stateKind: 'working' }],
+  ['a tool running', { tool: 'Bash' }],
+  ['queued work', { flags: ['queued'] }],
+  ['blocked', { flags: ['blocked'] }],
+  ['a stale status', { stale: true }],
+]) {
+  test(`starter message: the DM group of a just hired Agent with ${name} is not restarted, idle 0 s or not`, async (t) => {
+    const f = await harness(t);
+    f.dash.groups.set(DM, idle(DM, { duration: 0, ...over }));
+    const a = f.make();
+    await f.write(a);
+    assert.ok(await a.welcome(A1, { conversationId: 'cv-1' }));
+    for (let i = 0; i < 3; i++) {
+      await a.holdTick();
+      f.advance(DM_RESTART_CHECK_MS);
+    }
+    assert.deepEqual(f.restarted(), []);
+  });
+}
 
 test('starter message: released after 5 minutes without its marker, with the alert naming the group, the restart and the wait', async (t) => {
   const f = await harness(t);
@@ -1119,4 +1158,109 @@ test('on 1.x the legacy record is left alone and holds nothing', async (t) => {
   assert.equal(a.groupMode(), 'multi');
   await a.tick();
   assert.ok(f.state.read('activation', null).pending, 'kept for a return to the legacy path');
+});
+
+// A market skill turned off, uninstalled or revoked, then the next activation check (which hands it to the session groups).
+const skillChange = async (f, a) => {
+  a.recordSkillChange({ at: new Date(f.clock.t).toISOString() });
+};
+const skillTick = async (f, a) => {
+  await a.tick();
+  await a.settled();
+};
+
+test('skills: a market skill turned off restarts every idle running group whose session started before it; one with a newer session is left', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(DM, idle(DM));
+  f.dash.groups.set(OTHER, idle(OTHER));
+  f.dash.groups.set('telegram:fresh', idle('telegram:fresh'));
+  f.marker(OTHER, [], f.clock.t - 60_000);
+  const a = f.make();
+  f.advance(1000);
+  await skillChange(f, a);
+  f.advance(1000);
+  f.marker('telegram:fresh', [], f.clock.t);
+  await skillTick(f, a);
+  assert.deepEqual(f.restarted().sort(), [DM, OTHER]);
+  assert.equal(f.state.read('activation', null).skills, null, 'handed to the session groups');
+  assert.equal(f.saved().at(-1).kind, 'skills');
+  assert.match(f.lines.join('\n'), /market skill change: 2 of 3 running session group\(s\) to restart once idle/);
+  for (let i = 0; i < 3; i++) {
+    f.advance(ACTIVATION_CHECK_MS);
+    await skillTick(f, a);
+  }
+  assert.equal(f.restarted().length, 2, 'at most once per group');
+});
+
+test('skills: a busy group waits and is restarted once idle', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(OTHER, idle(OTHER, { stateKind: 'working' }));
+  const a = f.make();
+  await skillChange(f, a);
+  await skillTick(f, a);
+  f.advance(ACTIVATION_CHECK_MS);
+  await skillTick(f, a);
+  assert.deepEqual(f.restarted(), []);
+  assert.equal(f.savedGroup(OTHER).outcome, 'waiting_busy');
+  f.dash.groups.set(OTHER, idle(OTHER));
+  f.advance(ACTIVATION_CHECK_MS);
+  await skillTick(f, a);
+  assert.deepEqual(f.restarted(), [OTHER]);
+});
+
+test('skills: changes before the next check share one write event and one restart per group', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(OTHER, idle(OTHER));
+  const a = f.make();
+  await skillChange(f, a);
+  f.advance(1000);
+  await skillChange(f, a);
+  f.advance(1000);
+  await skillChange(f, a);
+  await skillTick(f, a);
+  assert.equal(f.saved().length, 1);
+  assert.equal(f.saved()[0].at, new Date(f.clock.t).toISOString(), 'the event is at the latest change');
+  assert.deepEqual(f.restarted(), [OTHER]);
+  // A change right after the accepted restart, before its session started, rides on it.
+  f.advance(1000);
+  await skillChange(f, a);
+  f.advance(ACTIVATION_CHECK_MS);
+  await skillTick(f, a);
+  assert.deepEqual(f.restarted(), [OTHER]);
+});
+
+test('skills: a restart that fails is tried again after the backoff and is resumed by a restarted component; nothing throws', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(OTHER, idle(OTHER));
+  f.dash.restartFailure = new DashboardError('dashboard POST: HTTP 400', { kind: 'invalid', status: 400 });
+  const a = f.make();
+  await skillChange(f, a);
+  await skillTick(f, a);
+  assert.match(f.lines.join('\n'), new RegExp(`restart of group ${OTHER} for the market skill change failed \\(dashboard POST: HTTP 400\\); tried again in 1 min`));
+  assert.equal(f.savedGroup(OTHER).attempts, 1);
+  f.dash.restartFailure = null;
+  // The component restarts: the saved event is resumed and its group restarted after the backoff.
+  const b = f.make();
+  f.advance(RETRY_BACKOFF_MS[0]);
+  await skillTick(f, b);
+  assert.deepEqual(f.restarted(), [OTHER, OTHER]);
+  assert.equal(f.savedGroup(OTHER).outcome, 'accepted');
+  assert.match(f.lines.join('\n'), /restart of group .* for the market skill change accepted/);
+});
+
+test('skills: while the Dashboard cannot be used the event waits for it; the control queue is never used on 1.x', async (t) => {
+  const f = await harness(t);
+  f.dash.groups.set(OTHER, idle(OTHER));
+  f.dash.failure = new DashboardError('no Dashboard API key', { kind: 'no_credential' });
+  let enqueued = 0;
+  const a = f.make({ control: { enqueue: async () => { enqueued += 1; return { id: 1 }; } } });
+  await skillChange(f, a);
+  await skillTick(f, a);
+  assert.deepEqual(f.restarted(), []);
+  assert.ok(f.alerts()[CREDENTIAL_ALERT]);
+  f.dash.failure = null;
+  f.advance(ACTIVATION_CHECK_MS);
+  await skillTick(f, a);
+  assert.deepEqual(f.restarted(), [OTHER]);
+  assert.equal(enqueued, 0);
 });
