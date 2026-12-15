@@ -289,13 +289,16 @@ const RUNNER_VALUE_OPTS = {
   python: ['-X', '-W', '--check-hash-based-pycs'],
   node: ['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--env-file', '--input-type', '--title', '--inspect-port'],
   ruby: ['-r', '-I', '-E', '-C'],
+  perl: ['-I', '-M', '-m'],
+  php: ['-d', '-c', '-z'],
   bash: ['-o', '-O'],
   'ts-node': ['-r', '--require', '-O', '--compiler-options', '-P', '--project'],
   tsx: ['-r', '--require', '--import', '--tsconfig'],
   bun: ['-r', '--preload', '--cwd', '--config'],
   deno: ['--config', '--import-map', '--env-file'],
 };
-const runnerValueOpts = (verb) => RUNNER_VALUE_OPTS[/^python/.test(verb) ? 'python' : ['sh', 'zsh'].includes(verb) ? 'bash' : verb] || [];
+// null: an interpreter with no table, whose every option may take a value.
+const runnerValueOpts = (verb) => RUNNER_VALUE_OPTS[/^python/.test(verb) ? 'python' : ['sh', 'zsh'].includes(verb) ? 'bash' : verb] || null;
 // Interpreter options known to take no value; any other option before the script makes its operand unsure.
 const RUNNER_FLAG_RE = /^(-[uBOsSqbvdiEItwW]+|-OO|--[\w-]+=.*|--(no-warnings|trace-warnings|enable-source-maps|inspect|inspect-brk|watch|experimental-[\w-]+|no-deprecation|trace-uncaught|preserve-symlinks|abort-on-uncaught-exception|unbuffered|verbose|quiet)|-x|-e|-v|--)$/;
 // Inputs that start or enter a turn (an `enqueue` only queues a message).
@@ -1143,8 +1146,9 @@ function bashRunArgs(simple) {
   if ((verb === 'deno' || verb === 'bun') && words[k] === 'run') k++;
   while (k < words.length && words[k].startsWith('-') && words[k] !== '-' && !words[k].startsWith('<')) {
     if (/^-(c|e|m|p|-eval|-print)$/.test(words[k]) && !(verb === 'bash' && words[k] === '-e')) return []; // inline code or a module, no script
-    if (runnerValueOpts(verb).includes(words[k])) k++;
-    else if (!RUNNER_FLAG_RE.test(words[k])) loose = true;
+    const valueOpts = runnerValueOpts(verb);
+    if (valueOpts?.includes(words[k])) k++;
+    else if (!valueOpts || !RUNNER_FLAG_RE.test(words[k])) loose = true;
     k++;
   }
   // The script on stdin: `python3 < scripts/a.py` (a heredoc body is handled by the caller).
@@ -1192,7 +1196,8 @@ const MAX_VAR_LENGTH = 4096;
 // Commands that run a command with arguments read from their input, and their options that take a value.
 const ARG_FEEDERS = new Set(['xargs', 'parallel']);
 const FEEDER_VALUE_OPTS = {
-  xargs: ['-I', '-n', '-P', '-L', '-l', '-s', '-d', '-E', '-e', '-a', '--arg-file', '--delimiter', '--max-args', '--max-procs', '--max-lines', '--max-chars', '--replace', '--eof'],
+  // (GNU xargs's -l / -e take their value only attached: `-l` alone is `-l1`.)
+  xargs: ['-I', '-n', '-P', '-L', '-s', '-d', '-E', '-a', '--arg-file', '--delimiter', '--max-args', '--max-procs', '--max-lines', '--max-chars', '--replace', '--eof'],
   parallel: ['-j', '--jobs', '-I', '-N', '-n', '-a', '--arg-file', '-d', '--delimiter', '--colsep', '-C', '--joblog', '--results', '--tmpdir', '--workdir', '--wd', '-S', '--sshlogin'],
 };
 /**
@@ -1292,11 +1297,11 @@ function bashFileArgs(command, cwd, homeDir) {
       others.push({ text: '', cwd, unknown: true });
       continue;
     }
-    // An interpreter reading its script from a heredoc, or from a pipe
-    // (`cat <<'EOF' | python3`, `echo "…" | python3`): that text is inline code.
+    // An interpreter reading its script from a heredoc, or from a pipe, through
+    // any number of hops (`cat <<'EOF' | sed … | python3`, `echo "…" | python3`): that text is inline code.
     if (!found.length && SCRIPT_RUNNERS.has(plain[0]) && typeof heredoc === 'string') others.push({ text: heredoc, cwd });
-    if (!found.length && SCRIPT_RUNNERS.has(plain[0]) && i > 0 && pipeSep(before)) {
-      others.push({ text: `${parts[i - 1].text}\n${parts[i - 1].heredoc ?? ''}`, cwd });
+    for (let j = i; !found.length && SCRIPT_RUNNERS.has(plain[0]) && j > 0 && pipeSep(parts[j].before); j--) {
+      others.push({ text: `${parts[j - 1].text}\n${parts[j - 1].heredoc ?? ''}`, cwd });
     }
     if (!found.length && !nonUse && !BASH_READ_VERBS.has(words[0])) {
       // xargs / parallel running anything but a known non-use: the file may

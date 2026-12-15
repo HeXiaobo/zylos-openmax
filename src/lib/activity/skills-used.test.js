@@ -1744,6 +1744,10 @@ test('wsb#1053 look-back: what could not be told counts only when it could touch
     ['node <abs skill dir>/', (h) => [toolRec('Bash', { command: `node ${P(h)}/` })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
     ['node ~/<skill dir>', (h) => [toolRec('Bash', { command: `node ~/${path.relative(h.home, P(h))}` })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
     ['node /tmp', () => [toolRec('Bash', { command: 'node /tmp' })], { complete: true, skillIds: [], reasons: [] }],
+    // 0T R4: perl -I, xargs -l, two pipe hops
+    ['perl -I lib <skill script>', (h) => [toolRec('Bash', { command: `perl -I lib ${P(h)}/scripts/grab.py` })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
+    ['find … | xargs -l python3', () => [toolRec('Bash', { command: 'find .claude/skills/market--price-grab -name grab.py | xargs -l python3' })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
+    ['cat <<EOF | sed … | python3', (h) => [toolRec('Bash', { command: `cat <<'EOF' | sed 's/a/a/' | python3\nimport runpy\nrunpy.run_path('${P(h)}/scripts/grab.py')\nEOF` })], { complete: false, skillIds: [], reasons: ['skill_in_context'] }],
   ];
   for (const [label, mk, want] of cases) {
     const host = makeHost();
@@ -1756,6 +1760,24 @@ test('wsb#1053 look-back: what could not be told counts only when it could touch
     const { reg, ended } = advance(host);
     assert.equal(ended, true);
     assert.deepEqual(outcome(host, reg), want, label);
+  }
+});
+
+test('wsb#1053 look-back: a skills dir that cannot be read leaves an earlier relative run 已指定 (m34)', () => {
+  const host = makeHost();
+  const SK = path.join(host.zylosDir, '.claude/skills');
+  fs.mkdirSync(path.join(SK, 'market--price-grab/scripts'), { recursive: true });
+  fs.writeFileSync(path.join(SK, 'market--price-grab/scripts/grab.py'), '');
+  appendLog(host, [userRec('older turn'), toolRec('Bash', { command: 'cd "$D"; python3 scripts/grab.py' }), turnEnd()]);
+  assert.equal(register(host, { selected: ['sk_mkt_1'] }), true);
+  appendLog(host, [userRec(inbound()), sendRec(), turnEnd()]);
+  fs.chmodSync(SK, 0o000);
+  try {
+    const { reg, ended } = advance(host);
+    assert.equal(ended, true);
+    assert.deepEqual(outcome(host, reg), { complete: false, skillIds: [], reasons: ['skill_in_context'] });
+  } finally {
+    fs.chmodSync(SK, 0o755);
   }
 });
 
@@ -1805,6 +1827,21 @@ test('wsb#1053 (0T R3): xargs commands with ordinary words, code piped to an int
     ['python3 <abs skill dir> (__main__.py)', (h) => { fs.writeFileSync(path.join(P(h), '__main__.py'), ''); return [bash(`python3 ${P(h)}`)]; }, [], USED(['sk_mkt_1'])],
     ['cd /tmp && node <abs skill dir>', (h) => [bash(`cd /tmp && node ${P(h)}`)], [], USED(['sk_mkt_1'])],
     ['node /tmp is no use', () => [bash('node /tmp')], ['sk_mkt_1'], USED([])],
+    // options that take a value, per interpreter (0T R4): perl / ruby -I, php -d, sh = bash -o
+    ['perl -I lib', (h) => [bash(`perl -I lib ${run(h)}`)], [], USED(['sk_mkt_1'])],
+    ['ruby -I lib', (h) => [bash(`ruby -I lib ${run(h)}`)], [], USED(['sk_mkt_1'])],
+    ['php -d x=1', (h) => [bash(`php -d x=1 ${run(h)}`)], [], USED(['sk_mkt_1'])],
+    ['sh -o errexit', (h) => [bash(`sh -o errexit ${run(h)}`)], [], USED(['sk_mkt_1'])],
+    // xargs -l / -e take no separate value: -l alone is -l1 (0T R4)
+    ['xargs -l python3', (h) => [bash(`find ${P(h)} -name '*.py' | xargs -l python3`)], ['sk_mkt_1'], SPECIFIED],
+    ['xargs -e python3', (h) => [bash(`find ${P(h)} -name '*.py' | xargs -e python3`)], ['sk_mkt_1'], SPECIFIED],
+    // xargs alone runs echo
+    ['xargs alone is no use', (h) => [bash(`find ${P(h)} -name '*.py' | xargs`)], ['sk_mkt_1'], USED([])],
+    // code reaching an interpreter through two pipe hops (0T R4)
+    ['cat <<EOF | sed … | python3', (h) => [bash(`cat <<'EOF' | sed 's/a/a/' | python3\nimport runpy\nrunpy.run_path('${run(h)}')\nEOF`)], ['sk_mkt_1'], SPECIFIED],
+    ['printf … | tee x | python3', (h) => [bash(`printf "import runpy; runpy.run_path('${run(h)}')" | tee /tmp/x | python3`)], ['sk_mkt_1'], SPECIFIED],
+    // a missing relative path after a known cd: not a file of the pick (m14)
+    ['cd P; cat nosuch.txt', (h) => [bash(`cd ${P(h)}; cat nosuch.txt`)], ['sk_mkt_1'], USED([])],
     // a relative glob
     ['cat scripts/*.py in the skill dir', (h) => [bash('cat scripts/*.py', P(h))], [], USED(['sk_mkt_1'])],
     // the fallback leaves system skills out: an unclassified command inside one is no use
