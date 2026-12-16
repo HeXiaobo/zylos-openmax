@@ -376,7 +376,8 @@ function recordSetupAttempt(dataDir, result, { logger, now }) {
 
 // The Dashboard key is issued only by openmax's install / upgrade hook, and only on zylos-core 1.x (a session_mode is
 // set). Installed on 0.9.x the hook issues none ('legacy') and leaves nothing pending; Core's own upgrade to 1.x runs
-// no component hook, it only restarts the services (cws-marketplace #174). So at each start, on 1.x (single / multi)
+// no component hook, it only restarts the services (cws-marketplace #174). So at each start and each runtimeGuard
+// tick (session_mode can appear after the start), on 1.x (single / multi)
 // without a usable key, the key is recorded as a deferred setup (reason dashboard_key_missing) for finishPendingSetup
 // to issue, with its retries and its 24 h window. An existing pending file is left as it is (also a given-up one: it is
 // not started over by a restart). Not in the sandbox (the host gateway stands in for the key) nor when the mode is
@@ -401,8 +402,9 @@ export function markMissingDashboardKey({ dataDir, zylosDir = zylosDirOf(process
 // Data dirs whose deferred setup is running, so two runs never overlap.
 const setupRunning = new Set();
 
-// Finishes the setup openmax's install/upgrade hook deferred while the standalone client was present
-// (cws-marketplace #158), in a worker (runSetupInWorker), only when <dataDir>/setup-pending.json exists; never throws.
+// Finishes a pending market setup (deferred by openmax's install/upgrade hook while the standalone client was present,
+// cws-marketplace #158, or recorded by markMissingDashboardKey, cws-marketplace #174), in a worker (runSetupInWorker),
+// only when <dataDir>/setup-pending.json exists; never throws.
 // retry: the call from the running module, made only once next_attempt_at has passed ('waiting' before). A given-up
 // setup is not run ('given_up'), nor one already running ('running'). Aborting `signal` stops waiting for it
 // ('aborted', not counted).
@@ -436,11 +438,17 @@ export async function finishPendingSetup({ dataDir, logger, env = process.env, r
 // state checks run every 30 s; this one asks pm2, so twice that), so a standalone client installed or started after
 // this start is handled as at start: guard.json and the same warning, then onGuarded stops the module with
 // EXIT_GUARDED and the supervisor's 10-minute re-check starts it again once the client is gone. While the guard
-// passes, a deferred setup is retried when due (finishPendingSetup) and SETUP_GIVEN_UP_ALERT follows the pending file.
+// passes, a missing Dashboard key is recorded (markMissingDashboardKey, with zylosDir), a deferred setup is retried
+// when due (finishPendingSetup) and SETUP_GIVEN_UP_ALERT follows the pending file. The key is checked on each tick,
+// not only at start: after Core's self-upgrade 0.9.x -> 1.x the module restarts before session_mode is written (the
+// supervisor's migration writes it later and restarts only c4-dispatcher), so the start still sees legacy
+// (cws-marketplace #174). Recording is idempotent (an existing pending file is left as it is), so the key setup
+// itself runs only on finishPendingSetup's backoff.
 export const GUARD_RECHECK_MS = 60 * 1000;
 
 export function runtimeGuard({
   dataDir, logger, state, onGuarded, guard, env = process.env, pendingSetup = finishPendingSetup, now = Date.now, signal = null,
+  zylosDir = null, sandboxed,
 }) {
   const skipLog = { last: '' };
   return async () => {
@@ -449,6 +457,7 @@ export function runtimeGuard({
       onGuarded();
       return;
     }
+    if (zylosDir) markMissingDashboardKey({ dataDir, zylosDir, logger, sandboxed, now });
     await pendingSetup({ dataDir, logger, env, retry: true, now, signal });
     const rec = readPendingSetup(dataDir);
     if (rec?.given_up_at) {
@@ -534,7 +543,7 @@ export async function main({ dataDir, guard, pendingSetup = finishPendingSetup, 
   const commands = spool(dataDir);
   // Not awaited: shutdown waits for the running tasks, the guard task among them.
   const guardCheck = runtimeGuard({
-    dataDir, logger, state: runtime.state, guard, pendingSetup, signal: abort.signal, onGuarded: () => { shutdown('guard', EXIT_GUARDED); },
+    dataDir, logger, state: runtime.state, guard, pendingSetup, zylosDir, sandboxed, signal: abort.signal, onGuarded: () => { shutdown('guard', EXIT_GUARDED); },
   });
   scheduler = createScheduler(buildTasks(logger, runtime, commands, { pollNow: () => scheduler?.runNow('poll'), guardCheck }), { logger });
   scheduler.start();

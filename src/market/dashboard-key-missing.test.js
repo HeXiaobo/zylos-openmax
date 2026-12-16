@@ -1,12 +1,13 @@
 // cws-marketplace #174: openmax set up on zylos-core 0.9.x gets no Dashboard key ('legacy') and nothing pending; Core's
-// own upgrade to 1.x runs no component hook. The market module's start records the missing key as a deferred setup.
+// own upgrade to 1.x runs no component hook. The market module's start and its runtimeGuard tick record the missing
+// key as a deferred setup.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { VALID_ENV, tmpHome } from './test-support/helpers.js';
 import { fakeZylos } from './test-support/fake/zylos.js';
-import { DASHBOARD_KEY_MISSING, finishPendingSetup, main, markMissingDashboardKey } from './app.js';
+import { DASHBOARD_KEY_MISSING, finishPendingSetup, main, markMissingDashboardKey, runtimeGuard } from './app.js';
 import { EXIT_CONFIG, SETUP_PENDING_FILE, writeConfig } from './config.js';
 import { keyFile, readKey, writeKey } from './dashboard.js';
 import { zylosConfigFile } from './zylos-mode.js';
@@ -117,6 +118,7 @@ test('main with market.mode "off" records nothing (cws-marketplace #174)', async
 // The key setup end to end with the real hook code in the setup worker: a `zylos` on PATH answers the Core version and
 // the Dashboard's api-key.js (run by node) issues a key, or fails while `fail` exists.
 function withKeyTools(h, { coreVersion = '1.1.2' } = {}) {
+  const calls = path.join(tmpHome(), 'generate-calls');
   const bin = path.join(tmpHome(), 'bin');
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, 'zylos'), `#!/bin/sh\necho ${coreVersion}\n`, { mode: 0o755 });
@@ -125,11 +127,13 @@ function withKeyTools(h, { coreVersion = '1.1.2' } = {}) {
   fs.mkdirSync(path.dirname(script), { recursive: true });
   fs.writeFileSync(script, `import fs from 'node:fs';
 if (process.argv[2] === 'revoke') process.exit(1);
+fs.appendFileSync(${JSON.stringify(calls)}, 'x');
 if (fs.existsSync(${JSON.stringify(fail)})) { process.stderr.write('Database not found\\n'); process.exit(1); }
 process.stdout.write('API key created: x\\nKey: ${KEY}\\nStore this key securely.\\n');
 `);
   fs.writeFileSync(path.join(path.dirname(script), 'package.json'), JSON.stringify({ type: 'module' }));
-  return { env: { HOME: path.dirname(h.zylosDir), ZYLOS_DIR: h.zylosDir, PATH: `${bin}:/usr/bin:/bin` }, fail };
+  const generateCalls = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').length : 0);
+  return { env: { HOME: path.dirname(h.zylosDir), ZYLOS_DIR: h.zylosDir, PATH: `${bin}:/usr/bin:/bin` }, fail, generateCalls };
 }
 
 test('the recorded key setup issues dashboard-key.json in the setup worker and removes the pending file (cws-marketplace #174)', { timeout: 30_000 }, async () => {
@@ -190,4 +194,83 @@ test('a Core version the service cannot read (no `zylos` on its PATH) keeps the 
   assert.equal(await finishPendingSetup({ dataDir: h.dataDir, logger, env, retry: true, now: () => T0 + 3 * MIN }), 'done');
   assert.equal(readKey(h.dataDir)?.key, KEY);
   assert.equal(fs.existsSync(h.file), false);
+});
+
+// The runtimeGuard tick as main wires it (zylosDir and sandboxed passed), with the standalone-client guard clear.
+function tick(h, env, { now, logger = memLogger() } = {}) {
+  const alerts = {};
+  const state = { setAlert(k, m) { const added = !alerts[k]; alerts[k] = m; return added; }, clearAlert(k) { delete alerts[k]; } };
+  const guard = async () => ({ blocked: false, reasons: [], skipped: [] });
+  return runtimeGuard({ dataDir: h.dataDir, logger, state, guard, env, now, zylosDir: h.zylosDir, sandboxed: false, onGuarded: () => assert.fail('guarded') });
+}
+
+test('session_mode written after the start (Core self-upgrade 0.9.x -> 1.x, then the supervisor migration): the next guard tick records the key and issues it, with no restart (cws-marketplace #174)', { timeout: 30_000 }, async () => {
+  const h = upgradedHost({ sessionMode: 'none' });
+  const { env, generateCalls } = withKeyTools(h);
+  // The module restarts with Core's upgrade, before the migration: legacy, nothing recorded.
+  assert.equal(await mainUntilPendingSetup(h), null);
+  const check = tick(h, env, { now: () => T0 });
+  await check();
+  assert.equal(fs.existsSync(h.file), false, 'still legacy: nothing recorded');
+  assert.equal(generateCalls(), 0);
+  // The supervisor writes session_mode multi and restarts only c4-dispatcher.
+  fs.writeFileSync(zylosConfigFile(h.zylosDir), JSON.stringify({ runtime: 'claude', session_mode: 'multi' }));
+  await check();
+  assert.equal(readKey(h.dataDir)?.key, KEY, 'the next tick issued the key');
+  assert.equal(fs.existsSync(h.file), false);
+  assert.equal(generateCalls(), 1);
+  await check();
+  assert.equal(generateCalls(), 1, 'a tick with the key issues nothing');
+});
+
+test('repeated guard ticks while the key setup fails run generate only on the retry backoff (cws-marketplace #174)', { timeout: 30_000 }, async () => {
+  const h = upgradedHost();
+  const { env, fail, generateCalls } = withKeyTools(h);
+  fs.writeFileSync(fail, '');
+  let t = T0;
+  const check = tick(h, env, { now: () => t });
+  await check();
+  // One attempt runs generate once, or twice when it revokes a taken name and tries again.
+  const perAttempt = generateCalls();
+  assert.ok(perAttempt >= 1 && perAttempt <= 2, String(perAttempt));
+  const rec = h.read();
+  assert.equal(rec.reason, DASHBOARD_KEY_MISSING);
+  assert.equal(rec.attempts, 1);
+  for (t = T0 + 10_000; t < T0 + MIN; t += 20_000) await check();
+  assert.equal(generateCalls(), perAttempt, 'no generate before next_attempt_at');
+  assert.deepEqual(h.read(), rec, 'the tick leaves the pending record as it is');
+  t = T0 + MIN;
+  await check();
+  assert.equal(generateCalls(), 2 * perAttempt);
+  assert.equal(h.read().attempts, 2);
+  fs.unlinkSync(fail);
+  t = Date.parse(h.read().next_attempt_at);
+  await check();
+  assert.equal(readKey(h.dataDir)?.key, KEY);
+  assert.equal(fs.existsSync(h.file), false);
+});
+
+test('main passes its zylosDir to the guard tick: session_mode written after the start is recorded on the running module (cws-marketplace #174)', { timeout: 20_000 }, async () => {
+  const h = upgradedHost({ sessionMode: 'none' });
+  writeConfig({ ...VALID_ENV, COCO_BFF_URL: 'https://127.0.0.1:9/' }, h.dataDir);
+  const seen = [];
+  let ticked;
+  const firstTick = new Promise((resolve) => { ticked = resolve; });
+  const pendingSetup = async () => { seen.push(fs.existsSync(h.file) ? h.read().reason : null); if (seen.length === 2) ticked(); return null; };
+  let calls = 0;
+  // The start check sees legacy; by the first tick (the guard task runs once at scheduler start) the supervisor's
+  // migration has written multi.
+  const guard = async () => {
+    if (++calls === 2) fs.writeFileSync(zylosConfigFile(h.zylosDir), JSON.stringify({ runtime: 'claude', session_mode: 'multi' }));
+    return { blocked: false, reasons: [], skipped: [] };
+  };
+  const otherTerm = new Set(process.listeners('SIGTERM'));
+  const run = main({ dataDir: h.dataDir, zylosDir: h.zylosDir, guard, pendingSetup, sandboxed: false });
+  let timer;
+  const reached = await Promise.race([firstTick.then(() => true), new Promise((resolve) => { timer = setTimeout(() => resolve(false), 10_000); })]);
+  clearTimeout(timer);
+  for (const l of process.listeners('SIGTERM')) if (!otherTerm.has(l)) l('SIGTERM');
+  await run;
+  assert.ok(reached, `the first tick did not run (guard calls ${calls})`);
+  assert.deepEqual(seen.slice(0, 2), [null, DASHBOARD_KEY_MISSING], 'the start saw legacy; the first tick recorded the key');
 });

@@ -145,10 +145,12 @@ export async function setupMarket({
   }
 }
 
-// Called by the market module once it passes the guard: when an install or upgrade hook deferred the setup because
-// the standalone client was present, finish it now (cws-marketplace #158), so removing the standalone client needs no
-// manual `node hooks/lib/market-setup.js` and no restart. The pending file stays when the setup fails or a step of it
-// does not work ('incomplete'), so the next start tries again. Never throws; resolves to setupMarket's result, or null
+// Called by the market module once it passes the guard: when a setup is pending, finish it now. It was deferred by an
+// install or upgrade hook because the standalone client was present (cws-marketplace #158), so removing the standalone
+// client needs no manual `node hooks/lib/market-setup.js` and no restart; or the module recorded it because
+// zylos-core 1.x has no usable Dashboard key (reason dashboard_key_missing, cws-marketplace #174). The pending file
+// stays when the setup fails or a step of it does not work ('incomplete'), so the module tries again on its retry
+// backoff. Never throws; resolves to setupMarket's result, or null
 // when nothing was pending.
 export async function runPendingSetup({ env = process.env, dataDir = resolveDataDir(env), setup = setupMarket, log = console.log, error = console.error } = {}) {
   try {
