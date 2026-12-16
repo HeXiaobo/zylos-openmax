@@ -7,6 +7,7 @@
  *   node src/cli/conn.js <command> '<json-params>'
  *   node src/cli/conn.js conn.list     '{}'
  *   node src/cli/conn.js conn.acquire  '{"connectionId":"..."}'
+ *   node src/cli/conn.js conn.shops    '{"connectionId":"..."}'
  */
 
 import fs from 'fs';
@@ -25,6 +26,7 @@ import {
   runProxyExecuteWithUploads, openLocalFile, putFileToPresignedUrl, uploadSlotPath,
 } from '../lib/composio-upload.js';
 import { acquireCredential, signRequestCall } from '../lib/connection-events.js';
+import { connectionShops } from '../lib/connection-shops.js';
 import { parseEndpoint } from '../lib/message.js';
 import { contextMetadata, fitsContextDataLimit } from '../lib/message-context.js';
 import { invokeDirect, resolveActionDef, resolveCredential, unknownActionError } from '../lib/direct-exec.js';
@@ -2638,6 +2640,20 @@ export const COMMANDS = {
   // tombstone pointing at conn.invoke; no standalone execute verb remains here.
   'conn.execute': () => { throw proxyDeprecatedError('conn.execute'); },
 
+  // The shops a TikTok Shop connection can use (the list saved at
+  // authorization, cws-connect's authorized_shops placeholder), WITHOUT the
+  // token: Acquire is called but only the parsed shop list is returned
+  // (src/lib/connection-shops.js). get_authorized_shops reads TikTok live and
+  // can list shops this connection cannot use; this list is the one the
+  // platform's signer accepts.
+  'conn.shops': () => {
+    const connId = params.connectionId || params.connection_id;
+    if (!connId) throw Object.assign(new Error('connectionId is required'), { status: 400 });
+    const orgId = requireOrgId();
+    if (!resolveSelfMemberId(orgId)) throw Object.assign(new Error('cannot resolve agent member_id'), { status: 400 });
+    return connectionShops(orgId, connId);
+  },
+
   // Get connection details (status, owner, scopes, etc.).
   'conn.status': () => {
     const connId = params.connectionId || params.connection_id;
@@ -2901,6 +2917,7 @@ Connections
                                                                  # post the "create this custom connector?" confirmation card (creates nothing; no secrets)
   conn.acquire        {connectionId}                            # acquire the direct access_token for a connection
   conn.actions        {connectionId, cursor?, limit?}           # discover named actions for a connection (paged: next_cursor → cursor)
+  conn.shops          {connectionId}                            # TikTok Shop: the shops this connection can use (saved list, no token)
   conn.status         {connectionId}                            # get connection details (status, owner, scopes)
 
 Applications

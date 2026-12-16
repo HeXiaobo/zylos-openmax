@@ -64,6 +64,7 @@ for (const c of [
   { command: 'conn.list', params: {} },
   { command: 'conn.status', params: { connectionId: 'c1' } },
   { command: 'conn.acquire', params: { connectionId: 'c1' } },
+  { command: 'conn.shops', params: { connectionId: 'c1' } },
   { command: 'conn.actions', params: { connectionId: 'c1' } },
   // conn.execute / conn.proxy are direct-only tombstones now (proxy deprecated/
   // removed) — they throw BEFORE any org resolution, so they are covered by a

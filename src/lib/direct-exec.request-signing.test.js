@@ -212,7 +212,7 @@ for (const [code, status, re] of [
   ['CONNECT_SIGNING_NOT_ENABLED', 422, /does not use request signing.*conn\.clear_cache/],
   ['CONNECT_REQUEST_NOT_IN_CATALOG', 400, /does not match this action.*conn\.catalog \{refresh:true\}/],
   ['CONNECT_BODY_TOO_LARGE', 400, /exceeds the signing limit/],
-  ['CONNECT_SHOP_NOT_AUTHORIZED', 400, /get_authorized_shops.*shop_cipher/],
+  ['CONNECT_SHOP_NOT_AUTHORIZED', 400, /conn\.shops \{connectionId\}.*get_authorized_shops.*only if conn\.shops is not available.*shop_cipher/],
   ['CONNECT_CLIENT_UPGRADE_REQUIRED', 426, /upgrade the openmax plugin/],
 ]) {
   test(`signing: ${code} → clear error (${status}), not retried, nothing sent`, async () => {
