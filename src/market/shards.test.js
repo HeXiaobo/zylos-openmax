@@ -13,7 +13,7 @@ import {
   DATA_LABEL, DATA_LINE, GROUP_MARKER_DIR, MARKER_FILE, PRIORITY_LINE, composeParts, emitSlot, groupMarkerFile, readGroupMarker, readGroupMarkers,
 } from './shard-emitter.js';
 import { installShards } from './hooks/lib/shards.js';
-import { fakeZylos, seedLegacyDeclarations } from './test-support/fake/zylos.js';
+import { fakeZylos, seedLegacyDeclarations, writeSlotHooks } from './test-support/fake/zylos.js';
 
 const ID = '0190f000-0000-7000-8000-000000000001';
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -363,16 +363,134 @@ test('Core 1.1.0 host cleanup preserves other declarations and skips hook sync',
   assert.deepEqual(fs.readdirSync(shardsDir(z)), ['market-template-2.json']);
 });
 
-test('unsupported and unreadable host Core do not register shards', () => {
-  for (const version of ['1.0.5', '1.1.0-beta.6', null]) {
+test('an unreadable host Core, or an older Core in a sandbox, does not register shards', () => {
+  for (const [version, sandboxed] of [[null, false], ['0.9.6', true], ['1.0.5', true]]) {
     const z = zylos({ version });
     const env = { PATH: '' };
     const errors = [];
-    assert.equal(declarationsReady(z, { env, sandboxed: false }), false);
-    assert.equal(installShards({ env, zylosDir: z, sandboxed: false, error: (msg) => errors.push(msg) }), false);
+    assert.equal(declarationsReady(z, { env, sandboxed }), false);
+    assert.equal(installShards({ env, zylosDir: z, sandboxed, error: (msg) => errors.push(msg), sync: () => assert.fail('no sync') }), false);
     assert.match(errors.join('\n'), /requires Core 1\.1\.0 or later/);
     assert.equal(fs.existsSync(shardsDir(z)), false);
   }
+});
+
+// A child process that resolves the instance root (emitSlot reads <zylos>/.zylos/config.json) gets a temp HOME and
+// ZYLOS_DIR, never this machine's ~/zylos.
+const isolated = () => { const home = tmpHome(); return { HOME: home, ZYLOS_DIR: path.join(home, 'zylos') }; };
+
+// Stands in for Core's hook sync: turns the declarations into slot hooks of the active runtime.
+const fakeSync = (calls) => (z) => { calls.push(z); writeSlotHooks(z); };
+const readDecl = (z, n) => JSON.parse(fs.readFileSync(path.join(shardsDir(z), `${shardName(n)}.json`), 'utf8'));
+
+test('Core before 1.1.0 (not sandboxed): the four shards.d declarations name the emit-only market-template-N.js and the hook sync runs (#433)', () => {
+  for (const version of ['0.9.6', '1.0.5', '1.1.0-beta.6']) {
+    const z = zylos({ version });
+    const env = { PATH: '' };
+    const calls = [];
+    assert.equal(declarationsReady(z, { env, sandboxed: false }), false);
+    const logs = [];
+    assert.equal(installShards({ env, zylosDir: z, sandboxed: false, log: (l) => logs.push(l), error: (l) => assert.fail(l), sync: fakeSync(calls) }), true, version);
+    assert.deepEqual(calls, [z]);
+    for (const n of [1, 2, 3, 4]) {
+      assert.deepEqual(readDecl(z, n), { name: shardName(n), order: 60 + n, emitter: `skills/openmax/src/market/shards/market-template-${n}.js`, budget: { maxChars: 10000, maxTokens: 2200 } });
+      assert.ok(fs.existsSync(path.join(z, '.claude', readDecl(z, n).emitter)), 'the emitter resolves in the installed skill');
+    }
+    assert.match(logs.join('\n'), new RegExp(`for Core ${version.replaceAll('.', '\\.')}`));
+    // Only the 1.1.0 betas need the owner's approval of each shards.d shard.
+    assert.equal(logs.some((l) => l.includes('zylos sandbox hooks approve openmax session_start:market-template-4 <digest> all')), version.startsWith('1.1.0-'), version);
+    assert.equal(declarationsReady(z, { env, sandboxed: false }), true);
+    // Run again: nothing to write and the hooks are present, so no hook sync.
+    assert.equal(installShards({ env, zylosDir: z, sandboxed: false, log: () => {}, error: (l) => assert.fail(l), sync: fakeSync(calls) }), true);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('Core before 1.1.0: declarations left by openmax 2.41.0 or older are already valid and are kept as they are (#433)', () => {
+  const z = zylos({ version: '0.9.6', hooks: true });
+  const dir = shardsDir(z);
+  fs.mkdirSync(dir, { recursive: true });
+  // Byte for byte what 2.41.0 wrote on a real host.
+  for (const n of [1, 2, 3, 4]) {
+    fs.writeFileSync(path.join(dir, `${shardName(n)}.json`), `{"name":"market-template-${n}","order":6${n},"emitter":"skills/openmax/src/market/shards/market-template-${n}.js","budget":{"maxChars":10000,"maxTokens":2200}}`);
+  }
+  fs.writeFileSync(path.join(dir, 'other-component.json'), '{"name":"other","order":10,"emitter":"skills/other/emit.js"}');
+  const before = fs.readdirSync(dir).map((f) => fs.statSync(path.join(dir, f)).mtimeMs);
+  const env = { PATH: '' };
+  assert.equal(declarationsReady(z, { env, sandboxed: false }), true, 'its emitter resolves in this package');
+  assert.equal(installShards({ env, zylosDir: z, sandboxed: false, log: () => assert.fail('nothing to write'), error: (l) => assert.fail(l), sync: () => assert.fail('no sync') }), true);
+  assert.deepEqual(fs.readdirSync(dir).map((f) => fs.statSync(path.join(dir, f)).mtimeMs), before);
+});
+
+test('Core before 1.1.0: not ready while a slot hook is missing; a failed sync fails the setup', () => {
+  const z = zylos({ version: '0.9.6' });
+  seedLegacyDeclarations(z);
+  writeSlotHooks(z, { slots: [1, 2, 3] });
+  const env = { PATH: '' };
+  assert.equal(declarationsReady(z, { env, sandboxed: false }), false);
+  const errors = [];
+  assert.equal(installShards({ env, zylosDir: z, sandboxed: false, log: () => {}, error: (l) => errors.push(l), sync: () => { throw new Error('zylos hook sync failed (exit 1)'); } }), false);
+  assert.match(errors.join('\n'), /zylos hook sync failed/);
+  // Codex runtime: its hook file counts, not settings.json.
+  writeSlotHooks(z);
+  fs.mkdirSync(path.join(z, '.zylos'), { recursive: true });
+  fs.writeFileSync(path.join(z, '.zylos', 'config.json'), '{"runtime":"codex"}');
+  assert.equal(declarationsReady(z, { env, sandboxed: false }), false);
+  writeSlotHooks(z, { runtime: 'codex' });
+  assert.equal(declarationsReady(z, { env, sandboxed: false }), true);
+});
+
+test('Core 1.1.0+: our shards.d declarations are removed and no hook sync runs (#433)', () => {
+  for (const version of ['1.1.0', '1.1.2']) {
+    const z = zylos({ version });
+    const dir = shardsDir(z);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const n of [1, 2, 3, 4]) fs.writeFileSync(path.join(dir, `${shardName(n)}.json`), JSON.stringify(declaration(n)));
+    assert.equal(installShards({ env: { PATH: '' }, zylosDir: z, sandboxed: false, log: () => {}, error: (l) => assert.fail(l), sync: () => assert.fail('no sync') }), true);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  }
+});
+
+test('market-template-N.js imported by Core 0.9.x/1.0.x: emit(payload) returns the shard and the import neither reads stdin nor writes stdout (#433)', () => {
+  const d = slotted('legacy template\n');
+  // Like Core 0.9.6 / 1.0.5 shard-registry emitComponentShard: import the emitter, call module.emit ?? module.default.
+  const script = `const m = await import(process.env.EMITTER); const emit = m.emit ?? m.default;
+    if (typeof emit !== 'function') throw new Error('exports no emit() function');
+    process.stderr.write(JSON.stringify({ text: await emit({ session_id: 's', source: 'startup' }) }));`;
+  for (const n of [1, 2]) {
+    // stdin stays open (never ended): an import that read it would hang until the timeout.
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...isolated(), OM_MARKETPLACE_CLIENT_HOME: d, PATH: '', EMITTER: path.join(ROOT, 'shards', `${shardName(n)}.js`) },
+      encoding: 'utf8', timeout: 10_000, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, '', 'nothing written to the orchestrator stdout');
+    const { text } = JSON.parse(r.stderr);
+    assert.equal(text, n === 1 ? `${PRIORITY_LINE}\nTemplate files are under ${path.join(d, 'templates', ID)}/\n\nlegacy template\n` : '');
+  }
+  assert.ok(fs.existsSync(path.join(d, MARKER_FILE)), 'shard 1 records injected.json on the legacy path');
+});
+
+test('market-template-N.js under Core 1.1\'s legacy runner (hook-entry.mjs: argv set to the emitter, packet read by the runner) prints one packet (#433 P3-1)', () => {
+  const d = slotted('runner template\n');
+  // cli/lib/sandbox/hook-entry.mjs at zylos-core v1.1.2, legacy branch.
+  const runner = `import fs from 'node:fs'; import { pathToFileURL } from 'node:url';
+    const script = process.env.EMITTER; process.argv = [process.execPath, script];
+    const module = await import(pathToFileURL(script).href);
+    const { context } = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const emit = module.emit ?? module.default;
+    const text = await emit(context);
+    process.stdout.write(JSON.stringify({ version: 1, text: text ?? '' }));`;
+  const input = JSON.stringify({ version: 1, hook_event_name: 'SessionStart', hook_id: shardName(1), context: { component: 'openmax', session_group: 'origin', session_id: 'sess' } });
+  const run = (file) => spawnSync(process.execPath, ['--input-type=module', '-e', runner], {
+    input, env: { ...isolated(), OM_MARKETPLACE_CLIENT_HOME: d, PATH: '', EMITTER: path.join(ROOT, 'shards', file) }, encoding: 'utf8', timeout: 10_000,
+  });
+  const r = run(`${shardName(1)}.js`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { version: 1, text: `${PRIORITY_LINE}\nTemplate files are under ${path.join(d, 'templates', ID)}/\n\nrunner template\n` });
+  assert.equal(JSON.parse(fs.readFileSync(groupMarkerFile(d, 'origin'), 'utf8')).session_id, 'sess', 'the packet context names the session group');
+  // The SKILL.md script entry is not an emitter: under the same runner it fails (why shards.d never names it).
+  assert.notEqual(run('session-start-1.js').status, 0);
 });
 
 test('sandbox setup works without host files and reports all four approvals', () => {

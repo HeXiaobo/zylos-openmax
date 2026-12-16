@@ -193,6 +193,9 @@ test('standalone client installed at upgrade, then removed: built-in skills land
   const components = path.join(zylosDir, '.zylos', 'components.json');
   fs.mkdirSync(path.dirname(components), { recursive: true });
   fs.writeFileSync(components, JSON.stringify({ openmax: { version: '2.41.0' }, 'om-marketplace-client': { version: '0.13.0' } }));
+  // Its post-install wrote its config.json (without one the listed component is a refused install's shell, #166).
+  fs.mkdirSync(path.join(zylosDir, 'components', 'om-marketplace-client'), { recursive: true });
+  fs.writeFileSync(path.join(zylosDir, 'components', 'om-marketplace-client', 'config.json'), '{}');
 
   const hook = path.join(import.meta.dirname, '..', '..', 'hooks', 'lib', 'market-setup.js');
   const r = spawnSync(process.execPath, [hook], { env, encoding: 'utf8', timeout: 30_000 });

@@ -66,6 +66,7 @@ import {
 } from '../lib/activity/reply.js';
 import { SOURCE_MESSAGE_ID_RE } from '../lib/activity/constants.js';
 import { planFirstReply, postRecordingFirstReply } from '../lib/activity/skills-used.js';
+import { exitAfterFlush } from '../lib/cli-exit.js';
 
 
 // Canonical 8-4-4-4-12 hex UUID (any version), as cws-core requires for path ids.
@@ -1338,13 +1339,13 @@ Environment:
 async function main() {
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     printUsage();
-    process.exit(0);
+    return exitAfterFlush(0);
   }
   const handler = COMMANDS[command];
   if (!handler) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exit(1);
+    return exitAfterFlush(1);
   }
   try {
     const result = await handler();
@@ -1356,7 +1357,7 @@ async function main() {
     const fieldErrors = err.body?.error?.errors;
     if (Array.isArray(fieldErrors) && fieldErrors.length > 0) payload.errors = fieldErrors;
     console.error(JSON.stringify(payload));
-    process.exit(1);
+    return exitAfterFlush(1);
   }
 }
 

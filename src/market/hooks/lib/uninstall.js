@@ -10,7 +10,7 @@ import { isCanonicalUuid } from '../../ids.js';
 import { SKILL_DIR_PREFIX } from '../../land.js';
 import { readMarker } from '../../skills.js';
 import { quarantine as quarantineTemplate } from '../../templates.js';
-import { defaultZylosDir, emptySlots, ownedDeclarations, writeSlots } from '../../shards.js';
+import { defaultZylosDir, emptySlots, manifestCoreVersion, manifestShards, ownedDeclarations, syncHooks, writeSlots } from '../../shards.js';
 import { revokeDashboardKey, runCommand } from './dashboard-key.js';
 
 export const SERVICE = 'zylos-om-marketplace-client';
@@ -126,11 +126,19 @@ export function dropUninstalledRecords(state, { skillsDir, dataDir, now = Date.n
   return ids.length;
 }
 
-// Core refreshes the session-start hooks after the component is removed.
-function removeDeclarations(zylosDir, log) {
+// Core 1.1.0+ refreshes the session-start hooks after the component is removed. An older Core does not, so its hook
+// sync runs here to drop the slot hooks of the removed declarations.
+function removeDeclarations(zylosDir, log, { env, sync }) {
   const owned = [...ownedDeclarations(zylosDir)];
   for (const file of owned) fs.rmSync(file, { force: true });
-  if (owned.length) log(`removed ${owned.length} template shard declaration(s)`);
+  if (!owned.length) return;
+  log(`removed ${owned.length} template shard declaration(s)`);
+  if (manifestShards(manifestCoreVersion(zylosDir, env)) !== false) return;
+  try {
+    sync(zylosDir, { env });
+  } catch (err) {
+    log(`hook sync failed (${err.message}); run \`zylos init\` to refresh hooks`);
+  }
 }
 
 function step(log, what, fn) {
@@ -171,11 +179,12 @@ export async function preUninstall({
   env = process.env, dataDir, zylosDir = defaultZylosDir(env), skillsDir = path.join(zylosDir, '.claude', 'skills'),
   stop = stopService, lockWaitMs = LOCK_WAIT_MS, termGraceMs = TERM_GRACE_MS, reportTimeoutMs = REPORT_TIMEOUT_MS,
   run = runCommand, log = (l) => console.log(`[openmax market] ${l}`), keepContent = false, sandboxed = isSandboxed(),
+  sync = syncHooks,
 }) {
   stop();
   revokeDashboardKey({ env, zylosDir, dataDir, run, log });
   // Core's host uninstall calls removeLegacyComponentShards before refreshing SessionStart hooks.
-  if (!sandboxed) step(log, 'removing the template shard declarations', () => removeDeclarations(zylosDir, log));
+  if (!sandboxed) step(log, 'removing the template shard declarations', () => removeDeclarations(zylosDir, log, { env, sync }));
   if (keepContent) {
     log('the standalone om-marketplace-client is installed; market skills and templates are left to it');
     return true;

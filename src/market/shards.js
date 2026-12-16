@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { HOST_SKILL, MODULE_REL } from './config.js';
 import { isCanonicalUuid, isSha256Hex } from './ids.js';
 import { readJson, writeJsonAtomic } from './state.js';
@@ -16,6 +18,7 @@ export const SHARD_BUDGET = Object.freeze({ maxChars: 10000, maxTokens: 2200 });
 export const SHARD_HEADER_RESERVE = Object.freeze({ maxChars: 200, maxTokens: 50 });
 const ORDER_BASE = 60;
 const SLOTS = Array.from({ length: SLOT_COUNT }, (_, i) => i + 1);
+const ENTRY_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'shards');
 
 export const shardName = (n) => `market-template-${n}`;
 
@@ -56,25 +59,120 @@ export function defaultZylosDir(env = process.env) {
 }
 
 export const shardsDir = (zylosDir) => path.join(zylosDir, '.zylos', 'shards.d');
-const emitterRel = (n) => `skills/${HOST_SKILL}/${MODULE_REL}/shards/${shardName(n)}.js`;
+// Up to 2.41.0 the shards.d emitters were these same files, so a declaration an older openmax wrote is still valid.
+const emitterFile = (n) => `${shardName(n)}.js`;
+const emitterRel = (n) => `skills/${HOST_SKILL}/${MODULE_REL}/shards/${emitterFile(n)}`;
 
+// The shards.d declaration of slot n for Core < MIN_SHARD_CORE_VERSION. Its emitter is emit-only
+// (shards/market-template-N.js); Core 1.1.0+ runs shards/session-start-N.js from SKILL.md instead
+// (see shards/session-start.js).
 export function declaration(n) {
   return { name: shardName(n), order: ORDER_BASE + n, emitter: emitterRel(n), budget: { ...SHARD_BUDGET } };
 }
 
-// When this minimum reaches 1.1.1 or later, remove hostCleanupCommand(), its message, and the corresponding tests.
+// Core reads the template shards from openmax's SKILL.md from this version on; older Cores only from shards.d.
 export const MIN_SHARD_CORE_VERSION = '1.1.0';
 
 export function manifestCoreVersion(zylosDir, env = process.env) {
   return readCoreVersion({ env: { ...env, ZYLOS_DIR: zylosDir } });
 }
 
-// The manifest makes template writes possible. Session markers still confirm activation.
+// True when Core loads the shards from the manifest; false on an older Core; null when the version is unknown.
+export function manifestShards(version) {
+  const comparison = compareCoreVersions(version, MIN_SHARD_CORE_VERSION);
+  return comparison === null ? null : comparison >= 0;
+}
+
+const realOrNull = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+const registryPresent = (zylosDir) => fs.existsSync(path.join(zylosDir, '.claude', 'skills', 'activity-monitor', 'scripts', 'shard-registry.js'));
+
+// The active zylos runtime, 'claude' or 'codex'.
+export function runtimeOf(zylosDir) {
+  let runtime = 'claude';
+  try { runtime = JSON.parse(fs.readFileSync(path.join(zylosDir, '.zylos', 'config.json'), 'utf8')).runtime ?? 'claude'; } catch { /* default */ }
+  return runtime === 'codex' ? 'codex' : 'claude';
+}
+
+// The hook file of the active runtime: Codex reads .codex/hooks.json, Claude .claude/settings.json.
+export function hookFile(zylosDir) {
+  return runtimeOf(zylosDir) === 'codex' ? path.join(zylosDir, '.codex', 'hooks.json') : path.join(zylosDir, '.claude', 'settings.json');
+}
+
+const SLOT_COMMAND = (n) => (c) => c.includes('session-start-orchestrator.js') && c.trim().endsWith(` --shard ${shardName(n)}`);
+
+// True when Core's hook sync has turned the four declarations into SessionStart hooks of the active runtime.
+export function hooksPresent(zylosDir) {
+  let cfg;
+  try { cfg = JSON.parse(fs.readFileSync(hookFile(zylosDir), 'utf8')); } catch { return false; }
+  const groups = cfg?.hooks?.SessionStart;
+  const commands = (Array.isArray(groups) ? groups : []).flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : []))
+    .map((h) => h?.command).filter((c) => typeof c === 'string');
+  return SLOTS.every((n) => commands.some(SLOT_COMMAND(n)));
+}
+
+// True when every declaration is in shards.d and its emitter resolves to this client's entry file.
+export function declarationsInPlace(zylosDir) {
+  return SLOTS.every((n) => {
+    let raw;
+    try { raw = readJson(path.join(shardsDir(zylosDir), `${shardName(n)}.json`), null); } catch { return false; }
+    const real = realOrNull(path.join(zylosDir, '.claude', emitterRel(n)));
+    return JSON.stringify(raw) === JSON.stringify(declaration(n)) && real !== null && real === realOrNull(path.join(ENTRY_DIR, emitterFile(n)));
+  });
+}
+
+// Whether template writes can reach a session. Core 1.1.0+: the manifest declares the shards. Unknown version: only
+// in a sandbox, where Core's package metadata may be outside the component mount namespace. Older Core (not
+// sandboxed): the shards.d declarations are in place and the hook sync has added their hooks.
 export function declarationsReady(zylosDir, { env = process.env, sandboxed = isSandboxed(),
   version = manifestCoreVersion(zylosDir, env) } = {}) {
-  const comparison = compareCoreVersions(version, MIN_SHARD_CORE_VERSION);
-  // Core's package metadata may be outside the component mount namespace.
-  return comparison === null ? sandboxed : comparison >= 0;
+  const manifest = manifestShards(version);
+  if (manifest === null) return sandboxed;
+  if (manifest) return true;
+  return !sandboxed && declarationsInPlace(zylosDir) && hooksPresent(zylosDir);
+}
+
+// Writes the four declarations for Core < MIN_SHARD_CORE_VERSION; returns the names written. A file that already
+// equals the declaration is left alone (a declaration written by openmax 2.41.0 or older is identical); any other file of
+// the same name is replaced. No other file in shards.d is touched.
+export function ensureDeclarations(zylosDir) {
+  if (!registryPresent(zylosDir)) throw new Error('this zylos has no session-start shard registry');
+  for (const n of SLOTS) {
+    if (realOrNull(path.join(zylosDir, '.claude', emitterRel(n))) !== realOrNull(path.join(ENTRY_DIR, emitterFile(n)))) {
+      throw new Error(`the market module is not installed under ${path.join(zylosDir, '.claude', 'skills', HOST_SKILL, MODULE_REL)}`);
+    }
+  }
+  const dir = shardsDir(zylosDir);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!fs.lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a directory`);
+  const written = [];
+  for (const n of SLOTS) {
+    const file = path.join(dir, `${shardName(n)}.json`);
+    let cur = null;
+    try { cur = readJson(file, null); } catch { /* replaced below */ }
+    if (JSON.stringify(cur) === JSON.stringify(declaration(n))) continue;
+    writeJsonAtomic(file, declaration(n));
+    written.push(shardName(n));
+  }
+  return written;
+}
+
+// Core generates session-start hooks from shards.d only in its hook sync (cli/lib/sync-settings-hooks.js in the
+// installed zylos package, found through the zylos command on PATH).
+export function findHookSyncScript(env = process.env) {
+  for (const dir of (env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
+    const bin = realOrNull(path.join(dir, 'zylos'));
+    if (!bin) continue;
+    const script = path.join(path.dirname(bin), 'lib', 'sync-settings-hooks.js');
+    if (fs.existsSync(script)) return script;
+  }
+  return null;
+}
+
+export function syncHooks(zylosDir, { env = process.env, spawn = spawnSync } = {}) {
+  const script = findHookSyncScript(env);
+  if (!script) throw new Error('zylos hook sync script not found');
+  const r = spawn(process.execPath, [script], { env: { ...env, ZYLOS_DIR: zylosDir }, stdio: 'inherit', timeout: 60_000 });
+  if (r.status !== 0) throw new Error(`zylos hook sync failed (${r.error?.code ?? `exit ${r.status}`})`);
 }
 
 export function* ownedDeclarations(zylosDir) {

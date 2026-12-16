@@ -39,7 +39,7 @@ async function withServer(t, respond) {
   return { requests, run };
 }
 
-// The CLI prints pretty JSON last; [rpc] lines (when on) come before it.
+// The CLI prints pretty JSON on stdout; [rpc] lines (when on) go to stderr.
 function result(stdout) {
   return JSON.parse(stdout.slice(stdout.search(/^\{/m)));
 }
@@ -98,7 +98,7 @@ test('one page: the request carries cursor / limit and every comment comes out i
   // No anchor internals for the Agent.
   assert.doesNotMatch(out.stdout.slice(out.stdout.search(/^\{/m)), /prefix|suffix|snapshot|avatar_url|owner_member_id/);
   // The comments stay out of the [rpc] lines; the result prints them once.
-  const rpc = out.stdout.split('\n').filter(line => line.startsWith('[rpc]'));
+  const rpc = out.stderr.split('\n').filter(line => line.startsWith('[rpc]'));
   assert.equal(rpc.length, 2);
   assert.match(rpc[1], /"data":"\[REDACTED\]"/);
   for (const line of rpc) assert.doesNotMatch(line, /数据口径/);
@@ -146,7 +146,7 @@ test('replies: each comment prints edited_at, reply_count and its replies oldest
   const printedText = out.stdout.slice(out.stdout.search(/^\{/m));
   assert.doesNotMatch(printedText, /avatar_url|owner_member_id/);
   assert.doesNotMatch(JSON.stringify(first.replies), /page_id/);
-  for (const line of out.stdout.split('\n').filter(l => l.startsWith('[rpc]'))) assert.doesNotMatch(line, /同口径|looks right/);
+  for (const line of out.stderr.split('\n').filter(l => l.startsWith('[rpc]'))) assert.doesNotMatch(line, /同口径|looks right/);
 });
 
 test('replies: reply_count is never below the replies printed', async t => {
