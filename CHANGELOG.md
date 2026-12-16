@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`conn.shops {connectionId}`: the shops a TikTok Shop connection can use, without the token (INT acceptance 12-14, observation 2).** A TikTok Shop connection (TikTok Shop, TikTok Shop Affiliate and their Cross-Border versions) only accepts the shops saved when the merchant authorized it, but the connector's `get_authorized_shops` reads TikTok live and can list more (a single-shop MY cross-border connection listed SG, GB and MY, and the Agent called all three authorized). cws-connect now hands the saved list out on Acquire as the `authorized_shops` placeholder; `conn.shops` calls Acquire and returns only `{connectionId, count, shops[{id, name, region, seller_type, cipher}], note}` (no token, no other credential or placeholder field; the credential cache is not written). An empty list says a new connection is needed; a connection without the placeholder (not TikTok Shop, or an older cws-connect) answers 422 `connection_shops_not_available`, a malformed one 502 `connection_shops_invalid`. `references/conn-operations.md` documents it and the `CONNECT_SHOP_NOT_AUTHORIZED` row now points at it (the refusal text also names the usable shops). SKILL.md is unchanged.
+
 ### Changed
 
 - **The deprecated send verbs and legacy thread endpoints no longer name 2.36.0.** `comm.send`, `comm.send_card`, `comm.ask`, `comm.ask_card` and legacy thread endpoints (`|thread:…|parent:…`, `[OPENMAX THREAD]/`) still work with a warning (the refusal announced for 2.36.0 was deferred). Their warnings, the `comm.js` help, SKILL.md (same length) and the references now say they are deprecated and will be removed (or refused) in a later release.

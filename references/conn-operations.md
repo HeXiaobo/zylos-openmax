@@ -167,6 +167,30 @@ Get connection details: status, owner, application, scopes, expiry.
 node src/cli/conn.js conn.status '{"connectionId":"2b0e4f41-..."}'
 ```
 
+### conn.shops
+TikTok Shop connections only (TikTok Shop, TikTok Shop Affiliate and their
+Cross-Border versions): the shops this connection can use — the list saved
+when the merchant authorized it. Returns `{connectionId, count, shops[{id,
+name, region, seller_type, cipher}], note}`; never the token (safe to call,
+unlike `conn.acquire`). Does not write the credential cache.
+
+```bash
+node src/cli/conn.js conn.shops '{"connectionId":"2b0e4f41-..."}'
+```
+
+The connector's `get_authorized_shops` action reads TikTok live and can list
+more shops (e.g. every market of a cross-border seller); only the shops in
+`conn.shops` work with this connection, any other is refused with
+`CONNECT_SHOP_NOT_AUTHORIZED`. When the user asks which shops are authorized,
+answer from `conn.shops`, and mark a shop that only `get_authorized_shops`
+lists as not usable by this connection (it needs a new connection). Take the
+`cipher` from either list. `count: 0` means the connection has no saved shop
+list: every shop is refused — tell the user the `note` (a new connection with
+the same seller account). Errors: `connection_shops_not_available` (422) — the
+connection is not a TikTok Shop connection, or the platform does not send the
+list yet: fall back to `get_authorized_shops` and the refusal text;
+`connection_shops_invalid` (502) — report it, do not retry in a loop.
+
 ### conn.app_actions
 Discover the **app-keyed action catalog** for an application — every action the app exposes (each with its `input_schema`), **without needing an existing connection**. Unlike `conn.actions` (connection-scoped and gated on the connection-agent authorization boundary), this is capability metadata readable by any org member: use it to see what an app can do before a connection exists, or to build a per-application capability cache shared across that app's connections.
 
@@ -830,7 +854,7 @@ them except `signed_request_redirected` nothing was sent; the CLI error carries
 
 | `code` | status | What to do |
 |---|---|---|
-| `CONNECT_SHOP_NOT_AUTHORIZED` | 400 | The `shop_cipher` you passed is not a shop of this connection. Call the connector's `get_authorized_shops` action and pass one of its `cipher` values (a connection with several shops needs `shop_cipher` on shop actions; with one shop it is filled in for you). If the shop is missing, follow the server's text in the error (an active connection cannot be re-authorized: the user creates a new connection with the same seller account, grants it to this Agent, then disconnects the old one). |
+| `CONNECT_SHOP_NOT_AUTHORIZED` | 400 | The `shop_cipher` you passed is not a shop of this connection. Pass the `cipher` of a shop in `conn.shops {connectionId}` (the shops this connection can use; the error text also names them) — a shop that only the connector's `get_authorized_shops` lists does not work with this connection. If the user's shop is not among them, follow the server's text in the error (an active connection cannot be re-authorized: the user creates a new connection with the same seller account, grants it to this Agent, then disconnects the old one). |
 | `CONNECT_REQUEST_NOT_IN_CATALOG` | 400 | The request did not match the action (method, host, path, query params). Refresh the catalog (`conn.catalog {refresh:true}`), check the action with `conn.action_describe`, pass only declared params (no `_query` extras). |
 | `CONNECT_BODY_TOO_LARGE` | 400 | The body is over the signing limit; send less per call. |
 | `CONNECT_CLIENT_UPGRADE_REQUIRED` | 426 | The plugin is too old for this connection — the plugin must be upgraded. |
@@ -1803,6 +1827,7 @@ agent's **local cleanup is identical** (unindex + delete the cached credential).
 | POST | `/connect/connections/{id}/files/upload-slot` | conn.invoke (proxy: upload slot for a local-path file param) |
 | GET | `/connect/applications/{id}/actions/{action}` | conn.invoke (proxy: the action's `input_schema` for file params, cached 6h / failure 5 min) |
 | GET | `/conversations/{id}` | conn.invoke (personal-connector group guard: conversation type — guard currently off, not called) |
+| POST | `/connect/connections/{id}/credential` | conn.shops (same Acquire; only `url_placeholders.authorized_shops` is returned) |
 | GET | `/connect/connections/{id}` | conn.status |
 | GET | `/connect/connections/{id}/actions` | conn.actions (optional `?cursor=&limit=`) |
 | GET | `/connect/applications/{id}/actions` | conn.app_actions / conn.catalog |
