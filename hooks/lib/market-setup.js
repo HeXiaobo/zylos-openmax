@@ -150,8 +150,11 @@ export async function setupMarket({
 // when nothing was pending.
 export async function runPendingSetup({ env = process.env, dataDir = resolveDataDir(env), setup = setupMarket, log = console.log, error = console.error } = {}) {
   try {
-    if (!readSetupPending(dataDir)) return null;
-    log(`${PREFIX} the standalone om-marketplace-client is gone; finishing the market setup deferred while it was present`);
+    const pending = readSetupPending(dataDir);
+    if (!pending) return null;
+    log(pending.reason === 'dashboard_key_missing'
+      ? `${PREFIX} no Dashboard API key on zylos-core 1.x; finishing the market setup to issue it`
+      : `${PREFIX} the standalone om-marketplace-client is gone; finishing the market setup deferred while it was present`);
     const r = await setup({ env, dataDir, log, error });
     if (r !== 'done' && readSetupPending(dataDir)) error(`${PREFIX} deferred setup not finished (${r}); it is tried again at the next start`);
     return r;

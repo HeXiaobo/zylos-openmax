@@ -23,7 +23,8 @@ import { createReconciler } from './reconcile.js';
 import { ACTIVATION_CHECK_MS, createActivation } from './activation.js';
 import { RETRY_BACKOFF_MS, RETRY_WINDOW_MS, WELCOME_POLL_MS } from './group-activation.js';
 import { runSetupInWorker } from './setup.js';
-import { createDashboard } from './dashboard.js';
+import { createDashboard, readKey } from './dashboard.js';
+import { sessionMode, usesSessionGroups } from './zylos-mode.js';
 import { createLocalSkillReporter } from './localscan.js';
 import { defaultZylosDir } from './shards.js';
 import { vendoredPolicyMatchesPin } from './policy/pin.js';
@@ -373,6 +374,30 @@ function recordSetupAttempt(dataDir, result, { logger, now }) {
   if (writePending(dataDir, rec, logger) && !last) logger.warn(`deferred market setup tried again in ${delay / 60000} min (attempt ${attempts})`);
 }
 
+// The Dashboard key is issued only by openmax's install / upgrade hook, and only on zylos-core 1.x (a session_mode is
+// set). Installed on 0.9.x the hook issues none ('legacy') and leaves nothing pending; Core's own upgrade to 1.x runs
+// no component hook, it only restarts the services (cws-marketplace #174). So at each start, on 1.x (single / multi)
+// without a usable key, the key is recorded as a deferred setup (reason dashboard_key_missing) for finishPendingSetup
+// to issue, with its retries and its 24 h window. An existing pending file is left as it is (also a given-up one: it is
+// not started over by a restart). Not in the sandbox (the host gateway stands in for the key) nor when the mode is
+// legacy or unreadable. Never throws; returns true when the file was written.
+export const DASHBOARD_KEY_MISSING = 'dashboard_key_missing';
+
+export function markMissingDashboardKey({ dataDir, zylosDir = zylosDirOf(process.env), logger, sandboxed = isSandboxed(), now = Date.now }) {
+  try {
+    if (sandboxed || fs.existsSync(pendingFile(dataDir))) return false;
+    if (!usesSessionGroups(sessionMode(zylosDir)) || readKey(dataDir)) return false;
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    if (!writePending(dataDir, { reason: DASHBOARD_KEY_MISSING, at: iso(now()) }, logger)) return false;
+    logger.warn('no Dashboard API key on zylos-core 1.x (openmax was set up on Core 0.9.x, or the key was removed);'
+      + ' issuing it as a deferred market setup');
+    return true;
+  } catch (err) {
+    logger.warn(`cannot check the Dashboard API key (${err.message})`);
+    return false;
+  }
+}
+
 // Data dirs whose deferred setup is running, so two runs never overlap.
 const setupRunning = new Set();
 
@@ -435,12 +460,12 @@ export function runtimeGuard({
   };
 }
 
-export async function main({ dataDir, guard, pendingSetup = finishPendingSetup } = {}) {
+export async function main({ dataDir, guard, pendingSetup = finishPendingSetup, zylosDir = zylosDirOf(process.env), sandboxed } = {}) {
   scrubInstallEnv(process.env, createLogger());
   dataDir ??= resolveDataDir(process.env);
   let config;
   try {
-    config = loadRuntimeConfig({ dataDir });
+    config = loadRuntimeConfig({ dataDir, zylosDir });
   } catch (err) {
     createLogger().error(`cannot start: ${err.message}`);
     return startupExit(err);
@@ -451,6 +476,7 @@ export async function main({ dataDir, guard, pendingSetup = finishPendingSetup }
   }
   const logger = createLogger(config.log_level);
   if (!(await passesGuard({ dataDir, logger, guard }))) return EXIT_GUARDED;
+  markMissingDashboardKey({ dataDir, zylosDir, logger, sandboxed });
   await pendingSetup({ dataDir, logger });
 
   let runtime = null;
