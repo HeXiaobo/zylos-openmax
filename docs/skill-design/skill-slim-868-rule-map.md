@@ -310,7 +310,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-297 | 482 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 6b567a4e0203>07828b3eface | 4. When the requester chose 取消 or a call is refused (nothing was sent) |
 | R-298 | 484 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | b16853e80868 | A direct-connector action that is not in the app's catalog gets no car |
 | R-299 | 485 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 060f8949aa10>65d3375457c9 | 5. If any 'conn.invoke' result in the task carried a 'confirmation' fi |
-| R-300 | 487 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 6b44d655fd69 | Outside OpenMax (Lark, Feishu, other IM) there is no card. Run 'conn.c |
+| R-300 | 487 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 6b44d655fd69>5fdcc03b6f61 | Outside OpenMax (Lark, Feishu, other IM) there is no card. Run 'conn.c |
 | R-301 | 489 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | d484d2fa30b8>234d4e95aea6 | **Changing the switch.** When someone asks in the conversation to turn |
 | R-302 | 491 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | a40fcb2b50a4 | **File parameters (Composio / proxy connectors).** For a file param (' |
 | R-303 | 493 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 046539dd3296 | **Personal and org connectors both work in DMs and group chats.** Use  |

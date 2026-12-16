@@ -1396,12 +1396,13 @@ New `conn.invoke` params:
    el, ja; region tags like en-US are accepted) is the language of the
    requester's message that asked for this write — not their interface
    language, not earlier messages — and sets the card's fixed question,
-   options and operator line. It is **required** for a new card: without it
-   (or blank) → 400 `lang_required`, no card (an English request once got a
+   options and operator line. It is **required** for a new card (and for an
+   external-IM prepare, below): without it (or blank) → 400 `lang_required`,
+   no card, no stored params, no record (an English request once got a
    Chinese card because `lang` was left out and the interface language was
    Chinese). Write the card's title and body, the cancel reply and the
    receipt in the same language. With `reconfirmOf` it may be left out: the
-   original card's language is kept. An unknown `lang` → the original card's
+   original card's language is kept (a `lang` passed with it wins). An unknown `lang` → the original card's
    language, else the requester's interface language (cws-core member
    `locale`), else Chinese, plus a `warning`. The answer `lang` says which
    was used. The gate decides by the chosen option (the first one
@@ -1600,7 +1601,10 @@ confirmation, and a call with `conversationId` refuses an external
 confirmation (`external_in_workspace`).
 
 1. **Prepare** with
-   `conn.confirm_prepare {actions, requesterMemberId, external:{channel, endpoint}}`,
+   `conn.confirm_prepare {actions, requesterMemberId, lang, external:{channel, endpoint}}`
+   (`lang` is required here as for a card: the language of the requester's
+   message that asked for this write, without it → `lang_required`, no
+   record; ask for the confirmation, reply and receipt in that language),
    where `channel` / `endpoint` are the two arguments of this request's
    `reply via` command, **verbatim** (e.g. `lark` and
    `oc_…|type:p2p|msg:…`). `requesterMemberId` is the requester's IM id.

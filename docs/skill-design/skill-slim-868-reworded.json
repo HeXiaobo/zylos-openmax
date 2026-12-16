@@ -123,5 +123,12 @@
     "file": "references/core-operations.md",
     "text": "means that KB was deleted, doesn't exist or is no longer",
     "why": "Cleanup 2026-12-16 (H2): cws-core answers a page_create into a missing knowledge base with 404 KB_NOT_FOUND; the \"plain 404 from a cws-core without that code\" case and the CLI hint for it are gone (line split kept so the next two rule lines stay verbatim)"
+  },
+  {
+    "rule": "R-300",
+    "old": "6b44d655fd69",
+    "file": "references/conn-guardrails.md",
+    "text": "Outside OpenMax (Lark, Feishu, other IM) there is no card. Run `conn.confirm_prepare {actions, requesterMemberId: <their IM id>, lang, external:{channel, endpoint}}` (`lang` required here too, the language of the requester's message that asked for this write; ask for the confirmation in that language) with the two arguments of this request's `reply via`, verbatim (only real IM channels — not Slack, zalo-personal or iMessage, and on DingTalk only DMs; the request message must be in C4); it returns `external.id` (no card). Ask the requester in that chat (same thread) to reply 「确认」, end the turn, then pass `confirmation: {external:true, id, by, at, text}` with their exact reply and the same `requesterMemberId`. The requester's latest message in that chat / thread after the prepare (of the messages delivered to you — an un-mentioned message in a mention-only group never reaches you) must be exactly `text` (the current message only, not quoted or context text); a reply by anyone else or in another thread does not count; the actions are bound to their params, run once each, within 30 minutes of the first accepted call. This path is Agent-attested — it gives no guarantee that a human confirmed — and only for requests from an external IM: in a Workspace conversation only a card counts (`external_in_workspace`). Only the requester's own (human) answer confirms a card; the card's `answerers` stop anyone else from submitting it in a group, and an answer from anyone else is never accepted (`answerer_not_asked`) — if such an answer closed the card, run `conn.confirm_prepare` again and send a new card.",
+    "why": "TikTok obs-2 R4 (PR #493 R1 review): lang is required for an external-IM conn.confirm_prepare too; the example carries it"
   }
 ]

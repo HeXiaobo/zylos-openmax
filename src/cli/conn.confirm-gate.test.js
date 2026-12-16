@@ -768,18 +768,24 @@ test('lang: an English card (question, options, operator line) confirms / cancel
   });
 });
 
-test('lang: a new card without lang is refused (lang_required), whatever the interface language; an unknown lang falls back to the member locale; lang overrides it', async () => {
+test('lang: a new card without lang is refused (lang_required), whatever the interface language, with no side effect; an unknown lang falls back to the member locale; lang overrides it', async () => {
   const home = setupHome({ confirm: ALL_ON });
   const actions = [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: 'x' }];
-  await withServer(async (url) => {
+  await withServer(async (url, seen) => {
     for (const lang of [undefined, '', '  ']) {
       const r = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions, ...(lang === undefined ? { [NO_LANG]: true } : { lang }) }, url);
       assert.notEqual(r.code, 0);
       const err = lastJsonLine(r.stderr);
       assert.equal(err.code, 'lang_required');
       assert.match(err.error, /language of the requester's message/);
+      assert.match(err.error, /add "lang"/);
       assert.equal(r.stdout, '');
     }
+    // The refusal happens before the member lookup and before anything is stored.
+    assert.ok(!seen.some((q) => q.url.includes('/members/')), 'no /members lookup on a refused prepare');
+    assert.equal(fs.existsSync(paramsStoreOf(home)), false, 'no params stored');
+    assert.equal(fs.existsSync(path.join(runtimeOf(home), 'pending-questions.json')), false, 'no pending record');
+    assert.equal(executes(seen).length, 0);
     const de = JSON.parse((await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions, lang: 'tlh' }, url)).stdout);
     assert.match(de.warning, /not one of/);
     assert.equal(de.lang, 'de');
@@ -788,6 +794,29 @@ test('lang: a new card without lang is refused (lang_required), whatever the int
     const en = JSON.parse((await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions, lang: 'en' }, url)).stdout);
     assert.deepEqual(en.card.fields[0].options, [{ key: 'confirm', label: 'Confirm' }, { key: 'cancel', label: 'Cancel' }]);
   }, { routes: { '/members/u-req': { display_name: 'Lena', locale: 'de-DE' } } });
+});
+
+test('lang: an external-IM prepare without lang is refused (lang_required), no record written; with lang it prepares', async () => {
+  const home = setupHome({ confirm: ALL_ON });
+  await writeC4(home, [REQUEST]);
+  await withServer(async (url, seen) => {
+    const r = await runConn(home, 'conn.confirm_prepare', {
+      actions: [{ ...WRITE, summary: '写入 A1' }], requesterMemberId: 'lark:ou_1', external: EXT, [NO_LANG]: true,
+    }, url);
+    assert.notEqual(r.code, 0);
+    const err = lastJsonLine(r.stderr);
+    assert.equal(err.code, 'lang_required');
+    assert.match(err.error, /external/);
+    assert.equal(r.stdout, '');
+    assert.equal(fs.existsSync(path.join(runtimeOf(home), 'pending-questions.json')), false, 'no external record');
+    assert.equal(fs.existsSync(paramsStoreOf(home)), false, 'no params stored');
+    assert.equal(executes(seen).length, 0);
+    const ok = JSON.parse((await runConn(home, 'conn.confirm_prepare', {
+      actions: [{ ...WRITE, summary: '写入 A1' }], requesterMemberId: 'lark:ou_1', external: EXT, lang: 'en',
+    }, url)).stdout);
+    assert.match(ok.external.id, /^extc_/);
+    assert.equal(ok.lang, 'en');
+  });
 });
 
 test('reconfirmOf: only for a stale confirm that is not used up; passed actions must carry the original digests', async () => {

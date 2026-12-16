@@ -2002,25 +2002,28 @@ async function runConfirmPrepare() {
       { code: 'requester_missing', actions: out },
     );
   }
-  // lang: the requester's language for the card's fixed wording (question,
-  // options, operator line). Order: the `lang` passed, else (re-confirmation)
-  // the original card's, else the requester's interface language (cws-core
-  // member `locale`, Workspace only), else Chinese, the wording before.
+  // lang: the language of the requester's message that asked for this write;
+  // it sets the card's fixed wording (question, options, operator line).
+  // Required for every new confirmation, card or external IM (TikTok obs-2
+  // R4: an English request got a Chinese card when `lang` was left out and
+  // the requester's interface language was Chinese). Checked before the
+  // member lookup and before any params or record is written: a refusal
+  // stores no params, adds no pending record and sends nothing.
+  // A re-confirmation (reconfirmOf) may leave it out: the original card's
+  // language is kept; a `lang` passed with it wins.
   if (params.lang !== undefined && typeof params.lang !== 'string') throw bad('lang must be a language tag string such as "en", "de" or "pt-BR"');
-  // A new card must name its language (TikTok obs-2 R4: an English request got
-  // a Chinese card when `lang` was left out and the requester's interface
-  // language was Chinese; the same request with `lang` got an English one).
-  // A re-confirmation keeps the original card's language.
   if (metaActions.length && !original && (params.lang === undefined || !String(params.lang).trim())) {
     throw Object.assign(
-      bad('lang is required: pass the language of the requester\'s message that asked for this write (e.g. "en" for an English request, "zh" for a Chinese one) — not their interface language or earlier messages; write the card title, body and every later reply and receipt in that same language'),
+      bad('lang is required for a new confirmation (a card, or external:{channel, endpoint} for an external IM): add "lang" with the language of the requester\'s message that asked for this write (e.g. "en" for an English request, "zh" for a Chinese one) — not their interface language or earlier messages — and write the card or confirmation prompt, every later reply and the receipt in that same language'),
       { code: 'lang_required', actions: out },
     );
   }
   // External IM: the requester is an IM id, not a Workspace member, so /members would 404; the chat sender name is used below.
   const profile = metaActions.length && !ext ? await memberProfile(orgId, requester) : { name: null, locale: null };
-  // Only a recognized language is recorded on the card (meta.lang); without
-  // one the card is exactly the Chinese card it was before.
+  // Only a recognized language is recorded on the card (meta.lang). An
+  // unrecognized `lang` falls back to the original card's language, else the
+  // requester's interface language (cws-core member `locale`, Workspace
+  // only), else Chinese, with a warning.
   const cardLang = confirmLang(params.lang) || confirmLang(original?.meta?.lang) || confirmLang(profile.locale) || undefined;
   const lang = cardLang || CONFIRM_DEFAULT_LANG;
   const res = {
