@@ -41,6 +41,7 @@ import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { askedOfList, findPendingQuestion, storeConfirmParamsForCards } from '../lib/pending-question.js';
 import { readConfirmParams } from '../lib/confirm-params.js';
 import { capabilityHeaders, CAPABILITIES_HEADER_VALUE } from '../lib/request-spec/capabilities.js';
+import { exitAfterFlush } from '../lib/cli-exit.js';
 
 const [command, ...rest] = process.argv.slice(2);
 const params = rest.length ? JSON.parse(rest.join(' ')) : {};
@@ -2989,13 +2990,13 @@ Environment:
 async function main() {
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     printUsage();
-    process.exit(0);
+    return exitAfterFlush(0);
   }
   const handler = COMMANDS[command];
   if (!handler) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exit(1);
+    return exitAfterFlush(1);
   }
   try {
     const result = await handler();
@@ -3015,7 +3016,7 @@ async function main() {
     const fieldErrors = err.body?.error?.errors;
     if (Array.isArray(fieldErrors) && fieldErrors.length > 0) payload.errors = fieldErrors;
     console.error(JSON.stringify(payload));
-    process.exit(1);
+    return exitAfterFlush(1);
   }
 }
 

@@ -54,6 +54,7 @@ import { fileURLToPath } from 'url';
 import { postForOrg, apiPath, putBytes, getBytes } from '../lib/client.js';
 import { resolveDefaultOrgId } from '../lib/config.js';
 import { mimeFromExtension } from '../lib/mime.js';
+import { exitAfterFlush } from '../lib/cli-exit.js';
 
 // Org resolution for the artifact surface (mirrors conn.js PR#127). Every
 // /artifacts and /uploads route is org-owned: the backend resolves the org from
@@ -384,13 +385,13 @@ async function runCli() {
   const params = rest.length ? JSON.parse(rest.join(' ')) : {};
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     printUsage();
-    process.exit(0);
+    return exitAfterFlush(0);
   }
   const handler = COMMANDS[command];
   if (!handler) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exit(1);
+    return exitAfterFlush(1);
   }
   try {
     const result = await handler(params);
@@ -401,7 +402,7 @@ async function runCli() {
     const fieldErrors = err.body?.error?.errors;
     if (Array.isArray(fieldErrors) && fieldErrors.length > 0) payload.errors = fieldErrors;
     console.error(JSON.stringify(payload));
-    process.exit(1);
+    return exitAfterFlush(1);
   }
 }
 
