@@ -29,7 +29,7 @@ test('kb-operations.md: read the latest version first and write with its revisio
   assert.doesNotMatch(text, /the server returns 409 \+ the current revision_id/);
   assert.doesNotMatch(text, /takes an optional `baseRevisionId` \(optimistic concurrency\)/);
   // No fallback base from a remembered read (zylos0t, #494 R1).
-  assert.doesNotMatch(text, /last_read|last body read|recorded read/);
+  assert.doesNotMatch(text, /last_read|last body read|recorded read|[Rr]ecords the read/);
 });
 
 test('kb-operations.md: editing blocks of an HTML page in place', () => {
