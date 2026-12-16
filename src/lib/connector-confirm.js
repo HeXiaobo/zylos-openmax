@@ -99,8 +99,10 @@ export const EXTERNAL_IM_CHANNELS = Object.freeze([
 /**
  * The fixed wording of the confirmation card in each interface language
  * (TikTok 7708 review: the main flow must be in the seller's language). The
- * Agent passes the requester's language to conn.confirm_prepare as `lang`;
- * none or an unknown one keeps Chinese (the wording before languages).
+ * Agent passes the language of the requester's message that asked for the
+ * write to conn.confirm_prepare as `lang` (required for a new card; a
+ * re-confirmation without it keeps the original card's); an unknown one falls
+ * back to the original card's, else the interface language, else Chinese.
  * Display text only: the gate decides by the chosen option's index / id
  * (index 0 confirms), never by its text.
  */
@@ -785,9 +787,9 @@ function reconfirmCardProblem(meta, card, findRecord) {
 // ---------------------------------------------------------------------------
 
 const REQUIRED_HINT = 'This action changes data or sends a message outside (effect=%EFFECT%). Nothing was sent. '
-  + 'Run conn.confirm_prepare for the action(s), send ONE confirmation card copied from its `card` (kind=connector.write_confirm, '
+  + 'Run conn.confirm_prepare for the action(s) with requesterMemberId and lang (the language of the requester\'s message that asked for this write), send ONE confirmation card copied from its `card` (kind=connector.write_confirm, '
   + `askedOf and answerers = the requester, the one question with options ${JSON.stringify(CONFIRM_OPTIONS)}, meta.actions), end the turn, and after the requester `
-  + 'submits the first option (确认执行, or the same in the card\'s language) retry with confirmation=<card message id>. 先用 conn.confirm_prepare 生成确认卡，原样发给发起人（仅发起人可作答），发起人选「确认执行」并提交后带 confirmation=<卡编号> 重试。';
+  + 'submits the first option (确认执行, or the same in the card\'s language) retry with confirmation=<card message id>. 先用 conn.confirm_prepare（带 requesterMemberId 和 lang＝发起这次写操作的那条消息的语言）生成确认卡，原样发给发起人（仅发起人可作答），发起人选「确认执行」并提交后带 confirmation=<卡编号> 重试。';
 
 export const GATE_HINTS = Object.freeze({
   card_not_found: 'No local record of this confirmation card (not sent by this Agent, cleared, or pushed out). Send a new card. 找不到这张确认卡，请重新发卡确认。',
@@ -804,7 +806,7 @@ export const GATE_HINTS = Object.freeze({
   already_used: 'This confirmation was already used for this action (or the whole card is used up); it cannot authorize again. 这张卡已用过，不能再次授权。',
   card_stopped: 'An earlier action on this card failed, so the remaining ones were stopped. Send a new card for them. 前一条失败后已停止；剩余操作需重新发卡确认。',
   external_malformed: 'An external-IM confirmation needs external:true with id (from conn.confirm_prepare with external:{channel, endpoint}), by (who confirmed), at (when) and text (their exact reply). 外部 IM 确认需带 conn.confirm_prepare 返回的 id，并写明确认人、时间和原话。',
-  external_not_found: 'No prepared external confirmation with this id (never prepared, cleared, or pushed out). Run conn.confirm_prepare with external:{channel, endpoint} again and ask the requester again. 找不到这条外部确认记录，请重新 conn.confirm_prepare 并重新询问。',
+  external_not_found: 'No prepared external confirmation with this id (never prepared, cleared, or pushed out). Run conn.confirm_prepare with lang and external:{channel, endpoint} again and ask the requester again. 找不到这条外部确认记录，请重新 conn.confirm_prepare 并重新询问。',
   external_unverified: 'The requester\'s latest message in the prepared chat / thread (after the prepare, within 30 minutes) is not exactly this text, or nothing from them was found, or the message store could not be read or parsed. Pass text = the requester\'s exact reply (the current message only, not quoted or earlier text); a reply from anyone else, in another thread, or followed by a later message from the requester does not count. If they have not replied yet, end the turn and wait. 发起人在该会话 / 话题里准备之后的最新一条消息必须与 text 完全一致（不含引用和上下文）；别人的回复、其他话题里的回复都不算。尚未回复请等待。',
   external_in_workspace: 'This call is in a Workspace (OpenMax) conversation, where only a confirmation card counts; an external-IM text confirmation is refused. Run conn.confirm_prepare and send the card. Workspace 会话里只认确认卡，请发确认卡。',
   requester_missing: 'requesterMemberId is required for a confirmed write: pass the member who asked for this task (the same one the card was asked of). 需要传入本次任务发起人的 requesterMemberId。',
