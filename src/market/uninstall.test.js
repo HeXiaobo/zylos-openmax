@@ -10,7 +10,7 @@ import { fakeZylos, seedLegacyDeclarations, writeSlotHooks } from './test-suppor
 import { AGENT, ORG, U } from './test-support/fake/pull.js';
 import { loadConfig, writeConfig } from './config.js';
 import { StateLockedError, openState, processStartId, setLockHooks, writeJsonAtomic } from './state.js';
-import { declaration, readSlots, shardName, shardsDir, staleDeclaration, writeSlots } from './shards.js';
+import { declaration, readSlots, shardName, shardsDir, writeSlots } from './shards.js';
 import { dropUninstalledRecords, preUninstall, whenUnlocked } from './hooks/lib/uninstall.js';
 import { apiKeyScript } from './hooks/lib/dashboard-key.js';
 import { keyFile, writeKey } from './dashboard.js';
@@ -199,11 +199,10 @@ test('Core refresh after OpenMax removal drops its session-start hooks', async (
   assert.deepEqual(refresh(), ['identity']);
 });
 
-test('Core before 1.1.0: pre-uninstall removes our current and pre-2.42.0 declarations and runs the hook sync itself (#433)', async () => {
+test('Core before 1.1.0: pre-uninstall removes our declarations and runs the hook sync itself (#433)', async () => {
   for (const [version, syncs] of [['0.9.6', 1], ['1.1.0', 0]]) {
     const zylosDir = fakeZylos({ version });
     seedLegacyDeclarations(zylosDir);
-    fs.writeFileSync(path.join(shardsDir(zylosDir), `${shardName(4)}.json`), JSON.stringify(staleDeclaration(4)));
     const calls = [];
     assert.equal(await preUninstall({
       env: { PATH: '' }, zylosDir, dataDir: path.join(zylosDir, 'components', 'openmax', 'market'),

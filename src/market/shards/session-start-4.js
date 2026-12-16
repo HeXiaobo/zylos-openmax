@@ -1,5 +1,3 @@
-import { isMain, legacyEmit, sessionStart } from './session-start.js';
+import { sessionStart } from './session-start.js';
 
-export const emit = legacyEmit(4);
-
-if (isMain(import.meta.url)) sessionStart(4);
+sessionStart(4);

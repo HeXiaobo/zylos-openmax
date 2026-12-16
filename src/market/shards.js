@@ -59,22 +59,15 @@ export function defaultZylosDir(env = process.env) {
 }
 
 export const shardsDir = (zylosDir) => path.join(zylosDir, '.zylos', 'shards.d');
-const entryFile = (n) => `session-start-${n}.js`;
-const emitterRel = (n) => `skills/${HOST_SKILL}/${MODULE_REL}/shards/${entryFile(n)}`;
-// Up to 2.41.0 the emitters were shards/market-template-N.js; 2.42.0 renamed them, so a declaration left by an older
-// openmax names a file that is gone and Core 0.9.x fails that shard (module not found) at every session start.
-const staleEmitterRel = (n) => `skills/${HOST_SKILL}/${MODULE_REL}/shards/${shardName(n)}.js`;
+// Up to 2.41.0 the shards.d emitters were these same files, so a declaration an older openmax wrote is still valid.
+const emitterFile = (n) => `${shardName(n)}.js`;
+const emitterRel = (n) => `skills/${HOST_SKILL}/${MODULE_REL}/shards/${emitterFile(n)}`;
 
-// The shards.d declaration of slot n for Core < MIN_SHARD_CORE_VERSION. Its emitter is the same file Core 1.1.0+ runs
-// from the SKILL.md manifest (c4.session_start_shards): Core 0.9.x imports it and calls emit(payload), Core 1.1.0+ runs
-// it as a script (see shards/session-start.js).
+// The shards.d declaration of slot n for Core < MIN_SHARD_CORE_VERSION. Its emitter is emit-only
+// (shards/market-template-N.js); Core 1.1.0+ runs shards/session-start-N.js from SKILL.md instead
+// (see shards/session-start.js).
 export function declaration(n) {
   return { name: shardName(n), order: ORDER_BASE + n, emitter: emitterRel(n), budget: { ...SHARD_BUDGET } };
-}
-
-// The declaration an openmax before 2.42.0 wrote for slot n.
-export function staleDeclaration(n) {
-  return { ...declaration(n), emitter: staleEmitterRel(n) };
 }
 
 // Core reads the template shards from openmax's SKILL.md from this version on; older Cores only from shards.d.
@@ -123,7 +116,7 @@ export function declarationsInPlace(zylosDir) {
     let raw;
     try { raw = readJson(path.join(shardsDir(zylosDir), `${shardName(n)}.json`), null); } catch { return false; }
     const real = realOrNull(path.join(zylosDir, '.claude', emitterRel(n)));
-    return JSON.stringify(raw) === JSON.stringify(declaration(n)) && real !== null && real === realOrNull(path.join(ENTRY_DIR, entryFile(n)));
+    return JSON.stringify(raw) === JSON.stringify(declaration(n)) && real !== null && real === realOrNull(path.join(ENTRY_DIR, emitterFile(n)));
   });
 }
 
@@ -139,12 +132,12 @@ export function declarationsReady(zylosDir, { env = process.env, sandboxed = isS
 }
 
 // Writes the four declarations for Core < MIN_SHARD_CORE_VERSION; returns the names written. A file that already
-// equals the declaration is left alone; any other file of the same name (a stale one from before 2.42.0 included) is
-// replaced. No other file in shards.d is touched.
+// equals the declaration is left alone (a declaration written by openmax 2.41.0 or older is identical); any other file of
+// the same name is replaced. No other file in shards.d is touched.
 export function ensureDeclarations(zylosDir) {
   if (!registryPresent(zylosDir)) throw new Error('this zylos has no session-start shard registry');
   for (const n of SLOTS) {
-    if (realOrNull(path.join(zylosDir, '.claude', emitterRel(n))) !== realOrNull(path.join(ENTRY_DIR, entryFile(n)))) {
+    if (realOrNull(path.join(zylosDir, '.claude', emitterRel(n))) !== realOrNull(path.join(ENTRY_DIR, emitterFile(n)))) {
       throw new Error(`the market module is not installed under ${path.join(zylosDir, '.claude', 'skills', HOST_SKILL, MODULE_REL)}`);
     }
   }
@@ -187,8 +180,7 @@ export function* ownedDeclarations(zylosDir) {
     const file = path.join(shardsDir(zylosDir), `${shardName(n)}.json`);
     try {
       if (!fs.lstatSync(file).isFile()) continue;
-      const raw = JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')));
-      if (raw === JSON.stringify(declaration(n)) || raw === JSON.stringify(staleDeclaration(n))) yield file;
+      if (JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8'))) === JSON.stringify(declaration(n))) yield file;
     } catch { /* An unreadable declaration cannot be identified as ours. */ }
   }
 }
