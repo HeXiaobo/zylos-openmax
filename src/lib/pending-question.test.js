@@ -39,6 +39,7 @@ test('a member id written in uppercase still authorizes its owner\'s answer', ()
     const found = findPendingQuestion('7421', { file });
     assert.deepEqual(found.askedOf, [upper.toLowerCase(), 'kevin']);
     assert.equal(isAnswerAuthorized(found, upper.toLowerCase()), true);
+    assert.equal(isAnswerAuthorized(found, upper), true);
   } finally {
     fs.rmSync(path.dirname(file), { recursive: true, force: true });
   }

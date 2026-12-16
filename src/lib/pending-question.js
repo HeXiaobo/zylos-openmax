@@ -359,26 +359,38 @@ export function isExpired(record, now, { ttlMs = PENDING_QUESTION_TTL_MS } = {})
  */
 export function isAnswerAuthorized(record, actorMemberId) {
   if (!actorMemberId) return false;
-  const want = String(actorMemberId);
+  const want = memberIdKey(actorMemberId);
   return askedOfList(record).some((id) => id === want);
 }
 
 const MEMBER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Member ids are stored lowercased, the form the platform sends back as the
-// answering member and the form a choice card sends as asked_of, so an id the
-// Agent wrote in uppercase still matches its owner's answer (and every other
-// reader of the record: the connector gate, the repeat-card window). Anything
-// else is kept as written.
+/**
+ * A member id in the form it is stored and compared in: lowercased when it is
+ * a member id (UUID), the form the platform sends back as the answering
+ * member and the form a choice card sends as asked_of; anything else as
+ * written. Every comparison against a record's askedOf passes the other side
+ * through this too, so an id the Agent wrote in uppercase (on the card, or
+ * later as the requester) still matches.
+ */
+export function memberIdKey(id) {
+  const s = String(id);
+  return MEMBER_ID_RE.test(s) ? s.toLowerCase() : s;
+}
+
 function lowercaseMemberIds(askedOf) {
-  const lower = (id) => (typeof id === 'string' && MEMBER_ID_RE.test(id) ? id.toLowerCase() : id);
+  const lower = (id) => (typeof id === 'string' ? memberIdKey(id) : id);
   return Array.isArray(askedOf) ? askedOf.map(lower) : lower(askedOf);
 }
 
-/** `askedOf` as a list of non-empty id strings, whichever shape was stored. */
+/**
+ * `askedOf` as a list of non-empty id strings, whichever shape was stored,
+ * member ids in their compared form (memberIdKey): a record written before
+ * ids were stored lowercased reads the same as a new one.
+ */
 export function askedOfList(record) {
   const raw = Array.isArray(record?.askedOf) ? record.askedOf : [record?.askedOf];
-  return raw.filter((id) => id !== undefined && id !== null && id !== '').map(String);
+  return raw.filter((id) => id !== undefined && id !== null && id !== '').map(memberIdKey);
 }
 
 /**

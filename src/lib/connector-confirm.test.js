@@ -339,6 +339,16 @@ test('gate: no confirmation → confirmation_required (hint names conn.confirm_p
   assert.match(e.hint, /conn\.confirm_prepare/);
 });
 
+test('gate: a requester id written in uppercase matches the card asked of it', () => {
+  const UPPER = '019F0000-AAAA-7BBB-8CCC-0000000000A1';
+  const f = tmpFile();
+  card(f, { askedOf: UPPER, outcome: receiptOutcome({ actorMemberId: UPPER.toLowerCase() }) });
+  assert.doesNotThrow(() => rawCheckConfirmation({ confirmation: 'm1', call: call(), requesterMemberId: UPPER, now: T0 + 5 * 60_000, file: f }));
+  const g = tmpFile();
+  card(g, { askedOf: UPPER.toLowerCase(), outcome: receiptOutcome({ actorMemberId: UPPER }) });
+  assert.doesNotThrow(() => rawCheckConfirmation({ confirmation: 'm1', call: call(), requesterMemberId: UPPER.toLowerCase(), now: T0 + 5 * 60_000, file: g }));
+});
+
 test('gate: every rejection reason', () => {
   const now = T0 + 5 * 60_000;
   let f = tmpFile();

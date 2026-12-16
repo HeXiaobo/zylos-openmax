@@ -820,6 +820,27 @@ test('reconfirmOf: only for a stale confirm that is not used up; passed actions 
   });
 });
 
+test('reconfirmOf: a requester id written in uppercase is the same requester the card was asked of', async () => {
+  const UPPER = '019F0000-AAAA-7BBB-8CCC-0000000000A1';
+  const home = setupHome({ confirm: ALL_ON });
+  await withServer(async (url) => {
+    const prep = JSON.parse((await runConn(home, 'conn.confirm_prepare', {
+      requesterMemberId: UPPER, actions: [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: '写入 A1' }],
+    }, url)).stdout);
+    // The platform names the tapping member in lowercase; an uppercase one
+    // (a receipt written by hand) is the same member.
+    for (const [id, actor] of [['stale-lower-tap', UPPER.toLowerCase()], ['stale-upper-tap', UPPER]]) {
+      recordCard(home, id, prep.card, { askedAt: minAgo(90) });
+      recordConfirmReceipt({
+        interactionType: 'form', cardMessageId: id, cardConversationId: 'conv-1', selectedActionIds: ['opt_1'], selectedCount: 1,
+        actorMemberId: actor, actorKind: 'human_member', settledAt: minAgo(5),
+      }, { file: path.join(runtimeOf(home), 'pending-questions.json') });
+      const re = await runConn(home, 'conn.confirm_prepare', { reconfirmOf: id, requesterMemberId: UPPER }, url);
+      assert.equal(re.code, 0, `${id}: ${re.stderr}`);
+    }
+  });
+});
+
 test('reconfirmOf without actions on a card with no stored params (older plugin) → params_missing', async () => {
   const outcome = { source: 'receipt', actorMemberId: 'u-req', actorKind: 'human_member', optionIndex: 0, at: minAgo(5) };
   const home = setupHome({ confirm: ALL_ON, pending: [confirmCard({ actions: [metaFor(WRITE)], askedAt: minAgo(90), outcome })] });
