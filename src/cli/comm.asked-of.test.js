@@ -18,8 +18,12 @@ const ASKED = '019f0000-aaaa-7bbb-8ccc-0000000000a1';
 const CARD = { conversationId: CONV, kind: 'upgrade', askedOf: ASKED, title: '要升级吗', text: 'x', options: ['升级', '先不升'] };
 const RES = { data: { message_id: 'c1', action_ids: ['opt_1', 'opt_2'] } };
 
+const homes = [];
+test.after(() => { for (const h of homes) fs.rmSync(h, { recursive: true, force: true }); });
+
 function tmpHome() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'comm-asked-of-'));
+  homes.push(home);
   const dir = path.join(home, 'zylos/components/openmax');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ orgs: { acme: { org_id: 'org-1', enabled: true } } }));

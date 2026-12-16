@@ -307,7 +307,9 @@ const MEMBER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  */
 export async function attachAskedOf(request, askedOf, conversationId, deps = {}, verb = '[CARD]') {
   const ids = askedOfList({ askedOf });
-  const valid = ids.filter((id) => MEMBER_ID_RE.test(id));
+  // Lowercased: the server compares member ids exactly, in their canonical
+  // lowercase form, so an uppercase id would never match the person asked.
+  const valid = [...new Set(ids.filter((id) => MEMBER_ID_RE.test(id)).map((id) => id.toLowerCase()))];
   const dropped = ids.filter((id) => !MEMBER_ID_RE.test(id));
   if (dropped.length) {
     (deps.warn || console.warn)(`${verb}: askedOf ${dropped.join(', ')} is not a member id, so it is not sent to the server; the card goes without it`);
@@ -333,10 +335,14 @@ export function postDroppingAskedOf(postFn) {
   };
 }
 
+// Only a validation error located at body.choice.asked_of counts. Matching the
+// text instead would also catch an unrelated body.choice.* error, whose echoed
+// value carries the whole choice object, asked_of included.
 function namesAskedOf(err) {
-  let text = String(err?.message || '');
-  try { text += JSON.stringify(err?.body ?? ''); } catch {}
-  return text.includes('asked_of');
+  const body = err?.body;
+  const lists = [body?.error?.errors, body?.errors];
+  return lists.some((errors) => Array.isArray(errors)
+    && errors.some((e) => e?.location === 'body.choice.asked_of'));
 }
 
 /** The `note` a choice form in a DM carries when its `answerers` were dropped. */

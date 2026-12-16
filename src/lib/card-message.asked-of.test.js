@@ -92,3 +92,20 @@ test('a 422 that does not name asked_of is not retried', async () => {
   await assert.rejects(send(A, { post }), /title too long/);
   assert.equal(post.calls.length, 1);
 });
+
+test('a 422 on another body.choice field is not retried, though it echoes asked_of', async () => {
+  const echoed = { title: 'x'.repeat(80), asked_of: [A] };
+  const post = stubPost(() => {
+    throw Object.assign(new Error('validation failed'), {
+      status: 422,
+      body: { error: { errors: [{ message: 'expected length <= 64', location: 'body.choice.title', value: echoed }] } },
+    });
+  });
+  await assert.rejects(send(A, { post }), /validation failed/);
+  assert.equal(post.calls.length, 1);
+});
+
+test('an uppercase member id is sent lowercased', async () => {
+  const { post } = await send(A.toUpperCase());
+  assert.deepEqual(post.calls[0].body.choice.asked_of, [A]);
+});
