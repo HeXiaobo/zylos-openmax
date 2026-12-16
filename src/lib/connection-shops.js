@@ -80,7 +80,9 @@ export function shopsFromCredential(connectionId, cred) {
 }
 
 /** conn.shops {connectionId}: Acquire, then return only the saved shops. */
-export async function connectionShops(orgId, connectionId, { acquire = acquireCredential } = {}) {
-  const cred = await acquire(orgId, connectionId);
+// The Acquire runs with sensitiveBody: its [rpc] log lines never print the
+// answer (token, or e.g. an MCP connection's server headers / env).
+export async function connectionShops(orgId, connectionId, { post } = {}) {
+  const cred = await acquireCredential(orgId, connectionId, { post, sensitiveBody: true });
   return shopsFromCredential(connectionId, cred);
 }

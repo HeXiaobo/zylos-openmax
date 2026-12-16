@@ -228,11 +228,16 @@ test('xero: a refused tenant speaks of tenant_id / xero_org/get_connections, nev
   const e = mapSigningError(Object.assign(new Error('Bad Request'), { status: 400, body: { error: { code: 'CONNECT_SHOP_NOT_AUTHORIZED' } } }), { scheme: 'xero_tenant_v1' });
   assert.match(e.message, /tenant_id.*xero_org\/get_connections.*If the organisation is missing, ask the user to connect it in OpenMax/);
   assert.ok(!/shop_cipher|get_authorized_shops/.test(e.message));
-  // TikTok (and any other scheme / none) keeps the shop wording.
-  for (const scheme of ['tiktok_shop_v2', '', 'something_else', 'constructor']) {
+  // Any other scheme / none keeps the generic shop wording.
+  for (const scheme of ['', 'something_else', 'constructor']) {
     const t = mapSigningError(Object.assign(new Error('x'), { status: 400, body: { error: { code: 'CONNECT_SHOP_NOT_AUTHORIZED' } } }), { scheme });
     assert.match(t.message, /shop_cipher.*get_authorized_shops/);
+    assert.ok(!/conn\.shops/.test(t.message));
   }
+  // TikTok Shop points at conn.shops first, get_authorized_shops only as the fallback.
+  const tts = mapSigningError(Object.assign(new Error('x'), { status: 400, body: { error: { code: 'CONNECT_SHOP_NOT_AUTHORIZED' } } }), { scheme: 'tiktok_shop_v2' });
+  assert.match(tts.message, /shop_cipher.*conn\.shops \{connectionId\}.*get_authorized_shops.*only if conn\.shops is not available/);
+  assert.match(tts.message, /If the shop is missing, an active connection cannot be re-authorized/);
 });
 
 test('multipart_part_name_template: advertised, and required exactly when a part name is templated', () => {

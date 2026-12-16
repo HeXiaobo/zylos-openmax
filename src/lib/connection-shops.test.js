@@ -22,12 +22,15 @@ function cred(placeholders) {
 
 test('returns only the saved shops, never the token or other fields', async () => {
   const calls = [];
-  const acquire = async (orgId, connId) => {
-    calls.push([orgId, connId]);
+  const post = async (orgId, path, body, opts) => {
+    calls.push({ orgId, path, body, opts });
     return cred({ authorized_shops: JSON.stringify(SHOPS), shop_cipher: 'ROW_my', sign_x: 'secret-sig' });
   };
-  const out = await connectionShops('org-1', 'conn-1', { acquire });
-  assert.deepEqual(calls, [['org-1', 'conn-1']]);
+  const out = await connectionShops('org-1', 'conn-1', { post });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].orgId, 'org-1');
+  assert.match(calls[0].path, /\/connect\/connections\/conn-1\/credential$/);
+  assert.equal(calls[0].opts.sensitiveBody, true, 'the Acquire [rpc] log must not print the answer');
   assert.equal(out.connectionId, 'conn-1');
   assert.equal(out.count, 2);
   assert.deepEqual(out.shops, SHOPS);
@@ -83,5 +86,5 @@ test('malformed list: 502 connection_shops_invalid', () => {
 
 test('an Acquire error passes through unchanged', async () => {
   const boom = Object.assign(new Error('not found'), { status: 404, code: 'CONNECT_CONNECTION_NOT_FOUND' });
-  await assert.rejects(connectionShops('o', 'c', { acquire: async () => { throw boom; } }), (err) => err === boom);
+  await assert.rejects(connectionShops('o', 'c', { post: async () => { throw boom; } }), (err) => err === boom);
 });

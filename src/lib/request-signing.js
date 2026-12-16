@@ -48,10 +48,19 @@ const NOTHING_SENT = 'Nothing was sent to the provider.';
 /**
  * CONNECT_SHOP_NOT_AUTHORIZED wording per sign scheme: what the refused value
  * is, how to list the authorized ones, and the fallback when the server gave
- * no detail. Any other scheme (TikTok Shop's tiktok_shop_v2, ...) keeps the
- * shop wording.
+ * no detail. TikTok Shop (tiktok_shop_v2) points at conn.shops; any other
+ * scheme keeps the generic shop wording.
  */
 const SHOP_NOT_AUTHORIZED_WORDING = Object.freeze({
+  // TikTok Shop (cws-connect tiktokShopSigner): the connection only accepts
+  // the shops saved at authorization; get_authorized_shops reads TikTok live
+  // and can list shops this connection cannot use, so point at conn.shops
+  // (the saved list, token-free) first.
+  tiktok_shop_v2: {
+    refused: 'the shop named in this request (shop_cipher) is not one this connection can use. List the shops this connection can use with conn.shops {connectionId} (the list saved at authorization; the connector\'s get_authorized_shops reads TikTok live and can list shops this connection cannot use - use it only if conn.shops is not available) and pass one of their cipher values as shop_cipher.',
+    missing: 'If the shop is missing',
+    fallback: 'If the shop is missing, an active connection cannot be re-authorized: ask the user to create a new connection with the same seller account, grant it to this Agent, then disconnect the old one.',
+  },
   // Xero (cws-connect xeroSigner): the organisation is the tenant_id param.
   xero_tenant_v1: {
     refused: 'the Xero organisation named in this request (tenant_id) is not one this connection authorized. List the connection\'s organisations first (xero_org/get_connections) and pass one of the returned tenantId values as tenant_id.',
