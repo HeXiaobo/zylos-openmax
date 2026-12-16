@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.43.1] - 2026-12-16
+
+### Summary
+
+- **Market module: hired experts no longer stay "pending" after Core 0.9.x -> 1.x (#488; cws-marketplace #174).** The missing Dashboard key is now issued through the deferred setup. The key is still issued via the component-side `api-key.js generate`, which a later Core will refuse; tracked in #489.
+
 ### Fixed
 
 - **Market module: an Agent whose Core went from 0.9.x to 1.x gets its Dashboard key (cws-marketplace #174).** openmax set up on Core 0.9.x issues no Dashboard key (no session mode yet) and leaves nothing pending, and Core's own upgrade to 1.x runs no component hook, so `dashboard-key.json` never appeared and hired experts stayed "pending" until the session restarted by itself. At each start on Core 1.x (single / multi) without a usable key, and on each 60 s guard check while the module runs (after Core's self-upgrade the module restarts before the supervisor's migration writes `session_mode`, so the start alone still sees legacy), the module now records `setup-pending.json` with reason `dashboard_key_missing`; the existing deferred setup issues the key, with its 1/2/5/10/30 min retries and 24 h give-up. An existing pending file (also a given-up one) is left as it is; nothing is recorded in the sandbox, on a legacy or unreadable session mode, or with `market.mode` off. A key the Core cannot issue (`core_too_old`, which is also the result when `zylos --version` cannot be read) now leaves the deferred setup pending, so it gets the same retries and give-up alert (`node hooks/lib/market-setup.js` exits 1 on such a Core).
