@@ -421,10 +421,11 @@ async function currentRevision(pageId) {
 }
 
 // The base of a content write: `baseRevisionId` as given; else the revision
-// this Agent last read (or wrote) of the page; else the page's current
-// revision, read now. `overwrite: true` skips the last read on purpose and
-// writes over whatever the page holds now (still refused if it changes
-// during the write).
+// this Agent last read (or wrote) of the page. With neither the write is
+// refused before anything is sent: basing it on the page's current revision
+// would let a draft made from an older read overwrite a newer edit unseen.
+// `overwrite: true` skips the last read on purpose and writes over whatever
+// the page holds now (still refused if it changes during the write).
 async function contentWriteBase(pageId) {
   const overwrite = params.overwrite;
   if (overwrite !== undefined && overwrite !== null && typeof overwrite !== 'boolean') {
@@ -436,16 +437,17 @@ async function contentWriteBase(pageId) {
     return { id: given, source: 'given' };
   }
   if (overwrite !== true) {
-    const last = lastPageRead(resolveOrgId(), pageId);
+    const last = lastPageRead(requireOrgId(), pageId);
     if (last) return { id: last.revision_id, source: 'last_read', readAt: last.at };
+    throw badParams('no base revision: no read of this page is recorded here, so this write could not check whether '
+      + 'someone changed the page after you last read it. Nothing was written. Read the page now (kb.page_content, or '
+      + 'kb.page_get with saveTo or includeBody), redo your change on that text and pass the revision_id you read as '
+      + 'baseRevisionId. Use overwrite: true only when the person asked you to replace the whole page.');
   }
-  return { id: await currentRevision(pageId), source: overwrite === true ? 'overwrite' : 'current' };
+  return { id: await currentRevision(pageId), source: 'overwrite' };
 }
 
 const BASE_NOTES = {
-  current: 'No earlier read of this page was recorded here, so this write was based on the page\'s revision at the time of writing: '
-    + 'it could not check whether someone changed the page after you last read it. Read the page before you change it '
-    + '(kb.page_get with saveTo or includeBody) and pass the revision_id you read as baseRevisionId.',
   overwrite: 'overwrite: true replaced the page as it was at the time of writing, including any change made after your last read.',
 };
 
@@ -835,8 +837,8 @@ const COMMANDS = {
   //       back (it can be 10 MiB): `body_bytes` stands in for it.
   // The body comes inline (`body`) or from `bodyFile` (path, "-" = stdin).
   // Always sent with a base revision: baseRevisionId, else the last recorded
-  // read of the page, else its current revision (overwrite: true skips the
-  // last read); printed as base_revision_id / base_source.
+  // read of the page, else refused before sending (overwrite: true writes over
+  // the current revision on purpose); printed as base_revision_id / base_source.
   'kb.page_content_write': pageContentWrite,
 
   // GET /api/v1/pages/{page_id} + /content → the editable blocks of an HTML
@@ -992,7 +994,7 @@ Pages (flat)
   kb.page_content          {pageId, saveTo?}
   kb.page_content_write    {pageId, body|bodyFile, message?, baseRevisionId?, overwrite?, autoSave?}  # PUT; → revision_id, body_bytes, read_url,
                            # base_revision_id, base_source. Always written with a base revision: baseRevisionId (the revision_id you read),
-                           # else your last body read of the page here (base_source last_read), else its current revision (current + note);
+                           # else your last body read of the page here (base_source last_read), else refused (nothing sent: read first);
                            # overwrite=true: on purpose over the page as it is now. 409 KB_REVISION_CONFLICT: someone saved since: re-read, redo, write again
   kb.page_html_blocks      {pageId, query?, blocks?, limit?, saveTo?}  # HTML page: editable blocks of the current revision
                            # → revision_id, block_count, matched, truncated, blocks [{block, tag, hash, text, html? (inner HTML when it has markup)}];

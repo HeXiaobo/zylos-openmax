@@ -16,7 +16,7 @@ test('kb-operations.md: read the latest version first and write with its revisio
     /\*\*Every content write carries `baseRevisionId`\*\*: the `revision_id` printed with the body you read\. Not `current_revision_id`/,
     /`kb\.page_content_write` never writes without a base/,
     /`base_source: "last_read"`/,
-    /`base_source: "current"`, plus a `note`/,
+    /With no recorded read the write is refused before anything is sent \(`no base revision`, nothing was written\)/,
     /Do not rely on the default: another conversation of yours may have read the page later than the copy you are editing\. Pass `baseRevisionId` yourself/,
     /\*\*`overwrite: true`\*\* writes over the page as it is now[^.]*\. Only when the person explicitly asked you to replace the page's current content as a whole; never to get past a 409/,
     /`currentRevisionId` \(the newer revision\), as far as the server knows `currentRevisionAuthorId`, `currentRevisionAuthorType` \(`user` = a person, `agent`, `system`\) and `currentRevisionCreatedAt`/,

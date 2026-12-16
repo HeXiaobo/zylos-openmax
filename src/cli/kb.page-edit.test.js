@@ -158,17 +158,17 @@ test('kb.page_content and kb.page_html_blocks record their revision too; a metad
   assert.equal(writes(requests)[0].body.base_revision_id, 11);
 });
 
-test('with no recorded read the current revision is read first and used, with a note', async t => {
+test('with no baseRevisionId and no recorded read the write is refused before anything is sent', async t => {
   const store = pageStore({ revision: 9 });
   const { run, requests } = await withServer(t, store.respond);
   const out = await run('kb.page_content_write', { pageId: PAGE, body: 'x' });
-  assert.equal(out.code, 0, out.stderr);
-  assert.deepEqual(requests.map(r => `${r.method} ${r.url}`), [`GET /api/v1/pages/${PAGE}`, `PUT /api/v1/pages/${PAGE}/content`]);
-  assert.equal(requests[1].body.base_revision_id, 9);
-  const printed = result(out.stdout);
-  assert.equal(printed.base_source, 'current');
-  assert.match(printed.note, /No earlier read of this page was recorded here/);
-  assert.match(printed.note, /pass the revision_id you read as baseRevisionId/);
+  assert.notEqual(out.code, 0);
+  const payload = errorPayload(out.stderr);
+  assert.equal(payload.status, 400);
+  assert.match(payload.error, /no base revision/);
+  assert.match(payload.error, /Nothing was written/);
+  assert.match(payload.error, /pass the revision_id you read as baseRevisionId/);
+  assert.equal(requests.length, 0, 'not even a read of the current revision');
 });
 
 test('each write is recorded: the next write without baseRevisionId is based on it', async t => {
@@ -205,9 +205,10 @@ test('records are per page: another page\'s read is not used', async t => {
   });
   assert.equal((await run('kb.page_content', { pageId: PAGE })).code, 0);
   requests.length = 0;
-  await run('kb.page_content_write', { pageId: OTHER_PAGE, body: 'x' });
-  assert.equal(requests[0].url, `/api/v1/pages/${OTHER_PAGE}`);
-  assert.equal(requests[1].body.base_revision_id, 20);
+  const out = await run('kb.page_content_write', { pageId: OTHER_PAGE, body: 'x' });
+  assert.notEqual(out.code, 0);
+  assert.match(errorPayload(out.stderr).error, /no base revision/);
+  assert.equal(requests.length, 0, 'the other page\'s read is not used as a base');
 });
 
 test('overwrite: true skips the recorded read and writes over the page as it is now', async t => {
@@ -237,7 +238,7 @@ test('overwrite together with baseRevisionId, or not a boolean, is refused befor
 
 test('a page without a readable current revision is not written blind', async t => {
   const { run, requests } = await withServer(t, () => [200, envelope({ id: PAGE, format: 'markdown' })]);
-  const out = await run('kb.page_content_write', { pageId: PAGE, body: 'x' });
+  const out = await run('kb.page_content_write', { pageId: PAGE, body: 'x', overwrite: true });
   assert.equal(out.code, 1);
   assert.match(errorPayload(out.stderr).error, /cannot tell the page's current revision/);
   assert.deepEqual(requests.map(r => r.method), ['GET']);
