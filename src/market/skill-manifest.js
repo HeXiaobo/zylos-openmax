@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareCoreVersions } from '../lib/core-version.js';
+import { isSandboxed } from '../lib/sandbox.js';
 import { SHARD_BUDGET, SLOT_COUNT, declaration, defaultZylosDir, manifestCoreVersion, manifestShards, shardName } from './shards.js';
 
 // openmax ships SKILL.md with the four template shards under c4.session_start_shards (read by Core 1.1.0+). Core
@@ -77,12 +78,19 @@ function writeAtomic(file, text) {
 const realOrNull = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
 
 // Aligns <skillDir>/SKILL.md with the installed Core: 'stripped' / 'restored' when it was rewritten, 'unchanged',
-// 'unknown' (Core version unreadable: left as it is), 'not_installed' (this package is not the openmax skill Core reads,
-// <zylos>/.claude/skills/openmax, e.g. a development checkout or a sandbox mount: left as it is) or 'failed'. Never
-// throws.
+// 'unknown' (sandboxed and the Core version unreadable: left as it is), 'not_installed' (this package is not the openmax
+// skill Core reads, <zylos>/.claude/skills/openmax, e.g. a development checkout or a sandbox mount: left as it is) or
+// 'failed'. Never throws. Runs from post-install and post-upgrade (first) and once at service start, so a SKILL.md an
+// upgrade put back (openmax's own auto-upgrade overwrites files; a killed upgrade never reaches post-upgrade) or a Core
+// changed underneath is corrected at the latest when the service starts again.
+//
+// Unreadable Core version, not sandboxed: the block is removed. Kept, it fails every C4 send on Core 1.0.x; removed,
+// Core 1.1.0+ only stops injecting templates from the manifest until the version is readable again (then it is put
+// back), and template writes are refused there anyway while the version is unknown (declarationsReady). Sandboxed: left
+// as it is (the sandbox exists only on Core 1.1.0+, where Core's package metadata may be outside the mount).
 export function alignSkillManifest({
   env = process.env, zylosDir = defaultZylosDir(env), skillDir = null, version = manifestCoreVersion(zylosDir, env),
-  log = console.log, error = console.error,
+  sandboxed = isSandboxed(), log = console.log, error = console.error,
 } = {}) {
   if (skillDir === null) {
     if (realOrNull(path.join(zylosDir, '.claude', 'skills', 'openmax')) !== realOrNull(PACKAGE_ROOT)) return 'not_installed';
@@ -90,8 +98,15 @@ export function alignSkillManifest({
   }
   const file = path.join(skillDir, 'SKILL.md');
   try {
-    const manifest = manifestShards(version);
-    if (manifest === null) return 'unknown';
+    let manifest = manifestShards(version);
+    if (manifest === null) {
+      if (sandboxed) {
+        log('[openmax] SKILL.md left as it is: the Core version cannot be read in this sandbox');
+        return 'unknown';
+      }
+      log('[openmax] the Core version cannot be read (no core-package.json record, no zylos on PATH): SKILL.md is kept without c4.session_start_shards so C4 sends work on Core 1.0.x; it is put back once Core 1.1.0 or later is readable');
+      manifest = false;
+    }
     const text = fs.readFileSync(file, 'utf8');
     const next = manifest ? addShardManifest(text) : stripShardManifest(text);
     if (next === text) return 'unchanged';
@@ -100,10 +115,11 @@ export function alignSkillManifest({
       log(`[openmax] SKILL.md: c4.session_start_shards put back for Core ${version}`);
       return 'restored';
     }
-    const why = compareCoreVersions(version, '1.0.0-0') >= 0
+    const why = version === null ? 'is unknown'
+      : compareCoreVersions(version, '1.0.0-0') >= 0
       ? 'rejects it and would fail every C4 send'
       : 'does not read it (and Core 1.0.x would fail every C4 send with it)';
-    log(`[openmax] SKILL.md: c4.session_start_shards removed; Core ${version} ${why}. The template shards use shards.d on this Core`);
+    log(`[openmax] SKILL.md: c4.session_start_shards removed; Core ${version ?? 'version'} ${why}. The template shards use shards.d on this Core`);
     return 'stripped';
   } catch (err) {
     error(`[openmax] SKILL.md not aligned with Core ${version ?? '(unknown)'} (${err.message})`);

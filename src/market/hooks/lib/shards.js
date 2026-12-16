@@ -34,7 +34,7 @@ OPENMAX_SHARD_CLEANUP`;
 }
 
 function printApprovals(log, why) {
-  log(`[openmax market] ${why} Use all to cover every session group.`);
+  log(`[openmax market] ${why} Use all to cover every session group. <digest> is the "digest" field inspect prints, not "sourceTreeSha256".`);
   for (let n = 1; n <= SLOT_COUNT; n++) {
     const hook = `session_start:${shardName(n)}`;
     log(`[openmax market] zylos sandbox hooks inspect openmax ${hook}`);

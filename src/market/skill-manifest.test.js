@@ -60,14 +60,42 @@ test('Core 1.0.x and 1.1.0 betas: the installed SKILL.md loses c4.session_start_
   }
 });
 
-test('an unreadable Core version leaves SKILL.md as it is; a missing file is reported, never thrown', () => {
+test('an unreadable Core version: not sandboxed, the block is removed and logged (sends over injection); sandboxed, left and logged; put back once 1.1.0+ is readable', () => {
   const dir = skillDir();
-  assert.equal(alignSkillManifest({ skillDir: dir, version: null, log: () => assert.fail('no change'), error: (l) => assert.fail(l) }), 'unknown');
+  const logs = [];
+  assert.equal(alignSkillManifest({ skillDir: dir, version: null, sandboxed: false, log: (l) => logs.push(l), error: (l) => assert.fail(l) }), 'stripped');
+  assert.equal(hasShardManifest(read(dir)), false);
+  assert.match(logs.join('\n'), /Core version cannot be read .*C4 sends work on Core 1\.0\.x/);
+  const again = [];
+  assert.equal(alignSkillManifest({ skillDir: dir, version: null, sandboxed: false, log: (l) => again.push(l), error: (l) => assert.fail(l) }), 'unchanged');
+  assert.equal(again.length, 1, 'still logged when nothing changes');
+  assert.equal(alignSkillManifest({ skillDir: dir, version: '1.1.2', sandboxed: false, log: () => {}, error: (l) => assert.fail(l) }), 'restored');
   assert.equal(read(dir), shipped);
+
+  const boxed = skillDir();
+  const boxedLogs = [];
+  assert.equal(alignSkillManifest({ skillDir: boxed, version: null, sandboxed: true, log: (l) => boxedLogs.push(l), error: (l) => assert.fail(l) }), 'unknown');
+  assert.equal(read(boxed), shipped);
+  assert.match(boxedLogs.join('\n'), /left as it is: the Core version cannot be read in this sandbox/);
+
   const errors = [];
   assert.equal(alignSkillManifest({ skillDir: path.join(tmpHome(), 'none'), version: '1.0.5', log: () => {}, error: (l) => errors.push(l) }), 'failed');
   assert.match(errors.join('\n'), /SKILL\.md not aligned with Core 1\.0\.5/);
 });
+
+// The alignment must run before anything else at top level: post-install and post-upgrade can exit early (missing
+// config, failed registration), and the service start is the only later chance after an upgrade that was killed.
+for (const rel of ['hooks/post-install.js', 'hooks/post-upgrade.js', 'src/comm-bridge.js']) {
+  test(`${rel} calls alignSkillManifest() as its first top-level statement (#433)`, () => {
+    const lines = fs.readFileSync(path.join(PACKAGE_ROOT, rel), 'utf8').split('\n');
+    const end = lines.findIndex((l, i) => i > 0 && /^\*\/|^ \*\//.test(l));
+    const statements = lines.filter((l, i) => i > end && /^\S/.test(l)
+      && !/^(import\b|\/\/|\/\*|\*|}|\))/.test(l)
+      && !/^const \w+ = '[^']*';$/.test(l));
+    assert.match(statements[0] ?? '', /^alignSkillManifest\(/, `first top-level statement of ${rel}: ${statements[0]}`);
+    assert.ok(lines.some((l) => /^import \{ alignSkillManifest \} from '.*market\/skill-manifest\.js';$/.test(l)));
+  });
+}
 
 test('without skillDir only the openmax skill Core reads is aligned, never another checkout of this package', () => {
   const z = path.join(tmpHome(), 'zylos');

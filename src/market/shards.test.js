@@ -375,6 +375,10 @@ test('an unreadable host Core, or an older Core in a sandbox, does not register 
   }
 });
 
+// A child process that resolves the instance root (emitSlot reads <zylos>/.zylos/config.json) gets a temp HOME and
+// ZYLOS_DIR, never this machine's ~/zylos.
+const isolated = () => { const home = tmpHome(); return { HOME: home, ZYLOS_DIR: path.join(home, 'zylos') }; };
+
 // Stands in for Core's hook sync: turns the declarations into slot hooks of the active runtime.
 const fakeSync = (calls) => (z) => { calls.push(z); writeSlotHooks(z); };
 const readDecl = (z, n) => JSON.parse(fs.readFileSync(path.join(shardsDir(z), `${shardName(n)}.json`), 'utf8'));
@@ -456,7 +460,7 @@ test('market-template-N.js imported by Core 0.9.x/1.0.x: emit(payload) returns t
   for (const n of [1, 2]) {
     // stdin stays open (never ended): an import that read it would hang until the timeout.
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      env: { OM_MARKETPLACE_CLIENT_HOME: d, PATH: '', EMITTER: path.join(ROOT, 'shards', `${shardName(n)}.js`) },
+      env: { ...isolated(), OM_MARKETPLACE_CLIENT_HOME: d, PATH: '', EMITTER: path.join(ROOT, 'shards', `${shardName(n)}.js`) },
       encoding: 'utf8', timeout: 10_000, stdio: ['pipe', 'pipe', 'pipe'],
     });
     assert.equal(r.status, 0, r.stderr);
@@ -479,7 +483,7 @@ test('market-template-N.js under Core 1.1\'s legacy runner (hook-entry.mjs: argv
     process.stdout.write(JSON.stringify({ version: 1, text: text ?? '' }));`;
   const input = JSON.stringify({ version: 1, hook_event_name: 'SessionStart', hook_id: shardName(1), context: { component: 'openmax', session_group: 'origin', session_id: 'sess' } });
   const run = (file) => spawnSync(process.execPath, ['--input-type=module', '-e', runner], {
-    input, env: { OM_MARKETPLACE_CLIENT_HOME: d, PATH: '', EMITTER: path.join(ROOT, 'shards', file) }, encoding: 'utf8', timeout: 10_000,
+    input, env: { ...isolated(), OM_MARKETPLACE_CLIENT_HOME: d, PATH: '', EMITTER: path.join(ROOT, 'shards', file) }, encoding: 'utf8', timeout: 10_000,
   });
   const r = run(`${shardName(1)}.js`);
   assert.equal(r.status, 0, r.stderr);
