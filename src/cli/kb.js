@@ -31,6 +31,7 @@ import {
   kbErrorDetails, pageTooLargeError, KB_PAGE_BODY_LIMIT_BYTES, deleteUnconfirmedError,
 } from '../lib/kb-errors.js';
 import { exitAfterFlush } from '../lib/cli-exit.js';
+import { findBlocks } from '../lib/kb-html-blocks.js';
 
 const [command, ...rest] = process.argv.slice(2);
 const params = rest.length ? JSON.parse(rest.join(' ')) : {};
@@ -88,21 +89,23 @@ function badParams(message) {
 // file (or empty stdin, e.g. a failed command upstream) is refused rather
 // than written as an empty revision: clearing a page takes an explicit
 // `body: ""`.
-function readBodyFile(file) {
+function readBodyFile(file, label = 'bodyFile') {
   let bytes;
   try {
     bytes = file === '-' ? fs.readFileSync(0) : fs.readFileSync(path.resolve(file));
   } catch (err) {
-    throw badParams(`cannot read bodyFile ${file}: ${err.message}`);
+    throw badParams(`cannot read ${label} ${file}: ${err.message}`);
   }
   let body;
   try {
     body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    throw badParams(`bodyFile ${file} is not UTF-8 text: save it as UTF-8 and try again`);
+    throw badParams(`${label} ${file} is not UTF-8 text: save it as UTF-8 and try again`);
   }
   if (body === '') {
-    throw badParams(`bodyFile ${file} is empty, so nothing was sent: check the command that wrote it; to clear a page on purpose, pass body: "" instead`);
+    throw badParams(label === 'bodyFile'
+      ? `bodyFile ${file} is empty, so nothing was sent: check the command that wrote it; to clear a page on purpose, pass body: "" instead`
+      : `${label} ${file} is empty, so nothing was sent: check the command that wrote it`);
   }
   return body;
 }
@@ -178,7 +181,7 @@ async function searchFiles() {
   return { data: res.data, pagination: res.pagination, truncated: res.truncated === true };
 }
 
-const pageContent = () => get(apiPath(`/pages/${params.pageId}/content`), undefined, HIDE_BODY_IN_LOG);
+const pageContent = (pageId = params.pageId) => get(apiPath(`/pages/${pageId}/content`), undefined, HIDE_BODY_IN_LOG);
 
 // ============================================================================
 //  Page comments: read them, reply under one, edit or delete your own.
@@ -368,6 +371,272 @@ async function pageCommentDelete() {
   return { deleted: true, page_id: target.pageId, comment_id: target.commentId };
 }
 
+// ============================================================================
+//  Page edits: every content write has a base revision, so a person's edit
+//  saved after the Agent read the page is refused (409 KB_REVISION_CONFLICT),
+//  never overwritten. The base is the revision_id of the read the change is
+//  based on, passed by the caller; nothing on this machine guesses it.
+// ============================================================================
+
+function requirePageId() {
+  const pageId = stringParam('pageId', 'page_id');
+  if (pageId === '') throw badParams('pageId is required');
+  return pageId;
+}
+
+// A revision number given as a number or as its digits; undefined if absent.
+function revisionParam(name, ...aliases) {
+  let value;
+  for (const key of [name, ...aliases]) {
+    if (params[key] !== undefined && params[key] !== null) { value = params[key]; break; }
+  }
+  if (value === undefined) return undefined;
+  const n = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : value;
+  if (!Number.isSafeInteger(n) || n < 1) {
+    throw badParams(`${name} must be a revision number (a whole number from 1)`);
+  }
+  return n;
+}
+
+// The page's current revision, read just before a write.
+async function currentRevision(pageId) {
+  const page = await get(apiPath(`/pages/${pageId}`));
+  const current = page?.current_revision_id;
+  if (!Number.isSafeInteger(current) || current < 1) {
+    throw new Error('cannot tell the page\'s current revision (kb.page_get shows no current_revision_id), so nothing was written: read the page and pass the revision_id you read as baseRevisionId');
+  }
+  return current;
+}
+
+// The base of a content write: `baseRevisionId` as given (the revision_id of
+// the read the change is based on). Without it the write is refused before
+// anything is sent: no other base is safe. The page's current revision would
+// let a draft made from an older read overwrite a newer edit unseen, and a
+// remembered "last read" of the page is refreshed by any later read (another
+// conversation of this Agent, a quick look) that the draft never saw.
+// `overwrite: true` writes over whatever the page holds now on purpose (still
+// refused if it changes during the write).
+async function contentWriteBase(pageId) {
+  requireOrgId(); // an org-scoping failure is reported before any parameter error
+  const overwrite = params.overwrite;
+  if (overwrite !== undefined && overwrite !== null && typeof overwrite !== 'boolean') {
+    throw badParams('overwrite must be true or false');
+  }
+  const given = revisionParam('baseRevisionId', 'base_revision_id');
+  if (given !== undefined) {
+    if (overwrite === true) throw badParams('pass either baseRevisionId or overwrite: true, not both');
+    return { id: given, source: 'given' };
+  }
+  if (overwrite !== true) {
+    throw badParams('baseRevisionId is required: the revision_id of the read your change is based on (kb.page_content, '
+      + 'kb.page_get with saveTo/includeBody). Nothing was written. Use overwrite: true only when the person asked you to '
+      + 'replace the whole page.');
+  }
+  return { id: await currentRevision(pageId), source: 'overwrite' };
+}
+
+const BASE_NOTES = {
+  overwrite: 'overwrite: true replaced the page as it was at the time of writing, including any change made after your last read.',
+};
+
+// PUT /api/v1/pages/{page_id}/content {body, message?, base_revision_id, auto_save}
+async function pageContentWrite() {
+  const pageId = requirePageId();
+  const body = pageBody(undefined);
+  const base = await contentWriteBase(pageId);
+  let result;
+  try {
+    result = await put(apiPath(`/pages/${pageId}/content`), {
+      body,
+      message:          params.message || params.commitMessage,
+      base_revision_id: base.id,
+      auto_save:        params.autoSave ?? false,
+    }, HIDE_BODY_IN_LOG);
+  } catch (err) {
+    err.kbBase = base;
+    throw err;
+  }
+  const out = { ...withoutBodyEcho(result), base_revision_id: base.id, base_source: base.source };
+  if (BASE_NOTES[base.source]) out.note = BASE_NOTES[base.source];
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+//  HTML pages, block by block (kb.page_html_blocks / kb.page_html_edit)
+// ---------------------------------------------------------------------------
+
+const HTML_BLOCKS_LIMIT = 300;
+const HTML_BLOCKS_LIMIT_MAX = 5000;
+const HTML_EDITS_MAX = 500;
+const HTML_EDIT_HTML_MAX = 65536;  // characters (code points), as cws-core counts
+const STYLE_KEYS = { fontSize: 'font_size', font_size: 'font_size', color: 'color', textAlign: 'text_align', text_align: 'text_align' };
+const STYLE_MAX = { font_size: 32, color: 64, text_align: 16 };
+
+const codePoints = s => [...s].length;
+
+// A CLI refusal shaped like cws-core's answer, so the output carries the same
+// code, meta and hint. Nothing was sent.
+function kbRefusal(status, code, message, meta) {
+  const err = new Error(message);
+  err.status = status;
+  err.body = { error: { status, code, ...(meta ? { meta } : {}) } };
+  return err;
+}
+
+function editInvalid(message, reason, block) {
+  return kbRefusal(400, 'KB_PAGE_EDIT_INVALID', `${message} Nothing was sent.`, { reason, ...(block !== undefined ? { block: String(block) } : {}) });
+}
+
+// &, < and > escaped: the text arrives as text.
+const escapeHtml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function htmlEditStyle(raw, label) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw badParams(`${label}: style must be an object {fontSize?, color?, textAlign?}`);
+  const style = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const name = STYLE_KEYS[key];
+    if (!name) throw badParams(`${label}: style.${key} is not supported; only fontSize, color and textAlign (an empty string removes the block's own value)`);
+    if (typeof value !== 'string') throw badParams(`${label}: style.${key} must be a string`);
+    if (codePoints(value) > STYLE_MAX[name]) throw badParams(`${label}: style.${key} is longer than ${STYLE_MAX[name]} characters`);
+    style[name] = value;
+  }
+  return Object.keys(style).length ? style : undefined;
+}
+
+// One edit, checked like cws-core checks it ({block, hash, delete?, html?,
+// style?}); `text` is plain text, sent escaped as `html`.
+function htmlEdit(raw, index) {
+  const label = `edits[${index}]`;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw badParams(`${label} must be an object {block, hash, delete? | html? | text?, style?}`);
+  const block = typeof raw.block === 'string' && /^\d+$/.test(raw.block) ? Number(raw.block) : raw.block;
+  if (!Number.isSafeInteger(block) || block < 1) throw badParams(`${label}: block must be a block number (from 1) printed by kb.page_html_blocks`);
+  const hash = typeof raw.hash === 'string' ? raw.hash.trim().toLowerCase() : raw.hash;
+  if (typeof hash !== 'string' || !/^[0-9a-f]{8}$/.test(hash)) throw badParams(`${label}: hash must be the block's 8-character hash printed by kb.page_html_blocks`);
+  if (raw.delete !== undefined && raw.delete !== null && typeof raw.delete !== 'boolean') throw badParams(`${label}: delete must be true or false`);
+  if (raw.html !== undefined && raw.html !== null && typeof raw.html !== 'string') throw badParams(`${label}: html must be a string`);
+  if (raw.text !== undefined && raw.text !== null && typeof raw.text !== 'string') throw badParams(`${label}: text must be a string`);
+  const hasHtml = typeof raw.html === 'string';
+  const hasText = typeof raw.text === 'string';
+  if (hasHtml && hasText) throw badParams(`${label}: pass either html or text, not both`);
+  const html = hasHtml ? raw.html : (hasText ? escapeHtml(raw.text) : undefined);
+  if (html !== undefined && codePoints(html) > HTML_EDIT_HTML_MAX) {
+    throw badParams(`${label}: the new content is ${codePoints(html)} characters; one block takes at most ${HTML_EDIT_HTML_MAX}`);
+  }
+  const style = htmlEditStyle(raw.style, label);
+  const del = raw.delete === true;
+  if (del && (html !== undefined || style)) throw editInvalid(`${label}: delete removes the whole block; it cannot be combined with html, text or style.`, 'delete_and_edit', block);
+  if (!del && html === undefined && !style) throw editInvalid(`${label} changes nothing: give html or text (new content), style, or delete: true.`, 'empty', block);
+  const edit = { block, hash };
+  if (del) edit.delete = true;
+  if (html !== undefined) edit.html = html;
+  if (style) edit.style = style;
+  return edit;
+}
+
+// `edits` inline, or `editsFile`: a local UTF-8 JSON file holding the list
+// ("-" = stdin), for edits too long for one command-line argument (128 KiB).
+function htmlEdits() {
+  const file = params.editsFile ?? params.edits_file;
+  let raw = params.edits;
+  if (file !== undefined && file !== null && file !== '') {
+    if (raw !== undefined && raw !== null) throw badParams('pass either edits or editsFile, not both');
+    try {
+      raw = JSON.parse(readBodyFile(String(file), 'editsFile'));
+    } catch (err) {
+      if (err.status) throw err;
+      throw badParams(`editsFile ${file} is not JSON: ${err.message}`);
+    }
+  }
+  if (!Array.isArray(raw) || raw.length === 0) throw badParams('edits is required: a list of 1 to 500 edits {block, hash, delete? | html? | text?, style?} (inline, or in editsFile)');
+  if (raw.length > HTML_EDITS_MAX) throw badParams(`edits holds ${raw.length} edits; at most ${HTML_EDITS_MAX} per call`);
+  const edits = raw.map(htmlEdit);
+  const seen = new Set();
+  for (const edit of edits) {
+    if (seen.has(edit.block)) throw editInvalid(`Block ${edit.block} has more than one edit: put all changes of a block in one edit.`, 'duplicate', edit.block);
+    seen.add(edit.block);
+  }
+  return edits;
+}
+
+function notHtmlRefusal(format) {
+  return kbRefusal(409, 'KB_PAGE_NOT_HTML', `This page's format is ${format}, not html: it has no blocks to edit one by one.`);
+}
+
+// GET the page and its current body; the blocks of that revision (cws-core's
+// numbering and hashes, src/lib/kb-html-blocks.js). Filter with `query` (part
+// of the text, any case) or `blocks` (numbers); `limit` caps the list.
+async function pageHtmlBlocks() {
+  const pageId = requirePageId();
+  const query = params.query ?? params.q;
+  if (query !== undefined && query !== null && (typeof query !== 'string' || query.trim() === '')) throw badParams('query must be a non-empty string: part of the block text to look for');
+  const wanted = params.blocks;
+  if (wanted !== undefined && wanted !== null && (!Array.isArray(wanted) || wanted.some(n => !Number.isSafeInteger(n) || n < 1))) {
+    throw badParams('blocks must be a list of block numbers (from 1)');
+  }
+  const limit = params.limit ?? HTML_BLOCKS_LIMIT;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > HTML_BLOCKS_LIMIT_MAX) throw badParams(`limit must be a whole number from 1 to ${HTML_BLOCKS_LIMIT_MAX}`);
+  const [page, content] = await Promise.all([get(apiPath(`/pages/${pageId}`)), pageContent(pageId)]);
+  if (typeof page?.format === 'string' && page.format !== 'html') throw notHtmlRefusal(page.format);
+  const body = typeof content?.body === 'string' ? content.body : '';
+  const all = findBlocks(body);
+  const needle = typeof query === 'string' ? query.trim().toLowerCase() : null;
+  const picked = new Set(Array.isArray(wanted) ? wanted : []);
+  const matching = all.filter(b => (!needle || b.text.toLowerCase().includes(needle)) && (picked.size === 0 || picked.has(b.block)));
+  const shown = matching.slice(0, limit).map(b => {
+    const item = { block: b.block, tag: b.tag, hash: b.hash, text: b.text };
+    if (b.inner.includes('<')) item.html = b.inner;  // inline markup: keep it when you rewrite the block
+    return item;
+  });
+  const out = withBodyOutput({
+    page_id: pageId,
+    title: page?.title,
+    format: page?.format,
+    revision_id: content?.revision_id,
+    block_count: all.length,
+    matched: matching.length,
+    truncated: matching.length > shown.length,
+    blocks: shown,
+    body,
+  });
+  if (!('body_file' in out)) delete out.body;
+  if (all.length === 0) {
+    out.note = 'This page has no blocks that can be edited one by one (for example its text is built by scripts, or sits in elements other than '
+      + 'paragraphs, headings, list items, table cells and the like). Change it with kb.page_content_write on the full body instead.';
+  } else if (out.truncated) {
+    out.note = `Only the first ${shown.length} of ${matching.length} blocks are listed: narrow the list with query or blocks, or raise limit.`;
+  }
+  return out;
+}
+
+// POST /api/v1/pages/{page_id}/html-edits {base_revision_id, edits,
+// message?, overwrite_revision_id?} → the new revision, like a content write.
+async function pageHtmlEdit() {
+  const pageId = requirePageId();
+  const base = revisionParam('baseRevisionId', 'base_revision_id');
+  if (base === undefined) {
+    throw badParams('baseRevisionId is required: the revision_id printed by kb.page_html_blocks, the revision your block numbers and hashes come from');
+  }
+  const edits = htmlEdits();
+  const overwrite = revisionParam('overwriteRevisionId', 'overwrite_revision_id');
+  if (overwrite !== undefined && overwrite <= base) {
+    throw kbRefusal(400, 'KB_PAGE_EDIT_INVALID', 'overwriteRevisionId must be above baseRevisionId: the newer revision named in the conflict. Nothing was sent.', { reason: 'overwrite_not_newer' });
+  }
+  let result;
+  try {
+    result = await post(apiPath(`/pages/${pageId}/html-edits`), {
+      base_revision_id:      base,
+      edits,
+      message:               params.message || params.commitMessage,
+      overwrite_revision_id: overwrite,
+    }, { logRedactKeys: ['edits', 'body'] });
+  } catch (err) {
+    err.kbBase = { id: base, source: 'given' };
+    throw err;
+  }
+  return { ...withoutBodyEcho(result), base_revision_id: base, edits: edits.length };
+}
+
 const COMMANDS = {
   // ============================================================================
   //  KB collection
@@ -507,18 +776,24 @@ const COMMANDS = {
   // callers naturally reach for "node id" since the parent is a tree node;
   // passing only `parentNodeId` would otherwise silently land the page at
   // the KB root, surfaced during Smoke 5 round 1 on 2026-06-05).
-  'kb.page_create': () => post(apiPath(`/kbs/${requireKbId()}/pages`), {
-    title:     params.title,
-    format:    params.format || 'markdown',
-    body:      pageBody(''),
-    parent_id: params.parentId ?? params.parentNodeId,
-    message:   params.message || params.commitMessage,
-  }, HIDE_BODY_IN_LOG),
+  // A later write of a change made from the created body passes the result's
+  // current_revision_id as baseRevisionId.
+  'kb.page_create': async () => {
+    const page = await post(apiPath(`/kbs/${requireKbId()}/pages`), {
+      title:     params.title,
+      format:    params.format || 'markdown',
+      body:      pageBody(''),
+      parent_id: params.parentId ?? params.parentNodeId,
+      message:   params.message || params.commitMessage,
+    }, HIDE_BODY_IN_LOG);
+    return page;
+  },
 
   // GET /api/v1/pages/{page_id}   — metadata (format, title, current_revision_id)
   // includeBody / saveTo: also GET /pages/{page_id}/content and add the
   // current body exactly as stored (`body`, or `body_file` with saveTo) and
-  // the `revision_id` it belongs to.
+  // the `revision_id` it belongs to (pass it as baseRevisionId when writing a
+  // change made from this read).
   'kb.page_get': async () => {
     if (!params.includeBody && !params.saveTo && !params.save_to) {
       return get(apiPath(`/pages/${params.pageId}`));
@@ -536,23 +811,30 @@ const COMMANDS = {
   // DELETE /api/v1/pages/{page_id}   — permanent delete (use kb.page_trash for soft)
   'kb.page_delete': () => del(apiPath(`/pages/${params.pageId}`)),
 
-  // GET /api/v1/pages/{page_id}/content   — saveTo writes the body to a file
+  // GET /api/v1/pages/{page_id}/content   — saveTo writes the body to a file;
+  //     its revision_id is the baseRevisionId of a write based on this read
   'kb.page_content': async () => withBodyOutput(await pageContent()),
 
   // PUT /api/v1/pages/{page_id}/content
-  //     body {body, message?, base_revision_id?, auto_save?}
+  //     body {body, message?, base_revision_id, auto_save?}
   //     → the new revision + read_url. The body just written is not echoed
   //       back (it can be 10 MiB): `body_bytes` stands in for it.
   // The body comes inline (`body`) or from `bodyFile` (path, "-" = stdin).
-  'kb.page_content_write': async () => {
-    const result = await put(apiPath(`/pages/${params.pageId}/content`), {
-      body:             pageBody(undefined),
-      message:          params.message || params.commitMessage,
-      base_revision_id: params.baseRevisionId,
-      auto_save:        params.autoSave ?? false,
-    }, HIDE_BODY_IN_LOG);
-    return withoutBodyEcho(result);
-  },
+  // Always sent with a base revision: baseRevisionId, else the last recorded
+  // read of the page, else refused before sending (overwrite: true writes over
+  // the current revision on purpose); printed as base_revision_id / base_source.
+  'kb.page_content_write': pageContentWrite,
+
+  // GET /api/v1/pages/{page_id} + /content → the editable blocks of an HTML
+  //     page's current revision [{block, tag, hash, text, html?}] and that
+  //     revision_id (the base for kb.page_html_edit)
+  'kb.page_html_blocks': pageHtmlBlocks,
+
+  // POST /api/v1/pages/{page_id}/html-edits
+  //     body {base_revision_id, edits[{block, hash, delete?, html?, style?}],
+  //           message?, overwrite_revision_id?}
+  //     → the new revision, printed like kb.page_content_write
+  'kb.page_html_edit': pageHtmlEdit,
 
   // POST /api/v1/pages/{page_id}/trash
   'kb.page_trash': () => post(apiPath(`/pages/${params.pageId}/trash`)),
@@ -694,7 +976,17 @@ Pages (flat)
   kb.page_restore_trash    {pageId}                          # un-trash
   kb.page_freeze           {pageId}
   kb.page_content          {pageId, saveTo?}
-  kb.page_content_write    {pageId, body|bodyFile, message?, baseRevisionId?, autoSave?}  # PUT; → revision_id, body_bytes, read_url
+  kb.page_content_write    {pageId, body|bodyFile, message?, baseRevisionId?, overwrite?, autoSave?}  # PUT; → revision_id, body_bytes, read_url,
+                           # base_revision_id, base_source. Needs baseRevisionId (the revision_id of the read your change is based on),
+                           # else refused (nothing sent); overwrite=true: on purpose over the page as it is now. 409 KB_REVISION_CONFLICT: someone saved since: re-read, redo, write again
+  kb.page_html_blocks      {pageId, query?, blocks?, limit?, saveTo?}  # HTML page: editable blocks of the current revision
+                           # → revision_id, block_count, matched, truncated, blocks [{block, tag, hash, text, html? (inner HTML when it has markup)}];
+                           # query = part of the text (any case), blocks = numbers, limit 1-5000 (default 300); saveTo writes the body to a file
+  kb.page_html_edit        {pageId, baseRevisionId, edits|editsFile, message?, overwriteRevisionId?}  # POST /pages/{page_id}/html-edits; edit blocks in place
+                           # edits (1-500): [{block, hash, delete?: true | html?: "<inner html>" | text?: "plain text", style?: {fontSize?, color?, textAlign?}}]
+                           # editsFile: a local JSON file with that list ("-" = stdin) for long edits
+                           # baseRevisionId = revision_id from kb.page_html_blocks; → revision_id, body_bytes, read_url
+                           # 409 KB_PAGE_EDIT_BLOCK_MISMATCH (meta.reason unknown_block | block_changed | block_locked): re-read the blocks
   kb.page_references       {pageId}
   kb.pages_trashed         {limit?, offset?}
   kb.page_revisions        {pageId, limit?, offset?}

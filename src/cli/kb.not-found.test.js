@@ -54,7 +54,7 @@ test('kb.page_create into a deleted knowledge base prints KB_NOT_FOUND, the kbId
 });
 
 test('other KB failures keep their output, plus the code', async t => {
-  const { run } = await withServer(t, 409, { error: { title: 'Conflict', status: 409, code: 'KB_REVISION_CONFLICT', detail: 'reload' } });
-  const payload = lastJsonLine((await run('kb.page_content_write', { pageId: 'p1', body: 'x' })).stderr);
-  assert.deepEqual(payload, { error: 'reload', status: 409, code: 'KB_REVISION_CONFLICT' });
+  const { run } = await withServer(t, 409, { error: { title: 'Conflict', status: 409, code: 'KB_PAGE_TRASHED', detail: 'in the trash' } });
+  const payload = lastJsonLine((await run('kb.page_content_write', { pageId: 'p1', body: 'x', baseRevisionId: 2 })).stderr);
+  assert.deepEqual(payload, { error: 'in the trash', status: 409, code: 'KB_PAGE_TRASHED' });
 });

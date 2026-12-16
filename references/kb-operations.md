@@ -11,7 +11,8 @@
 - Reading the comments people left on a page and revising the page from them (`kb.page_comments`; see [Reading comments and revising a page from them](#reading-comments-and-revising-a-page-from-them))
 - Replying under a person's page comment, editing or deleting your own reply (`kb.page_comment_reply` / `kb.page_comment_edit` / `kb.page_comment_delete`; see [Replying to page comments](#replying-to-page-comments))
 - Organizing the KB directory (`kb.folder_create` / `kb.node_move` / `kb.node_rename`)
-- Editing page content / renaming a page / rolling back to an old revision (`kb.page_content_write` / `kb.page_update` / `kb.page_restore`)
+- Editing page content / renaming a page / rolling back to an old revision (`kb.page_content_write` / `kb.page_update` / `kb.page_restore`); every content change starts from a fresh read and carries its revision (see [Changing a page: read first, write with its revision](#changing-a-page-read-first-write-with-its-revision))
+- Changing a few text blocks of an HTML page in place without rewriting the page: text of a paragraph, heading, list item or table cell, removing one, or its font size / color / alignment (`kb.page_html_blocks` + `kb.page_html_edit`; see [Editing blocks of an HTML page in place](#editing-blocks-of-an-html-page-in-place))
 - Soft-deleting a page / permanently deleting (the `kb.page_trash` → `kb.page_delete` three-state chain)
 - Registering a file attachment into the KB tree (`kb.upload` or `as.upload` without conversationId)
 - Batch-downloading project deliverables via pre-signed links (`kb.file_batch_download`)
@@ -27,7 +28,7 @@
 
 - For any command that takes `kbId`, first run `kb.list` to confirm the KB exists (an org has one default KB, `is_default=true`, and can have many more). **KB names are not unique**: when a human names a knowledge base, resolve it as described in "Same-named knowledge bases" below
 - `kb.page_create` needs `parentId` (folder node id); get it from `kb.tree_roots` / `kb.node_children`
-- `kb.page_content_write` takes an optional `baseRevisionId` (optimistic concurrency): the `current_revision_id` from `kb.page_get` (or the `revision_id` it read the body at)
+- Before changing a page, read its latest body (`kb.page_get` with `saveTo` / `includeBody`, `kb.page_content` or `kb.page_html_blocks`) and pass the `revision_id` printed with that body as `baseRevisionId` on the write (see [Changing a page](#changing-a-page-read-first-write-with-its-revision))
 - For the full parameter dependency tree, see [Message Context](message-context.md) "Parameter Resolution"
 
 ---
@@ -107,7 +108,9 @@ Node IDs are plain UUIDs. A Page indirectly creates its corresponding tree node 
 | ✅ | `kb.page_update` | Rename a page (title only; the body is written with `kb.page_content_write`, the parent is changed with `kb.node_move`) | `{pageId, title}` | `PATCH /api/v1/pages/{page_id}` |
 | ✅ | `kb.page_delete` | Permanent delete (physical delete); the page must first be in the `trashed` state, otherwise 409 | `{pageId}` | `DELETE /api/v1/pages/{page_id}` |
 | ✅ | `kb.page_content` | Get the page's current body, exactly as stored, and its `revision_id`; `saveTo` writes the body to a local file | `{pageId, saveTo?}` | `GET /api/v1/pages/{page_id}/content` |
-| ✅ | `kb.page_content_write` | Replace the page body (a new revision; the format stays). Body inline (`body`) or from a local file (`bodyFile`; `-` reads stdin). Returns the new `revision_id`, `read_url` and `body_bytes` (the body itself is not echoed back); optional optimistic concurrency | `{pageId, body \| bodyFile, message?, baseRevisionId?, autoSave?}` | `PUT /api/v1/pages/{page_id}/content` |
+| ✅ | `kb.page_content_write` | Replace the page body (a new revision; the format stays). Body inline (`body`) or from a local file (`bodyFile`; `-` reads stdin). Always written with a base revision: `baseRevisionId` (the `revision_id` of the body you read); without it the write is refused before anything is sent; `overwrite: true` writes over the page as it is now on purpose. Returns the new `revision_id`, `read_url`, `body_bytes` (the body itself is not echoed back), `base_revision_id` and `base_source` (`given` / `overwrite`). 409 `KB_REVISION_CONFLICT`: someone saved since; see [Changing a page](#changing-a-page-read-first-write-with-its-revision) | `{pageId, body \| bodyFile, message?, baseRevisionId?, overwrite?, autoSave?}` | `PUT /api/v1/pages/{page_id}/content` |
+| ✅ | `kb.page_html_blocks` | HTML pages: list the blocks of the current revision that can be edited one by one, numbered as the server numbers them: `revision_id` (the base for `kb.page_html_edit`), `block_count`, `matched`, `truncated`, `blocks` `[{block, tag, hash, text, html?}]` (`html` = the block's inner HTML, only when it holds inline markup). `query` = part of the text (any case), `blocks` = numbers, `limit` 1–5000 (default 300); `saveTo` also writes the body to a file. Its `revision_id` is the `baseRevisionId` to pass to `kb.page_html_edit` | `{pageId, query?, blocks?, limit?, saveTo?}` | `GET /api/v1/pages/{page_id}` + `GET /api/v1/pages/{page_id}/content` |
+| ✅ | `kb.page_html_edit` | HTML pages: change single blocks in place (new text or inner HTML, remove, font size / color / alignment); every other byte of the page stays as it is. Prints the new `revision_id`, `read_url`, `body_bytes`, `base_revision_id`, `edits`; see [Editing blocks of an HTML page in place](#editing-blocks-of-an-html-page-in-place) | `{pageId, baseRevisionId, edits \| editsFile, message?, overwriteRevisionId?}` | `POST /api/v1/pages/{page_id}/html-edits` |
 | ✅ | `kb.page_revisions` | List all revisions of a page | `{pageId, limit?, offset?}` | `GET /api/v1/pages/{page_id}/revisions` |
 | ✅ | `kb.page_revision` | Get the snapshot content of a specified revision; `saveTo` writes its body to a local file | `{pageId, revisionId, saveTo?}` | `GET /api/v1/pages/{page_id}/revisions/{rev_id}` |
 | ✅ | `kb.page_diff` | The diff between two revisions (unified format) | `{pageId, fromRevisionId, toRevisionId}` | `GET /api/v1/pages/{page_id}/revisions/diff` |
@@ -129,7 +132,23 @@ Page IDs are plain UUIDs too. A Revision is a per-page auto-incrementing integer
 - `kb.page_update` (`PATCH /pages/{pid}`): renames the page (`title`). It does not touch the body.
 - `kb.page_content_write` (`PUT /pages/{pid}/content`): replaces the body; every write is a new revision. A page keeps the format it was created with: to switch between Markdown and HTML, create a new page.
 
-Optimistic concurrency on body writes: pass the revision you read as `baseRevisionId` (`current_revision_id` from `kb.page_get`, or the `revision_id` returned with the body); if someone wrote in between, the server returns 409 + the current revision_id, and you re-read, merge, then write again. Without `baseRevisionId` the write simply becomes the newest revision.
+### Changing a page: read first, write with its revision
+
+People edit knowledge base pages too, often while you work on the same page. A write based on an old copy would silently wipe out their newer edit, so:
+
+1. **Read the latest version right before you change a page**, even if you read it earlier in the conversation: `kb.page_get {pageId, saveTo}` (or `includeBody: true`), `kb.page_content`, or for block edits `kb.page_html_blocks`. Make your change on the text you just read.
+2. **Every content write carries `baseRevisionId`**: the `revision_id` printed with the body you read. Not `current_revision_id`: `kb.page_get` reads the metadata and the body side by side, and `revision_id` is the revision your text belongs to.
+3. The server refuses a write whose base is no longer the page's current revision, with 409 `KB_REVISION_CONFLICT`, and nothing is written.
+
+**Without `baseRevisionId`** `kb.page_content_write` never writes: it is refused before anything is sent (`baseRevisionId is required`, nothing was written). The CLI does not guess a base from an earlier read: a later read of the same page (another conversation of yours, a quick look) would make it skip a change your draft never saw. Always pass the `revision_id` of the read your change is based on. On a 409, read the page again (below); never retry without a base.
+
+**`overwrite: true`** writes over the page as it is now, whatever changed since your last read (`base_source: "overwrite"`). Only when the person explicitly asked you to replace the page's current content as a whole; never to get past a 409. Not together with `baseRevisionId`.
+
+**A 409 `KB_REVISION_CONFLICT`** means someone saved the page after the revision your write was based on. The CLI's error JSON carries, next to `error` / `status` / `code`: `currentRevisionId` (the newer revision), as far as the server knows `currentRevisionAuthorId`, `currentRevisionAuthorType` (`user` = a person, `agent`, `system`) and `currentRevisionCreatedAt`, the `baseRevisionId` / `baseSource` your write was sent with, and a `hint`. Then:
+
+- Do not send the same body again and do not use `overwrite` (or a fresh `baseRevisionId` on your old draft) to push it through: that is exactly the overwrite this guards against.
+- Read the page again, find what changed (`kb.page_diff {pageId, fromRevisionId: <your base>, toRevisionId: <currentRevisionId>}` shows it), redo your change on the current text keeping the other person's edit, and write with the new `revision_id`.
+- If the two changes touch the same passage and cannot both be kept, or you cannot tell, ask the person which to keep (say what they changed and what you meant to change). If the page keeps changing under you, tell the person instead of retrying in a loop.
 
 **The two "restore" operations are not the same thing, and the Agent often confuses them**:
 
@@ -173,9 +192,47 @@ A page's `format` is set by `kb.page_create` and never changes: `markdown` (the 
 
 **Share `read_url`.** `kb.page_create` and `kb.page_content_write` return `read_url`, the page's reading link: it opens the page full-window in its own tab, without the knowledge base tree. That is the link to send people (for every format); use it as returned, do not build it yourself. If a response has no `read_url` (an older server), fall back to the node link in [Frontend Link Assembly](#frontend-link-assembly-agent-error-prone-must-read).
 
-**Read a page back**: `kb.page_get {pageId, includeBody: true}` returns the metadata (`format`, `current_revision_id`) plus the body exactly as stored (`body`) and its `revision_id`. For an HTML page, or any large one, pass `saveTo` with a local path instead: the body goes to that file byte for byte and the output carries `body_file` / `body_bytes` rather than megabytes of JSON. `kb.page_content {pageId, saveTo?}` reads only the body. To change an HTML page, read it back to a file, edit the file, then `kb.page_content_write {pageId, bodyFile, baseRevisionId}`.
+**Read a page back**: `kb.page_get {pageId, includeBody: true}` returns the metadata (`format`, `current_revision_id`) plus the body exactly as stored (`body`) and its `revision_id`. For an HTML page, or any large one, pass `saveTo` with a local path instead: the body goes to that file byte for byte and the output carries `body_file` / `body_bytes` rather than megabytes of JSON. `kb.page_content {pageId, saveTo?}` reads only the body. To change an HTML page, read it back to a file, edit the file, then `kb.page_content_write {pageId, bodyFile, baseRevisionId}` with the `revision_id` you read. To change only the text or look of a few blocks, edit them in place instead (next section): the rest of the page is not touched.
 
-**HTML switched off**: a workspace can have HTML pages turned off; creating or updating an HTML page then fails with 403 `KB_HTML_DISABLED` (reading existing ones still works). Do not retry as HTML: tell the person HTML pages are not available there yet and, if they agree, publish the content as Markdown instead.
+### Editing blocks of an HTML page in place
+
+`kb.page_html_edit` changes single **blocks** of an HTML page: replaces a block's text or inner HTML, removes a block, or sets its font size, color or alignment. Only those blocks change; every other byte of the page (scripts, charts, styles, layout) stays exactly as it was. Use it for a few targeted changes (fix a figure, reword a paragraph, retitle a heading, drop a row's cell text); for anything structural (new sections, moving content, tables, scripts, charts) or a Markdown / plain-text page, rewrite the body with `kb.page_content_write`.
+
+**A block** is a paragraph, heading (`h1`–`h6`), list item, `dt` / `dd`, table cell (`td` / `th`), caption, figcaption, blockquote, button, label, legend, summary or `div` whose content is only text and inline formatting (`b`, `strong`, `i`, `em`, `u`, `s`, `a`, `span`, `br`, `code`, `sub`, `sup`, `mark`, `small`, `wbr`). Blocks never nest: a container holding other blocks is not one, and nor is text inside scripts, SVG, canvas, templates or form controls, or text a script draws at load. A page built by scripts can have no blocks at all (`block_count: 0`, with a `note`): rewrite its body instead.
+
+1. **List the blocks**: `kb.page_html_blocks {pageId, query?}` reads the current revision and prints its `revision_id` and the blocks, numbered from 1 in source order, each with its `hash` (of its text) and `text`; `html` (the inner HTML) only when the block holds inline markup. Use `query` (part of the text) to find the blocks to change on a long page.
+
+```bash
+node src/cli/kb.js kb.page_html_blocks '{"pageId":"<page-id>","query":"revenue"}'
+# -> {"page_id":"<page-id>", "format":"html", "revision_id":7, "block_count":42, "matched":1, "truncated":false,
+#     "blocks":[{"block":5, "tag":"p", "hash":"ded2a91e", "text":"Revenue up 12%", "html":"Revenue <b>up</b> 12%"}]}
+```
+
+2. **Send the edits** with that `revision_id` as `baseRevisionId`; each edit names the block by its `block` and `hash` exactly as printed:
+
+```bash
+node src/cli/kb.js kb.page_html_edit '{
+  "pageId":"<page-id>", "baseRevisionId":7, "message":"Agent: Q3 revenue corrected",
+  "edits":[
+    {"block":5, "hash":"ded2a91e", "html":"Revenue <b>up</b> 15%"},
+    {"block":9, "hash":"61e6be1a", "text":"Owner: Finance team"},
+    {"block":12, "hash":"b3a43630", "delete":true},
+    {"block":1, "hash":"f80a8679", "style":{"fontSize":"28px", "textAlign":"center"}}]}'
+# -> {"page_id":"<page-id>", "revision_id":8, "body_bytes":48390, "read_url":"https://...", "base_revision_id":7, "edits":4, ...}
+```
+
+- An edit is `{block, hash}` plus one of: `text` (plain text, sent escaped) or `html` (the block's new **inner** HTML), optionally with `style`; or `delete: true` alone (removes the whole element). One edit per block; 1–500 edits per call; `html` at most 65,536 characters per block. For long edits put the list in a local JSON file and pass `editsFile` (`-` reads stdin) instead of `edits`.
+- When a block shows `html`, keep its inline markup in your new `html` (e.g. the `<b>` above); with `text` the markup is dropped. `html` is cleaned by the server: it keeps only the inline elements above (on them `class`, `title`, `lang`, `dir` and `style` with `font-size` / `color` / `text-align`; on links also `href` (http, https, mailto or a relative address), `target` and `rel`); other elements are unwrapped, and scripts, frames, media and forms are dropped with their content. For a line break inside a block use `<br>`.
+- `style`: `fontSize` (a length in px, pt, em, rem or %, up to 3 digits and 2 decimals, or a keyword xx-small … xx-large, smaller, larger), `color` (#rgb, #rgba, #rrggbb, #rrggbbaa, rgb() / rgba() or a color name), `textAlign` (left, right, center, justify, start, end); an empty string removes the block's own value. The block's other style declarations stay.
+- **Take numbers and hashes only from `kb.page_html_blocks`**, from the same listing as `baseRevisionId`; never count blocks yourself or reuse numbers from an older listing. The server re-reads the base revision and checks every edit's number and text hash before saving; any mismatch saves nothing. Two blocks with the same text (e.g. two "Yes" cells) have the same hash, so only the number tells them apart.
+- The numbers and hashes are computed by the CLI from the stored page with the same rules the server uses (the server has no call that lists them for an Agent). Should they ever disagree, the server refuses the edit (409 below) and nothing is saved: rewrite the body instead.
+
+**Refusals** (the CLI's error JSON carries `code` and a `hint`; nothing was saved):
+
+- 409 `KB_PAGE_EDIT_BLOCK_MISMATCH` with `block` and `reason`: `unknown_block` (the base revision has no such block) or `block_changed` (its text is not what the hash says): your numbers or hashes do not belong to `baseRevisionId`; run `kb.page_html_blocks` again and use what it prints now. `block_locked`: the block holds markup a saved edit would not keep (a comment, or an attribute or style outside the kept list), so its text cannot be replaced with `text` / `html`; it can still be removed or restyled. To change its text, rewrite the body (`kb.page_get` with `saveTo`, edit that block in the file, `kb.page_content_write` with `baseRevisionId`).
+- 400 `KB_PAGE_EDIT_INVALID` with `reason`: `duplicate` (two edits for one block), `empty` (an edit that changes nothing), `delete_and_edit` (`delete` with a change), `invalid_style`, `overwrite_not_newer`. The CLI checks the first three, the field formats and the limits before sending (400, nothing sent).
+- 409 `KB_REVISION_CONFLICT`: someone saved the page after `baseRevisionId` (same fields as above). Run `kb.page_html_blocks` again, find your blocks in the new revision (numbers and hashes may have moved) and send the edits again with its `revision_id`. `overwriteRevisionId` (the `currentRevisionId` of the conflict) saves your edits onto your base revision and replaces the newer one with the result, so the other person's changes leave the page (they stay in its history): use it only when the person told you to discard that newer change.
+- 403 `KB_PAGE_EDIT_FORBIDDEN`: you may read the page but not change it (a full write is refused the same way); tell the person. 409 `KB_PAGE_NOT_HTML`: not an HTML page; rewrite its body with `kb.page_content_write`. 412 `KB_PAGE_FROZEN`: the page is read-only; tell the person. 413 `KB_PAGE_CONTENT_TOO_LARGE`: the result would be over 10 MB.
 
 ### Reading comments and revising a page from them
 
@@ -207,9 +264,9 @@ node src/cli/kb.js kb.page_comments '{"pageId":"<page-id>","all":true}'
 **Revising the page from the comments**:
 
 1. `kb.page_comments {pageId, all: true}`, then decide what to change. When a comment is unclear, or two comments contradict each other, ask the person first.
-2. `kb.page_get {pageId, saveTo: "/tmp/page.html"}`: the current body in a local file, plus `current_revision_id`.
-3. Edit the file. A `quote` is the text as shown, so in the HTML source it may be split by tags or contain entities such as `&amp;`.
-4. `kb.page_content_write {pageId, bodyFile: "/tmp/page.html", baseRevisionId: <current_revision_id from step 2>, message}`. A 409 means someone wrote in between: read the page again, redo your edits on it, write again.
+2. `kb.page_get {pageId, saveTo: "/tmp/page.html"}`: the current body in a local file, plus the `revision_id` it belongs to.
+3. Edit the file. A `quote` is the text as shown, so in the HTML source it may be split by tags or contain entities such as `&amp;`. (When the comments only ask for a few text changes, [editing those blocks in place](#editing-blocks-of-an-html-page-in-place) is enough.)
+4. `kb.page_content_write {pageId, bodyFile: "/tmp/page.html", baseRevisionId: <revision_id from step 2>, message}`. A 409 `KB_REVISION_CONFLICT` means someone saved in between: read the page again, redo your edits on it keeping theirs, write again (see [Changing a page](#changing-a-page-read-first-write-with-its-revision)).
 5. Tell the person in the chat what you changed for each comment, and what you did not change and why (send the `read_url`). Since you were asked to work through the comments, you may also say it in each thread you dealt with: one short reply per comment with `kb.page_comment_reply` (see [Replying to page comments](#replying-to-page-comments)).
 
 After your write the page has a new revision, so every existing comment shows as written on an earlier version: that is expected.
@@ -329,7 +386,8 @@ node src/cli/kb.js kb.page_create '{
 #     "read_url":"https://<domain>/workspace/knowledge/read/<page-id>", ...}
 #    Send people the read_url.
 
-# 2. Later: read it back to a file, edit the file, write it again
+# 2. Later: read the latest version back to a file, edit the file, write it again
+#    with the revision_id you read (a person may have edited it in between)
 node src/cli/kb.js kb.page_get '{"pageId":"<page-id>","saveTo":"/tmp/q3-dashboard.html"}'
 # -> {"id":"<page-id>", "format":"html", "current_revision_id":1, "revision_id":1,
 #     "body_file":"/tmp/q3-dashboard.html", "body_bytes":48213, ...}
@@ -339,7 +397,10 @@ node src/cli/kb.js kb.page_content_write '{
   "baseRevisionId":1,
   "message":"Agent: refresh numbers"
 }'
-# -> {"page_id":"<page-id>", "revision_id":2, "body_bytes":48390, "read_url":"https://...", ...}
+# -> {"page_id":"<page-id>", "revision_id":2, "body_bytes":48390, "read_url":"https://...",
+#     "base_revision_id":1, "base_source":"given", ...}
+
+# 3. A one-figure fix: edit that block in place (kb.page_html_blocks, then kb.page_html_edit)
 ```
 
 ### Lead context assembly — finding a project's design decision document
@@ -481,6 +542,7 @@ Knowledge base names are not unique: two org knowledge bases, an org one and a p
 - Tree node ordering: nodes under the same parent are ordered by `sort_order`; `kb.node_move` changes only the parent (it takes no `sortOrder`)
 - Cross-org references use the `kb://{page_uuid}` URI (a stable ID, unchanged by move / rename)
 - `kb.page_delete` on a page that is not in the trash returns 409 — you must run `kb.page_trash` first; this is cws-kb's three-state protection chain (don't work around it)
+- Content writes always carry a base revision: read the page right before you change it and pass that `revision_id` as `baseRevisionId`; 409 `KB_REVISION_CONFLICT` = someone saved since: re-read and redo the change on the current text, never write the old draft over it (see "Changing a page" above)
 - `kb.page_create` 404 / `KB_NOT_FOUND` = the knowledge base was deleted, doesn't exist or is no longer accessible to you (see "404 on a page write" above); report it to the owner, never as "gateway not connected"
 - `kb.page_restore` vs `kb.page_restore_trash` have similar names but completely different semantics; see "The two restore operations are not the same thing" above
 - **The frontend URL only accepts node_id**: after `kb.page_create`, use its `node_id` field, never its page `id`. If only a page_id is available from another operation, resolve the corresponding node from the tree. See the dedicated "Frontend Link Assembly" section above
