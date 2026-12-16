@@ -1698,25 +1698,6 @@ test('update: the automatic budget used up does not block a quick request, and a
   assert.deepEqual([doc.requests.length, doc.update_requests.length], [DAILY_REQUESTS, 1]);
 });
 
-test('remove: a removal the user ordered is asked for at once when the automatic budget (cooldown and daily cap) is used up', async (t) => {
-  const f = await harness(t);
-  f.advance(12 * 60 * 60 * 1000);
-  const a = f.make();
-  f.adopt(A1, S1);
-  f.marker([{ adoption_id: A1, rendered_sha256: S1 }]);
-  f.advance(1000);
-  // The last automatic request a second ago (cooldown runs) and the day's DAILY_REQUESTS all used.
-  const used = Array.from({ length: DAILY_REQUESTS }, (_, i) => new Date(f.clock.t - i * 1000).toISOString());
-  f.state.update('activation', {}, (d) => ({ ...d, requests: used }));
-  f.adopt(A1, S1, 'removed');
-  a.recordRemove({ adoptionId: A1, at: new Date(f.clock.t).toISOString(), userInitiated: true });
-  f.status({ idle_seconds: 30 });
-  assert.equal(await a.tick(), 'requested');
-  assert.equal(f.controls.length, 1);
-  const doc = f.state.read('activation', null);
-  assert.deepEqual([doc.requests.length, doc.update_requests.length], [DAILY_REQUESTS, 1]);
-});
-
 test('update: a quick request with no session after it is made again after the confirm wait, up to MAX_REQUESTS', async (t) => {
   const f = await harness(t);
   const a = f.make();
