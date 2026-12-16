@@ -123,95 +123,64 @@ test('baseRevisionId may be given as digits; anything else is refused before sen
   assert.equal(requests.length, 1, 'nothing else sent');
 });
 
-test('without baseRevisionId the write is based on the revision of the last body read, not on the current one', async t => {
-  const store = pageStore({ revision: 5 });
-  const { run, requests, home } = await withServer(t, store.respond);
-  const file = path.join(home, 'page.html');
-  const read = await run('kb.page_get', { pageId: PAGE, saveTo: file });
-  assert.equal(read.code, 0, read.stderr);
-  assert.equal(result(read.stdout).revision_id, 5);
-  store.state.revision = 6;  // a person saves after the Agent's read
-  requests.length = 0;
-  const out = await run('kb.page_content_write', { pageId: PAGE, bodyFile: file });
-  assert.deepEqual(requests.map(r => `${r.method} ${r.url}`), [`PUT /api/v1/pages/${PAGE}/content`], 'no read before the write');
-  assert.equal(requests[0].body.base_revision_id, 5);
-  assert.equal(out.code, 0, out.stderr);
-  const printed = result(out.stdout);
-  assert.equal(printed.base_source, 'last_read');
-  assert.equal(printed.base_revision_id, 5);
-});
+const REFUSED = /^baseRevisionId is required: the revision_id of the read your change is based on/;
 
-test('kb.page_content and kb.page_html_blocks record their revision too; a metadata-only kb.page_get does not', async t => {
-  const store = pageStore({ revision: 3 });
-  const { run, requests } = await withServer(t, store.respond);
-  assert.equal((await run('kb.page_content', { pageId: PAGE })).code, 0);
-  store.state.revision = 4;
-  assert.equal((await run('kb.page_get', { pageId: PAGE })).code, 0);  // metadata only: sees 4, records nothing
-  requests.length = 0;
-  await run('kb.page_content_write', { pageId: PAGE, body: 'x' });
-  assert.equal(writes(requests)[0].body.base_revision_id, 3);
-
-  store.state.revision = 11;
-  assert.equal((await run('kb.page_html_blocks', { pageId: PAGE })).code, 0);
-  requests.length = 0;
-  await run('kb.page_content_write', { pageId: PAGE, body: 'y' });
-  assert.equal(writes(requests)[0].body.base_revision_id, 11);
-});
-
-test('with no baseRevisionId and no recorded read the write is refused before anything is sent', async t => {
+test('without baseRevisionId the write is refused before anything is sent', async t => {
   const store = pageStore({ revision: 9 });
   const { run, requests } = await withServer(t, store.respond);
   const out = await run('kb.page_content_write', { pageId: PAGE, body: 'x' });
   assert.notEqual(out.code, 0);
   const payload = errorPayload(out.stderr);
   assert.equal(payload.status, 400);
-  assert.match(payload.error, /no base revision/);
+  assert.match(payload.error, REFUSED);
   assert.match(payload.error, /Nothing was written/);
-  assert.match(payload.error, /pass the revision_id you read as baseRevisionId/);
+  assert.match(payload.error, /Use overwrite: true only when the person asked you to replace the whole page/);
   assert.equal(requests.length, 0, 'not even a read of the current revision');
 });
 
-test('each write is recorded: the next write without baseRevisionId is based on it', async t => {
-  const store = pageStore({ revision: 2 });
-  const { run, requests } = await withServer(t, store.respond);
-  assert.equal((await run('kb.page_content_write', { pageId: PAGE, body: 'a', baseRevisionId: 2 })).code, 0);
-  requests.length = 0;
-  const out = await run('kb.page_content_write', { pageId: PAGE, body: 'b' });
-  assert.equal(out.code, 0, out.stderr);
-  assert.deepEqual(requests.map(r => r.method), ['PUT']);
-  assert.equal(requests[0].body.base_revision_id, 3);
-  assert.equal(result(out.stdout).base_source, 'last_read');
+// No earlier read or write stands in for baseRevisionId: another read of the
+// same page (a later look, another conversation of this Agent) would move a
+// remembered base past the revision the draft was made from (zylos0t, #494 R1).
+test('a read or write before does not stand in for baseRevisionId: still refused, nothing written', async t => {
+  const store = pageStore({ revision: 5 });
+  const { run, requests, home } = await withServer(t, store.respond);
+  const file = path.join(home, 'page.html');
+  const before = [
+    ['kb.page_get', { pageId: PAGE, saveTo: file }],
+    ['kb.page_get', { pageId: PAGE, includeBody: true }],
+    ['kb.page_content', { pageId: PAGE }],
+    ['kb.page_html_blocks', { pageId: PAGE }],
+    ['kb.page_content_write', { pageId: PAGE, body: 'mine', baseRevisionId: 5 }],
+  ];
+  for (const [command, params] of before) {
+    const read = await run(command, params);
+    assert.equal(read.code, 0, `${command}: ${read.stderr}`);
+    requests.length = 0;
+    const out = await run('kb.page_content_write', { pageId: PAGE, body: 'draft' });
+    assert.notEqual(out.code, 0, `after ${command}`);
+    assert.match(errorPayload(out.stderr).error, REFUSED, `after ${command}`);
+    assert.equal(requests.length, 0, `after ${command}: nothing sent`);
+  }
+  assert.equal(store.state.revision, 6, 'only the write with a base changed the page');
 });
 
-test('kb.page_create records the new page\'s first revision', async t => {
+test('a page just created is not a base either', async t => {
   const { run, requests } = await withServer(t, (req, body) => {
     if (req.method === 'POST') return [200, envelope({ ...pageItem({ id: OTHER_PAGE, current_revision_id: 1 }), node_id: 'n1', read_url: READ_URL })];
     return [200, envelope({ page_id: OTHER_PAGE, revision_id: 2, body: body?.body, read_url: READ_URL })];
   });
   assert.equal((await run('kb.page_create', { kbId: KB, title: 'T', body: '# a' })).code, 0);
   requests.length = 0;
-  const out = await run('kb.page_content_write', { pageId: OTHER_PAGE, body: '# b' });
+  const refused = await run('kb.page_content_write', { pageId: OTHER_PAGE, body: '# b' });
+  assert.match(errorPayload(refused.stderr).error, REFUSED);
+  assert.equal(requests.length, 0);
+  const out = await run('kb.page_content_write', { pageId: OTHER_PAGE, body: '# b', baseRevisionId: 1 });
   assert.equal(out.code, 0, out.stderr);
   assert.deepEqual(requests.map(r => r.method), ['PUT']);
   assert.equal(requests[0].body.base_revision_id, 1);
 });
 
-test('records are per page: another page\'s read is not used', async t => {
-  const store = pageStore({ revision: 4 });
-  const { run, requests } = await withServer(t, (req, body) => {
-    if (req.url === `/api/v1/pages/${OTHER_PAGE}`) return [200, envelope(pageItem({ id: OTHER_PAGE, current_revision_id: 20 }))];
-    if (req.url === `/api/v1/pages/${OTHER_PAGE}/content`) return [200, envelope({ page_id: OTHER_PAGE, revision_id: 21, read_url: READ_URL })];
-    return store.respond(req, body);
-  });
-  assert.equal((await run('kb.page_content', { pageId: PAGE })).code, 0);
-  requests.length = 0;
-  const out = await run('kb.page_content_write', { pageId: OTHER_PAGE, body: 'x' });
-  assert.notEqual(out.code, 0);
-  assert.match(errorPayload(out.stderr).error, /no base revision/);
-  assert.equal(requests.length, 0, 'the other page\'s read is not used as a base');
-});
-
-test('overwrite: true skips the recorded read and writes over the page as it is now', async t => {
+test('overwrite: true writes over the page as it is now', async t => {
   const store = pageStore({ revision: 5 });
   const { run, requests } = await withServer(t, store.respond);
   assert.equal((await run('kb.page_content', { pageId: PAGE })).code, 0);
@@ -248,8 +217,9 @@ test('409 KB_REVISION_CONFLICT prints the newer revision, who saved it, the base
   const meta = { current_revision_id: '6', current_revision_author_id: 'u-42', current_revision_author_type: 'user', current_revision_created_at: '2026-12-17T01:02:03Z' };
   const store = pageStore({ revision: 5, onWrite: () => [409, problem(409, 'KB_REVISION_CONFLICT', 'The page was changed by someone else.', meta)] });
   const { run } = await withServer(t, store.respond);
-  assert.equal((await run('kb.page_content', { pageId: PAGE })).code, 0);
-  const out = await run('kb.page_content_write', { pageId: PAGE, body: 'stale draft' });
+  const read = await run('kb.page_content', { pageId: PAGE });
+  assert.equal(result(read.stdout).revision_id, 5);
+  const out = await run('kb.page_content_write', { pageId: PAGE, body: 'stale draft', baseRevisionId: 5 });
   assert.equal(out.code, 1);
   assert.equal(out.stdout, '');
   const payload = errorPayload(out.stderr);
@@ -260,9 +230,9 @@ test('409 KB_REVISION_CONFLICT prints the newer revision, who saved it, the base
   assert.equal(payload.currentRevisionAuthorType, 'user');
   assert.equal(payload.currentRevisionCreatedAt, '2026-12-17T01:02:03Z');
   assert.equal(payload.baseRevisionId, 5);
-  assert.equal(payload.baseSource, 'last_read');
+  assert.equal(payload.baseSource, 'given');
   assert.match(payload.hint, /revision 6 was saved by a person at 2026-12-17T01:02:03Z/);
-  assert.match(payload.hint, /based on \(5, taken from your last read of the page here\)/);
+  assert.match(payload.hint, /based on \(5\): /);
   assert.match(payload.hint, /Nothing was written\. Do not send the same body again and do not force it with overwrite/);
   assert.match(payload.hint, /Read the page again \(kb\.page_get with saveTo or includeBody\)/);
   assert.match(payload.hint, /ask the person which to keep/);
@@ -370,10 +340,11 @@ test('kb.page_html_edit sends the edits as cws-core expects them and prints the 
   assert.equal(printed.read_url, READ_URL);
   assert.equal('body' in printed, false);
 
-  // The saved revision is recorded as read.
+  // The saved revision is not a base for a later write without one.
   requests.length = 0;
-  await run('kb.page_content_write', { pageId: PAGE, body: 'x' });
-  assert.equal(requests[0].body.base_revision_id, 5);
+  const after = await run('kb.page_content_write', { pageId: PAGE, body: 'x' });
+  assert.match(errorPayload(after.stderr).error, REFUSED);
+  assert.equal(requests.length, 0);
 });
 
 test('kb.page_html_edit passes overwriteRevisionId through when it is above the base', async t => {

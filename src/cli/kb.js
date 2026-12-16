@@ -32,7 +32,6 @@ import {
 } from '../lib/kb-errors.js';
 import { exitAfterFlush } from '../lib/cli-exit.js';
 import { findBlocks } from '../lib/kb-html-blocks.js';
-import { lastPageRead, recordPageRead } from '../lib/kb-page-reads.js';
 
 const [command, ...rest] = process.argv.slice(2);
 const params = rest.length ? JSON.parse(rest.join(' ')) : {};
@@ -375,8 +374,8 @@ async function pageCommentDelete() {
 // ============================================================================
 //  Page edits: every content write has a base revision, so a person's edit
 //  saved after the Agent read the page is refused (409 KB_REVISION_CONFLICT),
-//  never overwritten. kb-page-reads.js remembers the revision each body read
-//  (and each own write) saw.
+//  never overwritten. The base is the revision_id of the read the change is
+//  based on, passed by the caller; nothing on this machine guesses it.
 // ============================================================================
 
 function requirePageId() {
@@ -399,17 +398,6 @@ function revisionParam(name, ...aliases) {
   return n;
 }
 
-function recordRead(pageId, revisionId, via) {
-  recordPageRead({ orgId: resolveOrgId(), pageId, revisionId, via });
-}
-
-// The body reads record the revision they returned the body of; a read whose
-// saveTo failed (withBodyOutput threw) records nothing.
-function recordedBodyRead(result, pageId, via) {
-  recordRead(pageId, result?.revision_id, via);
-  return result;
-}
-
 // The page's current revision, read just before a write.
 async function currentRevision(pageId) {
   const page = await get(apiPath(`/pages/${pageId}`));
@@ -420,13 +408,16 @@ async function currentRevision(pageId) {
   return current;
 }
 
-// The base of a content write: `baseRevisionId` as given; else the revision
-// this Agent last read (or wrote) of the page. With neither the write is
-// refused before anything is sent: basing it on the page's current revision
-// would let a draft made from an older read overwrite a newer edit unseen.
-// `overwrite: true` skips the last read on purpose and writes over whatever
-// the page holds now (still refused if it changes during the write).
+// The base of a content write: `baseRevisionId` as given (the revision_id of
+// the read the change is based on). Without it the write is refused before
+// anything is sent: no other base is safe. The page's current revision would
+// let a draft made from an older read overwrite a newer edit unseen, and a
+// remembered "last read" of the page is refreshed by any later read (another
+// conversation of this Agent, a quick look) that the draft never saw.
+// `overwrite: true` writes over whatever the page holds now on purpose (still
+// refused if it changes during the write).
 async function contentWriteBase(pageId) {
+  requireOrgId(); // an org-scoping failure is reported before any parameter error
   const overwrite = params.overwrite;
   if (overwrite !== undefined && overwrite !== null && typeof overwrite !== 'boolean') {
     throw badParams('overwrite must be true or false');
@@ -437,12 +428,9 @@ async function contentWriteBase(pageId) {
     return { id: given, source: 'given' };
   }
   if (overwrite !== true) {
-    const last = lastPageRead(requireOrgId(), pageId);
-    if (last) return { id: last.revision_id, source: 'last_read', readAt: last.at };
-    throw badParams('no base revision: no read of this page is recorded here, so this write could not check whether '
-      + 'someone changed the page after you last read it. Nothing was written. Read the page now (kb.page_content, or '
-      + 'kb.page_get with saveTo or includeBody), redo your change on that text and pass the revision_id you read as '
-      + 'baseRevisionId. Use overwrite: true only when the person asked you to replace the whole page.');
+    throw badParams('baseRevisionId is required: the revision_id of the read your change is based on (kb.page_content, '
+      + 'kb.page_get with saveTo/includeBody). Nothing was written. Use overwrite: true only when the person asked you to '
+      + 'replace the whole page.');
   }
   return { id: await currentRevision(pageId), source: 'overwrite' };
 }
@@ -468,7 +456,6 @@ async function pageContentWrite() {
     err.kbBase = base;
     throw err;
   }
-  recordRead(pageId, result?.revision_id, 'kb.page_content_write');
   const out = { ...withoutBodyEcho(result), base_revision_id: base.id, base_source: base.source };
   if (BASE_NOTES[base.source]) out.note = BASE_NOTES[base.source];
   return out;
@@ -619,7 +606,6 @@ async function pageHtmlBlocks() {
   } else if (out.truncated) {
     out.note = `Only the first ${shown.length} of ${matching.length} blocks are listed: narrow the list with query or blocks, or raise limit.`;
   }
-  recordRead(pageId, content?.revision_id, 'kb.page_html_blocks');
   return out;
 }
 
@@ -648,7 +634,6 @@ async function pageHtmlEdit() {
     err.kbBase = { id: base, source: 'given' };
     throw err;
   }
-  recordRead(pageId, result?.revision_id, 'kb.page_html_edit');
   return { ...withoutBodyEcho(result), base_revision_id: base, edits: edits.length };
 }
 
@@ -791,8 +776,8 @@ const COMMANDS = {
   // callers naturally reach for "node id" since the parent is a tree node;
   // passing only `parentNodeId` would otherwise silently land the page at
   // the KB root, surfaced during Smoke 5 round 1 on 2026-06-05).
-  // The new page's revision is recorded as read: a later write without
-  // baseRevisionId is based on it.
+  // A later write of a change made from the created body passes the result's
+  // current_revision_id as baseRevisionId.
   'kb.page_create': async () => {
     const page = await post(apiPath(`/kbs/${requireKbId()}/pages`), {
       title:     params.title,
@@ -801,21 +786,20 @@ const COMMANDS = {
       parent_id: params.parentId ?? params.parentNodeId,
       message:   params.message || params.commitMessage,
     }, HIDE_BODY_IN_LOG);
-    if (typeof page?.id === 'string') recordRead(page.id, page.current_revision_id, 'kb.page_create');
     return page;
   },
 
   // GET /api/v1/pages/{page_id}   — metadata (format, title, current_revision_id)
   // includeBody / saveTo: also GET /pages/{page_id}/content and add the
   // current body exactly as stored (`body`, or `body_file` with saveTo) and
-  // the `revision_id` it belongs to (recorded as this page's last read; a
-  // metadata-only read records nothing).
+  // the `revision_id` it belongs to (pass it as baseRevisionId when writing a
+  // change made from this read).
   'kb.page_get': async () => {
     if (!params.includeBody && !params.saveTo && !params.save_to) {
       return get(apiPath(`/pages/${params.pageId}`));
     }
     const [page, content] = await Promise.all([get(apiPath(`/pages/${params.pageId}`)), pageContent()]);
-    return recordedBodyRead(withBodyOutput({ ...page, revision_id: content?.revision_id, body: content?.body }), params.pageId, 'kb.page_get');
+    return withBodyOutput({ ...page, revision_id: content?.revision_id, body: content?.body });
   },
 
   // PATCH /api/v1/pages/{page_id}   body {title?, path?}
@@ -828,8 +812,8 @@ const COMMANDS = {
   'kb.page_delete': () => del(apiPath(`/pages/${params.pageId}`)),
 
   // GET /api/v1/pages/{page_id}/content   — saveTo writes the body to a file;
-  //     its revision_id is recorded as this page's last read
-  'kb.page_content': async () => recordedBodyRead(withBodyOutput(await pageContent()), params.pageId, 'kb.page_content'),
+  //     its revision_id is the baseRevisionId of a write based on this read
+  'kb.page_content': async () => withBodyOutput(await pageContent()),
 
   // PUT /api/v1/pages/{page_id}/content
   //     body {body, message?, base_revision_id, auto_save?}
@@ -993,9 +977,8 @@ Pages (flat)
   kb.page_freeze           {pageId}
   kb.page_content          {pageId, saveTo?}
   kb.page_content_write    {pageId, body|bodyFile, message?, baseRevisionId?, overwrite?, autoSave?}  # PUT; → revision_id, body_bytes, read_url,
-                           # base_revision_id, base_source. Always written with a base revision: baseRevisionId (the revision_id you read),
-                           # else your last body read of the page here (base_source last_read), else refused (nothing sent: read first);
-                           # overwrite=true: on purpose over the page as it is now. 409 KB_REVISION_CONFLICT: someone saved since: re-read, redo, write again
+                           # base_revision_id, base_source. Needs baseRevisionId (the revision_id of the read your change is based on),
+                           # else refused (nothing sent); overwrite=true: on purpose over the page as it is now. 409 KB_REVISION_CONFLICT: someone saved since: re-read, redo, write again
   kb.page_html_blocks      {pageId, query?, blocks?, limit?, saveTo?}  # HTML page: editable blocks of the current revision
                            # → revision_id, block_count, matched, truncated, blocks [{block, tag, hash, text, html? (inner HTML when it has markup)}];
                            # query = part of the text (any case), blocks = numbers, limit 1-5000 (default 300); saveTo writes the body to a file

@@ -14,10 +14,9 @@ test('kb-operations.md: read the latest version first and write with its revisio
     /### Changing a page: read first, write with its revision/,
     /\*\*Read the latest version right before you change a page\*\*, even if you read it earlier in the conversation/,
     /\*\*Every content write carries `baseRevisionId`\*\*: the `revision_id` printed with the body you read\. Not `current_revision_id`/,
-    /`kb\.page_content_write` never writes without a base/,
-    /`base_source: "last_read"`/,
-    /With no recorded read the write is refused before anything is sent \(`no base revision`, nothing was written\)/,
-    /Do not rely on the default: another conversation of yours may have read the page later than the copy you are editing\. Pass `baseRevisionId` yourself/,
+    /\*\*Without `baseRevisionId`\*\* `kb\.page_content_write` never writes: it is refused before anything is sent \(`baseRevisionId is required`, nothing was written\)/,
+    /The CLI does not guess a base from an earlier read/,
+    /Always pass the `revision_id` of the read your change is based on/,
     /\*\*`overwrite: true`\*\* writes over the page as it is now[^.]*\. Only when the person explicitly asked you to replace the page's current content as a whole; never to get past a 409/,
     /`currentRevisionId` \(the newer revision\), as far as the server knows `currentRevisionAuthorId`, `currentRevisionAuthorType` \(`user` = a person, `agent`, `system`\) and `currentRevisionCreatedAt`/,
     /Do not send the same body again and do not use `overwrite`/,
@@ -29,6 +28,8 @@ test('kb-operations.md: read the latest version first and write with its revisio
   assert.doesNotMatch(text, /Without `baseRevisionId` the write simply becomes the newest revision/);
   assert.doesNotMatch(text, /the server returns 409 \+ the current revision_id/);
   assert.doesNotMatch(text, /takes an optional `baseRevisionId` \(optimistic concurrency\)/);
+  // No fallback base from a remembered read (zylos0t, #494 R1).
+  assert.doesNotMatch(text, /last_read|last body read|recorded read/);
 });
 
 test('kb-operations.md: editing blocks of an HTML page in place', () => {

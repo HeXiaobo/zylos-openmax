@@ -215,8 +215,7 @@ function conflictHint(command, { current, authorType, createdAt, base }) {
   const saved = current !== undefined
     ? `revision ${current} was saved by ${who}${createdAt ? ` at ${createdAt}` : ''}`
     : `${who} saved a newer revision`;
-  const from = base?.source === 'last_read' ? ', taken from your last read of the page here' : '';
-  const based = base?.id !== undefined ? `the revision your change was based on (${base.id}${from})` : 'the revision your change was based on';
+  const based = base?.id !== undefined ? `the revision your change was based on (${base.id})` : 'the revision your change was based on';
   const head = `The page changed after ${based}: ${saved}.`;
   if (command === 'kb.page_content_write') {
     return `${head} Nothing was written. Do not send the same body again and do not force it with overwrite: your draft would wipe out that newer change. `

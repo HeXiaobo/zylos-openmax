@@ -225,12 +225,13 @@ test('KB_REVISION_CONFLICT names the newer revision, who saved it, the base and 
   assert.match(write.hint, /^The page changed after the revision your change was based on \(10\): revision 12 was saved by a person at 2026-12-17T02:00:00Z\. Nothing was written\./);
   assert.match(write.hint, /make your change on the current text and keep the other change/);
 
-  // The base the CLI resolved itself (attached to the error) wins over params.
-  const resolved = Object.assign(httpError(409, { status: 409, code: 'KB_REVISION_CONFLICT', detail: 'conflict', meta }), { kbBase: { id: 8, source: 'last_read' } });
-  const fromRecord = kbErrorDetails('kb.page_content_write', { pageId: 'p1' }, resolved);
-  assert.equal(fromRecord.baseRevisionId, 8);
-  assert.equal(fromRecord.baseSource, 'last_read');
-  assert.match(fromRecord.hint, /\(8, taken from your last read of the page here\)/);
+  // The base the CLI resolved itself (attached to the error) wins over params:
+  // overwrite: true reads the current revision, and the page changed during the write.
+  const resolved = Object.assign(httpError(409, { status: 409, code: 'KB_REVISION_CONFLICT', detail: 'conflict', meta }), { kbBase: { id: 8, source: 'overwrite' } });
+  const fromOverwrite = kbErrorDetails('kb.page_content_write', { pageId: 'p1', overwrite: true }, resolved);
+  assert.equal(fromOverwrite.baseRevisionId, 8);
+  assert.equal(fromOverwrite.baseSource, 'overwrite');
+  assert.match(fromOverwrite.hint, /^The page changed after the revision your change was based on \(8\): revision 12/);
 
   const edit = kbErrorDetails('kb.page_html_edit', { baseRevisionId: 10 }, err);
   assert.match(edit.hint, /Nothing was saved\. Run kb\.page_html_blocks again/);
