@@ -99,8 +99,10 @@ export const EXTERNAL_IM_CHANNELS = Object.freeze([
 /**
  * The fixed wording of the confirmation card in each interface language
  * (TikTok 7708 review: the main flow must be in the seller's language). The
- * Agent passes the requester's language to conn.confirm_prepare as `lang`;
- * none or an unknown one keeps Chinese (the wording before languages).
+ * Agent passes the language of the requester's message that asked for the
+ * write to conn.confirm_prepare as `lang` (required for a new card; a
+ * re-confirmation without it keeps the original card's); an unknown one falls
+ * back to the original card's, else the interface language, else Chinese.
  * Display text only: the gate decides by the chosen option's index / id
  * (index 0 confirms), never by its text.
  */
