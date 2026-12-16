@@ -34,7 +34,7 @@
 
 import { post, get, apiPath } from './client.js';
 import { assertAnswerable, buildChoiceRequest, buildDisplayRequest, buildFormRequest, isAnsweringOption, resolveInteractionType } from './interaction-request.js';
-import { recentQuickReplyTo, recordPendingQuestion, repeatQuickReplyWarning } from './pending-question.js';
+import { askedOfList, recentQuickReplyTo, recordPendingQuestion, repeatQuickReplyWarning } from './pending-question.js';
 import { assertAllImChannels } from './onboarding-channel-guard.js';
 import { postWithRunMetadata } from './activity/reply.js';
 import { CONNECTOR_CONFIRM_KIND, confirmCardBodyRecord, confirmCardProblem } from './connector-confirm.js';
@@ -198,6 +198,7 @@ export async function sendCardMessage(conversationId, parsed, deps = {}) {
 
   const request = buildChoiceRequest(parsed.card);
   assertAnswerable(request, '[CARD]');
+  await attachAskedOf(request, parsed.askedOf, conversationId, deps, '[CARD]');
   // Same onboarding.channel guard as comm.ask_card (exact im_channels in order, same im_order, or refuse;
   // a failed fetch never blocks). See onboarding-channel-guard.js.
   await assertAllImChannels(request, {
@@ -210,9 +211,10 @@ export async function sendCardMessage(conversationId, parsed, deps = {}) {
   // a server that refuses `agent_run` gets the card once more without it.
   const plan = deps.attachRun ? deps.attachRun(request) : null;
   const path = apiPath(`/conversations/${conversationId}/interaction-requests`);
+  const postChoice = postDroppingAskedOf(postFn);
   const res = plan
-    ? await postWithRunMetadata(postFn, path, request, plan, deps.runStore ? { store: deps.runStore } : {})
-    : await postFn(path, request);
+    ? await postWithRunMetadata(postChoice, path, request, plan, deps.runStore ? { store: deps.runStore } : {})
+    : await postChoice(path, request);
 
   const actionIds = res?.action_ids || res?.data?.action_ids;
   const messageId = res?.message_id || res?.data?.message_id;
@@ -274,6 +276,69 @@ async function sendDisplayCard(conversationId, parsed, deps) {
  */
 export const CONVERSATION_TYPE_TIMEOUT_MS = 2000;
 
+/**
+ * Whether the conversation is a DM, by a bounded lookup. A failed or slow
+ * lookup answers false. `deps.conversationType(id, timeoutMs)` must use the
+ * same org as `deps.post`; comm.ask and comm.ask_card pass their org-scoped GET.
+ */
+async function isDmConversation(conversationId, deps) {
+  const timeoutMs = deps.conversationTypeTimeoutMs ?? CONVERSATION_TYPE_TIMEOUT_MS;
+  const typeOf = deps.conversationType || (async (id, ms) => {
+    const conv = await get(apiPath(`/conversations/${id}`), undefined, { timeoutMs: ms });
+    return conv?.type || conv?.data?.type;
+  });
+  let timer;
+  const deadline = new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs, null); });
+  const type = await Promise.race([
+    Promise.resolve().then(() => typeOf(conversationId, timeoutMs)).catch(() => null),
+    deadline,
+  ]);
+  clearTimeout(timer);
+  return String(type || '').toLowerCase() === 'dm';
+}
+
+const MEMBER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Put `askedOf` on a choice request as `choice.asked_of`, so the server knows
+ * whose answer the card waits for. Only member ids (UUIDs) are sent; anything
+ * else is dropped with a warning and the card still goes. Not sent in a DM,
+ * where the one other person is the one asked. A failed type lookup sends it.
+ */
+export async function attachAskedOf(request, askedOf, conversationId, deps = {}, verb = '[CARD]') {
+  const ids = askedOfList({ askedOf });
+  const valid = ids.filter((id) => MEMBER_ID_RE.test(id));
+  const dropped = ids.filter((id) => !MEMBER_ID_RE.test(id));
+  if (dropped.length) {
+    (deps.warn || console.warn)(`${verb}: askedOf ${dropped.join(', ')} is not a member id, so it is not sent to the server; the card goes without it`);
+  }
+  if (!valid.length || await isDmConversation(conversationId, deps)) return;
+  request.choice.asked_of = valid;
+}
+
+/**
+ * Wrap a POST so that a server which does not know `choice.asked_of` (422
+ * naming it) gets the same body (same client_msg_id) once more without it.
+ * The card matters more than the field.
+ */
+export function postDroppingAskedOf(postFn) {
+  return async (path, body) => {
+    try {
+      return await postFn(path, body);
+    } catch (err) {
+      if (!(Number(err?.status) === 422 && body?.choice?.asked_of && namesAskedOf(err))) throw err;
+      const { asked_of: _drop, ...choice } = body.choice;
+      return postFn(path, { ...body, choice });
+    }
+  };
+}
+
+function namesAskedOf(err) {
+  let text = String(err?.message || '');
+  try { text += JSON.stringify(err?.body ?? ''); } catch {}
+  return text.includes('asked_of');
+}
+
 /** The `note` a choice form in a DM carries when its `answerers` were dropped. */
 export const DM_ANSWERERS_NOTE = 'answerers dropped: this conversation is a DM, so there is only one person to answer and answerers would only add an @ and a notification. askedOf is unchanged.';
 
@@ -307,26 +372,10 @@ export async function askForm(conversationId, parsed, deps = {}, verb = 'comm.as
   // notification (cws-comm mentions every answerer). Dropped before the send,
   // after askedOf has taken its default from them and been checked against
   // them. A failed or slow lookup keeps them: the card still works, it only @s.
-  // `deps.conversationType(id, timeoutMs)` must use the same org as `deps.post`;
-  // comm.ask passes its org-scoped GET.
   let note;
-  if (answerers) {
-    const timeoutMs = deps.conversationTypeTimeoutMs ?? CONVERSATION_TYPE_TIMEOUT_MS;
-    const typeOf = deps.conversationType || (async (id, ms) => {
-      const conv = await get(apiPath(`/conversations/${id}`), undefined, { timeoutMs: ms });
-      return conv?.type || conv?.data?.type;
-    });
-    let timer;
-    const deadline = new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs, null); });
-    const type = await Promise.race([
-      Promise.resolve().then(() => typeOf(conversationId, timeoutMs)).catch(() => null),
-      deadline,
-    ]);
-    clearTimeout(timer);
-    if (String(type || '').toLowerCase() === 'dm') {
-      delete request.form.answerers;
-      note = DM_ANSWERERS_NOTE;
-    }
+  if (answerers && await isDmConversation(conversationId, deps)) {
+    delete request.form.answerers;
+    note = DM_ANSWERERS_NOTE;
   }
 
   // Agent activity, exactly as on the choice path: `deps.attachRun(request)`
