@@ -65,7 +65,7 @@ export async function execute(runtime, { cmd, arg }, round) {
   }
   const r = cmd === 'uninstall' ? await skills.uninstall(skillId) : await skills.setEnabled(skillId, cmd === 'enable');
   const done = { enable: 'enabled', disable: 'disabled', uninstall: 'uninstalled' }[cmd];
-  if (r === 'refused') return result(EXIT.REFUSED, `${slug} is quarantined because its version was revoked; it cannot be enabled`);
+  if (r === 'refused') return result(EXIT.REFUSED, `${slug} was uninstalled because its version was revoked; it cannot be ${done}`);
   if (r === 'deferred') return result(EXIT.OK, `${slug} ${done}; the market report is queued and resent on the next round`);
   return result(EXIT.OK, `${slug} ${done}; reported to the market`);
 }

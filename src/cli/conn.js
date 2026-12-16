@@ -7,6 +7,7 @@
  *   node src/cli/conn.js <command> '<json-params>'
  *   node src/cli/conn.js conn.list     '{}'
  *   node src/cli/conn.js conn.acquire  '{"connectionId":"..."}'
+ *   node src/cli/conn.js conn.shops    '{"connectionId":"..."}'
  */
 
 import fs from 'fs';
@@ -25,6 +26,7 @@ import {
   runProxyExecuteWithUploads, openLocalFile, putFileToPresignedUrl, uploadSlotPath,
 } from '../lib/composio-upload.js';
 import { acquireCredential, signRequestCall } from '../lib/connection-events.js';
+import { connectionShops } from '../lib/connection-shops.js';
 import { parseEndpoint } from '../lib/message.js';
 import { contextMetadata, fitsContextDataLimit } from '../lib/message-context.js';
 import { invokeDirect, resolveActionDef, resolveCredential, unknownActionError } from '../lib/direct-exec.js';
@@ -39,6 +41,7 @@ import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
 import { askedOfList, findPendingQuestion, storeConfirmParamsForCards } from '../lib/pending-question.js';
 import { readConfirmParams } from '../lib/confirm-params.js';
 import { capabilityHeaders, CAPABILITIES_HEADER_VALUE } from '../lib/request-spec/capabilities.js';
+import { exitAfterFlush } from '../lib/cli-exit.js';
 
 const [command, ...rest] = process.argv.slice(2);
 const params = rest.length ? JSON.parse(rest.join(' ')) : {};
@@ -1999,15 +2002,28 @@ async function runConfirmPrepare() {
       { code: 'requester_missing', actions: out },
     );
   }
-  // lang: the requester's language for the card's fixed wording (question,
-  // options, operator line). Order: the `lang` passed, else (re-confirmation)
-  // the original card's, else the requester's interface language (cws-core
-  // member `locale`, Workspace only), else Chinese, the wording before.
+  // lang: the language of the requester's message that asked for this write;
+  // it sets the card's fixed wording (question, options, operator line).
+  // Required for every new confirmation, card or external IM (TikTok obs-2
+  // R4: an English request got a Chinese card when `lang` was left out and
+  // the requester's interface language was Chinese). Checked before the
+  // member lookup and before any params or record is written: a refusal
+  // stores no params, adds no pending record and sends nothing.
+  // A re-confirmation (reconfirmOf) may leave it out: the original card's
+  // language is kept; a `lang` passed with it wins.
   if (params.lang !== undefined && typeof params.lang !== 'string') throw bad('lang must be a language tag string such as "en", "de" or "pt-BR"');
+  if (metaActions.length && !original && (params.lang === undefined || !String(params.lang).trim())) {
+    throw Object.assign(
+      bad('lang is required for a new confirmation (a card, or external:{channel, endpoint} for an external IM): add "lang" with the language of the requester\'s message that asked for this write (e.g. "en" for an English request, "zh" for a Chinese one) — not their interface language or earlier messages — and write the card or confirmation prompt, every later reply and the receipt in that same language'),
+      { code: 'lang_required', actions: out },
+    );
+  }
   // External IM: the requester is an IM id, not a Workspace member, so /members would 404; the chat sender name is used below.
   const profile = metaActions.length && !ext ? await memberProfile(orgId, requester) : { name: null, locale: null };
-  // Only a recognized language is recorded on the card (meta.lang); without
-  // one the card is exactly the Chinese card it was before.
+  // Only a recognized language is recorded on the card (meta.lang). An
+  // unrecognized `lang` falls back to the original card's language, else the
+  // requester's interface language (cws-core member `locale`, Workspace
+  // only), else Chinese, with a warning.
   const cardLang = confirmLang(params.lang) || confirmLang(original?.meta?.lang) || confirmLang(profile.locale) || undefined;
   const lang = cardLang || CONFIRM_DEFAULT_LANG;
   const res = {
@@ -2638,6 +2654,20 @@ export const COMMANDS = {
   // tombstone pointing at conn.invoke; no standalone execute verb remains here.
   'conn.execute': () => { throw proxyDeprecatedError('conn.execute'); },
 
+  // The shops a TikTok Shop connection can use (the list saved at
+  // authorization, cws-connect's authorized_shops placeholder), WITHOUT the
+  // token: Acquire is called but only the parsed shop list is returned
+  // (src/lib/connection-shops.js). get_authorized_shops reads TikTok live and
+  // can list shops this connection cannot use; this list is the one the
+  // platform's signer accepts.
+  'conn.shops': () => {
+    const connId = params.connectionId || params.connection_id;
+    if (!connId) throw Object.assign(new Error('connectionId is required'), { status: 400 });
+    const orgId = requireOrgId();
+    if (!resolveSelfMemberId(orgId)) throw Object.assign(new Error('cannot resolve agent member_id'), { status: 400 });
+    return connectionShops(orgId, connId);
+  },
+
   // Get connection details (status, owner, scopes, etc.).
   'conn.status': () => {
     const connId = params.connectionId || params.connection_id;
@@ -2901,6 +2931,7 @@ Connections
                                                                  # post the "create this custom connector?" confirmation card (creates nothing; no secrets)
   conn.acquire        {connectionId}                            # acquire the direct access_token for a connection
   conn.actions        {connectionId, cursor?, limit?}           # discover named actions for a connection (paged: next_cursor → cursor)
+  conn.shops          {connectionId}                            # TikTok Shop: the shops this connection can use (saved list, no token)
   conn.status         {connectionId}                            # get connection details (status, owner, scopes)
 
 Applications
@@ -2936,7 +2967,7 @@ Capability cache (runtime/connect/)
                                                                  #   {external:true,id,by,at,text} with id from conn.confirm_prepare
                                                                  #   external — never in a Workspace conversation)
                                                                  #   + requesterMemberId; else 403 code/reason/hint, nothing sent
-  conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang?, external?:{channel, endpoint}}
+  conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang, external?:{channel, endpoint}}
                                                                  # effect + params digest per action → meta.actions for the confirmation card
                                                                  #   (external: no card; a prepared record id for the external-IM confirmation)
                                                                  #   card: params stored locally by digest (≤64 KB each, else PARAMS_TOO_LARGE, no card)
@@ -2972,13 +3003,13 @@ Environment:
 async function main() {
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     printUsage();
-    process.exit(0);
+    return exitAfterFlush(0);
   }
   const handler = COMMANDS[command];
   if (!handler) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exit(1);
+    return exitAfterFlush(1);
   }
   try {
     const result = await handler();
@@ -2998,7 +3029,7 @@ async function main() {
     const fieldErrors = err.body?.error?.errors;
     if (Array.isArray(fieldErrors) && fieldErrors.length > 0) payload.errors = fieldErrors;
     console.error(JSON.stringify(payload));
-    process.exit(1);
+    return exitAfterFlush(1);
   }
 }
 

@@ -282,7 +282,7 @@ export function createTemplates({
   }
 
   function hooksMissing(it, body) {
-    const msg = 'template slot hooks require Core 1.1.0 or later; verify the Core version before adopting the template again';
+    const msg = 'template slot hooks are not in place: Core 1.1.0 or later declares them from openmax, an older Core (not sandboxed) needs openmax\'s shards.d declarations and their hooks (run `node hooks/lib/market-setup.js` in the openmax skill directory); then adopt the template again';
     if (state.setAlert('template_hooks_missing', msg)) logger.warn(msg);
     logger.warn(`template intent ${it.id} reported as inject_unavailable: the slot hooks are missing`);
     return { ...body, status: 'failed', error_code: 'CLIENT_INTERNAL', error_message: 'inject_unavailable', rendered_sha256: it.bundle_sha256 };
@@ -395,7 +395,8 @@ export function createTemplates({
     else if (closedFailed && res.error_code !== 'INSTALL_TIMEOUT') revoke(r.adoption_id, 'market closed the write as failed');
     else if (wrote && !closedFailed) await activate(r);
     else if (res && r.body.kind === 'uninstall' && r.body.status === 'succeeded' && r.activation?.removed) {
-      activation?.recordRemove({ adoptionId: r.adoption_id, at: r.activation.slot_at });
+      // The uninstall comes from the user, like every write order (see activate): the session is asked for on the quick path.
+      activation?.recordRemove({ adoptionId: r.adoption_id, at: r.activation.slot_at, userInitiated: true });
     }
     state.update('template_reports', {}, (d) => { delete d[requestId]; });
     setIntent(r.intent_id, null);

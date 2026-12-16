@@ -28,10 +28,9 @@ import { getForOrg, postForOrg, patchForOrg, putForOrg, delForOrg, apiPath } fro
 import { resolveDefaultOrgId } from '../lib/config.js';
 import { uploadMedia } from './as.js';
 import {
-  kbErrorDetails, pageTooLargeError, KB_PAGE_BODY_LIMIT_BYTES,
-  commentsRouteMissing, COMMENTS_UNSUPPORTED_MESSAGE,
-  COMMENT_WRITES_UNSUPPORTED_MESSAGE, deleteUnconfirmedError,
+  kbErrorDetails, pageTooLargeError, KB_PAGE_BODY_LIMIT_BYTES, deleteUnconfirmedError,
 } from '../lib/kb-errors.js';
+import { exitAfterFlush } from '../lib/cli-exit.js';
 
 const [command, ...rest] = process.argv.slice(2);
 const params = rest.length ? JSON.parse(rest.join(' ')) : {};
@@ -269,13 +268,7 @@ async function pageComments() {
   let count = 0;
   for (;;) {
     const sent = next;
-    let res;
-    try {
-      res = await get(url, { cursor: sent, limit: all ? Math.min(COMMENTS_PAGE_MAX, COMMENTS_ALL_MAX - count) : limit }, COMMENTS_READ);
-    } catch (err) {
-      if (commentsRouteMissing(err)) err.message = COMMENTS_UNSUPPORTED_MESSAGE;
-      throw err;
-    }
+    const res = await get(url, { cursor: sent, limit: all ? Math.min(COMMENTS_PAGE_MAX, COMMENTS_ALL_MAX - count) : limit }, COMMENTS_READ);
     if (!res || typeof res !== 'object' || !Array.isArray(res.data)) {
       throw new Error('unexpected answer from the server to kb.page_comments: no list of comments');
     }
@@ -345,23 +338,12 @@ function commentUrl({ pageId, commentId }, suffix = '') {
   return apiPath(`/pages/${encodeURIComponent(pageId)}/comments/${encodeURIComponent(commentId)}${suffix}`);
 }
 
-// A server without these routes answers 404 without an error code; its text
-// ("404 page not found") would read as a missing page.
-async function commentWrite(send) {
-  try {
-    return await send();
-  } catch (err) {
-    if (commentsRouteMissing(err)) err.message = COMMENT_WRITES_UNSUPPORTED_MESSAGE;
-    throw err;
-  }
-}
-
 // POST /api/v1/pages/{page_id}/comments/{comment_id}/replies {body} → 201 the
 // reply. The text stays out of the [rpc] log lines (request and answer).
 function pageCommentReply() {
   const target = commentTarget('kb.page_comment_reply');
   const body = commentBody();
-  return commentWrite(() => post(commentUrl(target, '/replies'), { body }, HIDE_BODY_IN_LOG));
+  return post(commentUrl(target, '/replies'), { body }, HIDE_BODY_IN_LOG);
 }
 
 // PATCH /api/v1/pages/{page_id}/comments/{comment_id} {body} → the comment or
@@ -369,7 +351,7 @@ function pageCommentReply() {
 function pageCommentEdit() {
   const target = commentTarget('kb.page_comment_edit');
   const body = commentBody();
-  return commentWrite(() => patch(commentUrl(target), { body }, HIDE_BODY_IN_LOG));
+  return patch(commentUrl(target), { body }, HIDE_BODY_IN_LOG);
 }
 
 // DELETE /api/v1/pages/{page_id}/comments/{comment_id} → 204. Irreversible
@@ -382,7 +364,7 @@ async function pageCommentDelete() {
     throw badParams('confirm must be true or false');
   }
   if (confirm !== true) throw deleteUnconfirmedError();
-  await commentWrite(() => del(commentUrl(target)));
+  await del(commentUrl(target));
   return { deleted: true, page_id: target.pageId, comment_id: target.commentId };
 }
 
@@ -758,13 +740,13 @@ Environment:
 async function main() {
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     printUsage();
-    process.exit(0);
+    return exitAfterFlush(0);
   }
   const handler = COMMANDS[command];
   if (!handler) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exit(1);
+    return exitAfterFlush(1);
   }
   try {
     const result = await handler();
@@ -775,11 +757,11 @@ async function main() {
     const fieldErrors = err.body?.error?.errors;
     if (Array.isArray(fieldErrors) && fieldErrors.length > 0) payload.errors = fieldErrors;
     // code / kbId / hint: a page write into a deleted or unknown knowledge
-    // base (404 KB_NOT_FOUND, or a plain 404 from an older cws-core) is
-    // reported as such, never as "gateway not connected".
+    // base (404 KB_NOT_FOUND) is reported as such, never as "gateway not
+    // connected".
     Object.assign(payload, kbErrorDetails(command, params, err));
     console.error(JSON.stringify(payload));
-    process.exit(1);
+    return exitAfterFlush(1);
   }
 }
 

@@ -136,8 +136,6 @@ After the underlying cws-core receives the prepare / finalize, it calls cws-as v
 
 **Instant upload (`instant_upload`)**: the server looks up an existing active artifact by SHA-256, and on a match returns `instant_upload=true` directly, and the client skips the PUT step. When the Agent repeatedly uploads the same file (e.g. a screenshot), only the first time actually transfers the bytes.
 
-**Old path retired**: in the contract-v4 era there was a single-flow upload that directly created an artifact via `POST /api/v1/artifacts` + wrapped it up via `POST /api/v1/artifacts/{id}/finalize`; this is deprecated in v5, and cws-core no longer registers these two routes. If you see this style of call in old code, migrate it to one of the two namespaces above.
-
 ## Command List
 
 | Status | Command | Description | Input params | Real endpoint |
@@ -149,7 +147,7 @@ After the underlying cws-core receives the prepare / finalize, it calls cws-as v
 
 > ⚠️ **Download URLs are short-lived and may be single-use. Never put one in a chat message, a delivery, a comment, a KB page or memory.** To work on a file, `as.download` it and read the local copy. To point a person at a file, attach it to a message (`artifactId`) or use a durable link (see [Durable artifact links](automation-delivery.md#durable-artifact-links)).
 
-> **v5 BFF deliberately narrows the surface**: the old cws-as direct-connect artifact CRUD (`as.list / as.get / as.update / as.delete / as.abort`, corresponding to `GET\|PATCH\|DELETE /artifacts/{id}` + `POST /artifacts/{id}/abort`) is **no longer exposed through the cws-core BFF in v5** — these endpoints all return 404. If some capability needs to be restored later, you must first add the route in the cws-core BFF and then supplement the CLI. Artifact bytes are immutable; the normal workflow is for `as.upload` to create a new one, leaving the old one as history.
+> Artifact bytes are immutable, and there is no command to list, get, update or delete an artifact: `as.upload` creates a new one and the old one stays as history.
 
 ### `as.upload` details
 

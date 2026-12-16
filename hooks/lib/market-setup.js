@@ -131,9 +131,11 @@ export async function setupMarket({
       return 'guarded';
     }
     // installShards and provisionDashboardKey report a failure by their result, not by throwing. A deferred setup is
-    // cleared only when both worked, so the module tries it again at its next start.
+    // cleared only when both worked, so the module tries it again at its next start. 'core_too_old' counts as not
+    // worked: it is also the result when `zylos --version` cannot be read (cws-marketplace #174).
     const shardsOk = shards({ env, zylosDir, log, error }) !== false;
-    const keyOk = (await dashboardKey({ env, zylosDir, dataDir, log, error })) !== 'failed';
+    const key = await dashboardKey({ env, zylosDir, dataDir, log, error });
+    const keyOk = key !== 'failed' && key !== 'core_too_old';
     if (!shardsOk || !keyOk) return 'incomplete';
     clearSetupPending(dataDir);
     return 'done';
@@ -143,15 +145,20 @@ export async function setupMarket({
   }
 }
 
-// Called by the market module once it passes the guard: when an install or upgrade hook deferred the setup because
-// the standalone client was present, finish it now (cws-marketplace #158), so removing the standalone client needs no
-// manual `node hooks/lib/market-setup.js` and no restart. The pending file stays when the setup fails or a step of it
-// does not work ('incomplete'), so the next start tries again. Never throws; resolves to setupMarket's result, or null
+// Called by the market module once it passes the guard: when a setup is pending, finish it now. It was deferred by an
+// install or upgrade hook because the standalone client was present (cws-marketplace #158), so removing the standalone
+// client needs no manual `node hooks/lib/market-setup.js` and no restart; or the module recorded it because
+// zylos-core 1.x has no usable Dashboard key (reason dashboard_key_missing, cws-marketplace #174). The pending file
+// stays when the setup fails or a step of it does not work ('incomplete'), so the module tries again on its retry
+// backoff. Never throws; resolves to setupMarket's result, or null
 // when nothing was pending.
 export async function runPendingSetup({ env = process.env, dataDir = resolveDataDir(env), setup = setupMarket, log = console.log, error = console.error } = {}) {
   try {
-    if (!readSetupPending(dataDir)) return null;
-    log(`${PREFIX} the standalone om-marketplace-client is gone; finishing the market setup deferred while it was present`);
+    const pending = readSetupPending(dataDir);
+    if (!pending) return null;
+    log(pending.reason === 'dashboard_key_missing'
+      ? `${PREFIX} no Dashboard API key on zylos-core 1.x; finishing the market setup to issue it`
+      : `${PREFIX} the standalone om-marketplace-client is gone; finishing the market setup deferred while it was present`);
     const r = await setup({ env, dataDir, log, error });
     if (r !== 'done' && readSetupPending(dataDir)) error(`${PREFIX} deferred setup not finished (${r}); it is tried again at the next start`);
     return r;
@@ -197,6 +204,9 @@ export async function teardownMarket({
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Run by hand (e.g. after a Core upgrade): also align SKILL.md with the installed Core first.
+  const { alignSkillManifest } = await import('../../src/market/skill-manifest.js');
+  alignSkillManifest();
   const r = await setupMarket();
   process.exit(r === 'failed' || r === 'incomplete' ? 1 : 0);
 }

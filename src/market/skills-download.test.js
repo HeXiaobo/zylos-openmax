@@ -7,7 +7,7 @@ import { AGENT, ORG, ORG2, U } from './test-support/fake/pull.js';
 import { fakeCursor } from './test-support/fake/market.js';
 import { skillMd, skillPackage } from './test-support/fake/package.js';
 import { buildZip } from './test-support/fake/zip.js';
-import { B, C02, MARKET, SKILL, VID, problem, skillHarness } from './test-support/fake/skills.js';
+import { B, C02, MARKET, SKILL, problem, skillHarness } from './test-support/fake/skills.js';
 import { createRevocationPuller } from './revocations.js';
 import { inspectInWorker } from './inspect.js';
 import { MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES } from './pkg/zip.js';
@@ -118,8 +118,8 @@ for (const code of ['PACKAGE_MISMATCH', 'VERSION_REVOKED']) {
     await s.runRound();
     assert.equal(h.marker().version_no, 1);
     assert.equal(h.state.read('installs', {})[SKILL].version_no, 1);
-    // A version the market calls revoked is quarantined even before C-11 says so; anything else is discarded.
-    assert.deepEqual(quarantined(h), code === 'VERSION_REVOKED' ? { [`2-${VID(2)}`]: 2 } : {});
+    // The landed copy is discarded, also when the market calls it revoked (nothing is quarantined).
+    assert.deepEqual(quarantined(h), {});
     assert.deepEqual(h.state.outbox.list(), []);
     h.over.c06.push((req) => ({ status: 200, json: { request_id: req.path.split('/')[6], status: 'failed', error_code: code } }));
     await s.uninstall(SKILL);

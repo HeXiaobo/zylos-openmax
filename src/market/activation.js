@@ -39,8 +39,8 @@ export const DAILY_REQUESTS = 4;
 export const WELCOME_REQUEST_INTERVAL_MS = 2 * 60 * 1000;
 // ... and at most this many per UTC day (loop protection).
 export const DAILY_WELCOME_REQUESTS = 12;
-// A template update or switch the user ordered (a write order without a starter message) is asked for the same way, on
-// a budget of its own: at least this long between two (changes closer together share one request), ...
+// A template change the user ordered (a write order without a starter message: update, switch; or an uninstall) is
+// asked for the same way, on a budget of its own: at least this long between two (changes closer together share one request), ...
 export const UPDATE_REQUEST_INTERVAL_MS = 2 * 60 * 1000;
 // ... at most this many in any 60 minutes ...
 export const HOURLY_UPDATE_REQUESTS = 3;
@@ -72,7 +72,8 @@ export const STUCK_ALERT = 'template_activation_stuck';
 export const PENDING_ALERT = 'template_activation_pending_24h';
 export const NEW_SESSION_TEXT = 'Agent Market templates were updated and the market client has verified, from the injected template hashes, '
   + 'that the current session does not match them. Start a new session now with the new-session skill. Do not check whether one is needed.';
-export const SKILLS_SESSION_TEXT = 'An Agent Market skill of this Agent was turned off, uninstalled or revoked, and the current session still lists it. '
+export const SKILLS_SESSION_TEXT = 'An Agent Market skill of this Agent was turned off or uninstalled (by the user, or because the market revoked it), '
+  + 'and the current session still lists it. '
   + 'Start a new session now with the new-session skill. Do not check whether one is needed.';
 export const CONTROL_TIMEOUT_MS = 15_000;
 // The control queue gives up a request not delivered (or left running) after this; passed as its ack deadline. With
@@ -172,12 +173,12 @@ const isList = Array.isArray;
 // (null once it left the queue or when the enqueue's outcome is unknown); delivered_at when it was first seen
 // delivered; seen_at the last marker that did not confirm the record; welcome the adoptions whose starter message is
 // held until the record is confirmed (the check keeps asking on the starter budget while no request is in flight);
-// user true once a write the user ordered was merged in (asked for on update_requests); api_error_at when the runtime
+// user true once a write or removal the user ordered was merged in (asked for on update_requests); api_error_at when the runtime
 // reported a model API problem during the confirm wait of the last request (refundApiError); stuck_at when MAX_REQUESTS
 // requests brought no session, which releases those messages.
 // passive holds the adoptions written before 0.6.0 ({targets, seen_at}); they are confirmed by the next session that
 // shows them but never cause a request. requests lists the times of automatic new-session requests, welcome_requests
-// those made for starter messages, update_requests those made for user-ordered writes, retry_requests automatic ones
+// those made for starter messages, update_requests those made for user-ordered writes and removals, retry_requests automatic ones
 // made while no session followed the last request; each has its own budget and none counts against another.
 // api_error_refunds lists the times a request was given back after a model API problem (DAILY_API_ERROR_REFUNDS).
 // skills is the one record of market skills turned off, uninstalled or revoked, {since, changed_at, requested_at, request_count,
@@ -306,6 +307,7 @@ export function createActivation({
       changed = true;
     });
     if (changed) state.clearAlert(STUCK_ALERT);
+    return changed;
   }
 
   // True when the Agent may be asked for a new session: the runtime status (fresh) shows it healthy and idle for
@@ -415,7 +417,7 @@ export function createActivation({
   }
 
   // True when a request may be made now; checked again inside the update that counts it. A quick request (kind
-  // 'welcome' for a starter message, 'update' for a write the user ordered) is checked on its own budget and is not made
+  // 'welcome' for a starter message, 'update' for a write or removal the user ordered) is checked on its own budget and is not made
   // while the last one is still in flight; it does not wait CONFIRM_WAIT_MS after a request whose session already
   // started. A request for the skills record is made on its own budget, MAX_REQUESTS at most per change, and not while
   // its last one or one of the pending record may still bring a session. No request of one record is made while one of
@@ -761,9 +763,9 @@ export function createActivation({
       const r = await request('starter message', 'welcome');
       if (r !== 'skipped') return r;
     }
-    // A write the user ordered (update, switch): the same, on its own budget. Past it the automatic rules apply.
+    // A write (update, switch) or removal the user ordered: the same, on its own budget. Past it the automatic rules apply.
     if (mayRequest(read(), 'update') && (await idle(QUICK_IDLE_SECONDS))) {
-      const r = await request('template update by the user', 'update');
+      const r = await request('template change by the user', 'update');
       if (r !== 'skipped') return r;
     }
     if (cur.requested_at && t - Math.max(Date.parse(cur.requested_at), Date.parse(cur.delivered_at ?? '') || 0) < CONFIRM_WAIT_MS) return 'waiting';
@@ -825,20 +827,23 @@ export function createActivation({
       return 'pending';
     },
     // A template uninstall that took the adoption out of its slot: it must be gone from the next session.
-    recordRemove({ adoptionId, at }) {
+    // userInitiated: the user ordered the uninstall (as for recordWrite, the quick requests on update_requests).
+    recordRemove({ adoptionId, at, userInitiated = false }) {
       const m = mode();
-      if (m === null) return defer('removal', { adoptionId, at });
+      if (m === null) return defer('removal', { adoptionId, at, userInitiated });
       if (usesSessionGroups(m)) return groups.recordRemove({ adoptionId, at });
       if (!isCanonicalUuid(adoptionId)) return undefined;
-      merge(adoptionId, at, (q) => {
+      const changed = merge(adoptionId, at, (q) => {
         if (q.removed.includes(adoptionId) && Date.parse(at) <= Date.parse(q.written_at)) return;
         q.targets = q.targets.filter((x) => x.adoption_id !== adoptionId);
         q.removed = [...q.removed.filter((x) => x !== adoptionId), adoptionId];
+        if (userInitiated) q.user = true;
       });
+      if (changed) logger.info(`activation: template removal of adoption ${adoptionId} recorded; a new session is asked for once the Agent is idle`);
     },
-    // A market skill was turned off, uninstalled or revoked at `at`: the running session still lists it, so a new session is
-    // asked for once the Agent is idle (see skillsStep; on zylos-core 1.x each running session group is restarted once
-    // idle). Changes before the next check share one record, and so one session. Never throws.
+    // A market skill was turned off or uninstalled (also on its revocation) at `at`: the running session still lists it,
+    // so a new session is asked for once the Agent is idle (see skillsStep; on zylos-core 1.x each running session group
+    // is restarted once idle). Changes before the next check share one record, and so one session. Never throws.
     recordSkillChange({ at = iso() } = {}) {
       const t = Number.isFinite(Date.parse(at)) ? new Date(Date.parse(at)).toISOString() : iso();
       try {
@@ -859,7 +864,7 @@ export function createActivation({
           fresh = true;
         });
         if (fresh) state.clearAlert(SKILLS_STUCK_ALERT);
-        logger.info('activation: a market skill was turned off, uninstalled or revoked; a new session is asked for once the Agent is idle');
+        logger.info('activation: a market skill was turned off or uninstalled (or revoked); a new session is asked for once the Agent is idle');
         return 'pending';
       } catch (err) {
         logger.warn(`activation: market skill change not recorded (${err.message}); the skill stays listed until the next session`);

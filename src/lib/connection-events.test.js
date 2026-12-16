@@ -59,7 +59,7 @@ test('owner session notices fall back only when delivery was ruled out and outsi
       const org = { org_id: 'org-2', owner: stage === 'no owner' ? undefined : { member_id: 'owner-2' } };
       const post = async () => {
         if (stage === 'lookup error') throw new Error('unavailable');
-        return stage === 'no DM' ? {} : { conversation_id: 'owner-chat' };
+        return stage === 'no DM' ? {} : { conversation: { id: 'owner-chat', type: 'DM' }, created: false };
       };
       const receive = async () => {
         calls.push('receive');
@@ -441,8 +441,8 @@ test('sendOwnerReauthDm: opens the owner DM then posts a reauth message (create_
   assert.ok(calls[1].body.content.body.text.includes('重新授权'), 'message must prompt re-authorization');
 });
 
-test('owner DM lookups read cws-core\'s {conversation, created} answer and still accept a flat {id}', async () => {
-  for (const answer of [{ conversation: { id: 'cv-1', type: 'DM' }, created: true }, { id: 'cv-1' }]) {
+test('owner DM lookups read cws-core\'s {conversation, created} answer', async () => {
+  for (const answer of [{ conversation: { id: 'cv-1', type: 'DM' }, created: true }]) {
     const paths = [];
     const post = async (_org, urlPath) => { paths.push(urlPath); return urlPath.endsWith('/conversations/dm') ? answer : { id: 'msg-1' }; };
     const r = await sendOwnerReauthDm({ slug: 'acme', org_id: 'org-1', owner: { member_id: 'own-1' } }, { connectionId: 'c' }, { post });

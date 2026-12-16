@@ -72,10 +72,12 @@ const absorbedWake = (id, status) => [
   { type: 'attachment', timestamp: ts(), uuid: `q${clock}`, attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: note(id, status) } },
 ];
 const line = (r) => `${typeof r === 'string' ? r : JSON.stringify(r)}\n`;
+// Claude Code records carry the shell's dir (`cwd`); a test record without the key starts in the zylos dir.
+const withHostCwd = (host, r) => (r && typeof r === 'object' && !('cwd' in r) ? { ...r, cwd: host.zylosDir } : r);
 
 function appendLog(host, records, name = 'sess-1734.jsonl') {
   const p = path.join(host.projDir, name);
-  fs.appendFileSync(p, records.flat().map(line).join(''));
+  fs.appendFileSync(p, records.flat().map((r) => line(withHostCwd(host, r))).join(''));
   return p;
 }
 

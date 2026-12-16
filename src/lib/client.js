@@ -62,9 +62,6 @@ export function setApiKey(token)  { activeApiKey = token || null; }
 export function setBaseUrl(url)   { activeBaseUrl = url || null; }
 export function setHeaders(h)     { activeHeaders = h || null; }
 
-// Back-compat alias — older callers expected setSessionToken; deprecated.
-export const setSessionToken = setApiKey;
-
 // ============================================================================
 //  Base URL / token / header resolution
 // ============================================================================
@@ -157,8 +154,9 @@ function buildUrl(baseUrl, path, query) {
 // -------------------
 // Two independent sinks:
 //
-//   1) stdout — controlled by COCO_RPC_LOG. Default ON; set to '0' to silence
-//      stdout (smoke tests do this so test client output stays clean).
+//   1) stderr — controlled by COCO_RPC_LOG. Default ON; set to '0' to silence
+//      it (smoke tests do this so test client output stays clean). Never
+//      stdout: the service CLIs print their JSON result there (#474).
 //
 //   2) file   — controlled by COCO_RPC_LOG_FILE. When set to a path, every
 //      RPC line is also appended there (best-effort, sync append, JSON-line
@@ -172,7 +170,7 @@ function buildUrl(baseUrl, path, query) {
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-function rpcLogStdoutEnabled() {
+function rpcLogConsoleEnabled() {
   return process.env.COCO_RPC_LOG !== '0';
 }
 function rpcLogFilePath() {
@@ -219,10 +217,10 @@ function logRpcRequest(method, url, body, orgId, quietOnSuccess, logRedactKeys, 
   const bodyStr = body === undefined ? '(no body)' :
     sensitiveBody ? '[REDACTED]' : JSON.stringify(redactForLog(body, logRedactKeys));
   const line = `[rpc] → ${method} ${url} ${tag} req: ${bodyStr}`;
-  // High-frequency periodic reporters opt into quietOnSuccess: skip the stdout
+  // High-frequency periodic reporters opt into quietOnSuccess: skip the console
   // request line entirely (the response line handles the success/error split).
-  // The file sink is unaffected.
-  if (!quietOnSuccess && rpcLogStdoutEnabled()) console.log(line);
+  // The file sink is unaffected. stderr, never stdout: stdout is the CLI result.
+  if (!quietOnSuccess && rpcLogConsoleEnabled()) console.error(line);
   appendRpcLine(line);
 }
 
@@ -234,12 +232,13 @@ function logRpcResponse(method, url, status, data, quietOnSuccess, quietStatuses
   }
   catch { bodyStr = String(data); }
   const line = `[rpc] ← ${method} ${url} resp ${status}: ${bodyStr}`;
-  // quietOnSuccess suppresses stdout only for 2xx/3xx; errors (>=400) still log
-  // via console.warn so failures are never hidden. The file sink is unaffected.
-  // quietStatuses: expected error statuses the caller handles itself (stdout only).
+  // quietOnSuccess suppresses the console line only for 2xx/3xx; errors (>=400)
+  // still log via console.warn so failures are never hidden. The file sink is
+  // unaffected. quietStatuses: expected error statuses the caller handles itself
+  // (console only). Both levels write to stderr, never stdout (#474).
   const quiet = (quietOnSuccess && status < 400) || (Array.isArray(quietStatuses) && quietStatuses.includes(status));
-  if (rpcLogStdoutEnabled() && !quiet) {
-    const level = status >= 400 ? 'warn' : 'log';
+  if (rpcLogConsoleEnabled() && !quiet) {
+    const level = status >= 400 ? 'warn' : 'error';
     console[level](line);
   }
   appendRpcLine(line);

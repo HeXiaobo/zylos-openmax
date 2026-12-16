@@ -26,7 +26,7 @@ test('conn-operations.md: a failed write is reported as-is, never retried with c
     /Do \*\*not\*\* retry it on your own with a different business choice the user did not make: no other reason code, amount, recipient, target record, option or action/,
     /A changed retry is a new operation the user never asked for/,
     /The specific fixes this file already prescribes for a named error still apply/,
-    /`CONNECT_SHOP_NOT_AUTHORIZED` → a `cipher` from `get_authorized_shops`/,
+    /`CONNECT_SHOP_NOT_AUTHORIZED` → a `cipher` from `conn\.shops` \(TikTok Shop; `get_authorized_shops` only when `conn\.shops` is not available\)/,
     /picking a `connectionId` after `needs_selection`/,
     /Retry the \*\*identical\*\* call only when the write certainly did not run: `sent: false`, a 429, or an error whose row in this file says to retry/,
     /After a timeout, a 5xx or no response, the write may already have taken effect: check its result first \(read it back\) or ask the user, and retry only once you know it did not run/,

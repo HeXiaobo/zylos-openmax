@@ -11,7 +11,7 @@ import { WATCH_INTERVAL_MS, createProposalWatch } from './agent/proposal-watch.j
 import { createAuth } from './auth.js';
 import { createMarketHttp } from './http.js';
 import { createMarketApi } from './market-api.js';
-import { StateLockedError, openState } from './state.js';
+import { StateLockedError, openState, writeJsonAtomic } from './state.js';
 import { createOrgs } from './orgs.js';
 import { createIntentPuller } from './intents.js';
 import { createRevocationPuller } from './revocations.js';
@@ -19,10 +19,12 @@ import { createSkills } from './skills.js';
 import { createTemplates } from './templates.js';
 import { STARTER_CHECK_MS, createStarter } from './starter.js';
 import { createOpenmaxIm } from './starter/im.js';
-import { createReconciler, enqueueUrgent, revokedEntry } from './reconcile.js';
+import { createReconciler } from './reconcile.js';
 import { ACTIVATION_CHECK_MS, createActivation } from './activation.js';
-import { WELCOME_POLL_MS } from './group-activation.js';
-import { createDashboard } from './dashboard.js';
+import { RETRY_BACKOFF_MS, RETRY_WINDOW_MS, WELCOME_POLL_MS } from './group-activation.js';
+import { runSetupInWorker } from './setup.js';
+import { createDashboard, readKey } from './dashboard.js';
+import { sessionMode, usesSessionGroups } from './zylos-mode.js';
 import { createLocalSkillReporter } from './localscan.js';
 import { defaultZylosDir } from './shards.js';
 import { vendoredPolicyMatchesPin } from './policy/pin.js';
@@ -63,8 +65,9 @@ export function pollRound(logger, { revocations, intents, skills, templates, sta
 }
 
 // CLI requests waiting in `commands` run first, one at a time; a sync request is answered when the round ends.
-// pollNow runs the poll round at once (an install request was confirmed).
-export function buildTasks(logger, runtime = {}, commands = null, { pollNow = () => {} } = {}) {
+// pollNow runs the poll round at once (an install request was confirmed). guardCheck, when given, runs every
+// GUARD_RECHECK_MS (see runtimeGuard).
+export function buildTasks(logger, runtime = {}, commands = null, { pollNow = () => {}, guardCheck = null } = {}) {
   const round = pollRound(logger, runtime);
   const starterTask = runtime.starter ? [{ name: 'starter', baseMs: STARTER_CHECK_MS, run: () => runtime.starter.runWaiting() }] : [];
   // Independent of the poll round: confirms template activation, or asks the idle Agent for a new session.
@@ -82,7 +85,9 @@ export function buildTasks(logger, runtime = {}, commands = null, { pollNow = ()
       },
     }] : [];
   const proposalTask = runtime.proposals ? [{ name: 'proposals', baseMs: WATCH_INTERVAL_MS, run: () => runtime.proposals.tick({ onConfirmed: pollNow }) }] : [];
+  const guardTask = guardCheck ? [{ name: 'guard', baseMs: GUARD_RECHECK_MS, run: guardCheck }] : [];
   return [
+    ...guardTask,
     ...activationTask,
     ...starterTask,
     ...welcomeTask,
@@ -111,9 +116,9 @@ export function buildTasks(logger, runtime = {}, commands = null, { pollNow = ()
   ];
 }
 
-// New revocations quarantine installed skills first, then template adoptions. Both always run; a failure is rethrown
-// afterwards so the revocation cursor stays put and the page is enforced again. The revoked_disabled items queued by
-// the skills step are reported at once.
+// New revocations uninstall installed skills first, then quarantine template adoptions. Both always run; a failure is
+// rethrown afterwards so the revocation cursor stays put and the page is enforced again. The skills' uninstall reports
+// (reason 'revoked') wait in the outbox for the skills round that follows; urgent template items are reported at once.
 export function revocationEnforcer({ skills, templates, reconcile = () => null }) {
   return async () => {
     let failure = null;
@@ -181,11 +186,7 @@ export function createRuntime({
     const skills = createSkills({
       api, state, orgs, logger, bffUrl: config.bff_url, skillsDir, dataDir, emulatorOrigin: config.storage_emulator_origin ?? null, fetchImpl, signal,
       installsAllowed: pinned,
-      onRevoked: (skillId, rec) => {
-        const e = revokedEntry(skillId, rec);
-        if (e) enqueueUrgent(state, [e], { logger });
-      },
-      // A skill turned off, uninstalled or revoked: the running session is renewed once the Agent is idle.
+      // A skill turned off, uninstalled or uninstalled on its revocation: the running session is renewed once the Agent is idle.
       onSkillsChanged: ({ at }) => activation?.recordSkillChange({ at }),
     });
     let templates = null;
@@ -286,15 +287,19 @@ export function attachSupervisorIpc({ getScheduler, shutdown, logger, proc = pro
 
 // Runs the standalone-client guard and records its result; true when the module may start. A guard check that throws
 // counts as a tripped guard (guard_check_failed): the module stays off and exits 75, and the supervisor's re-check
-// starts it once the check runs again. Failing to record guard.json is only logged.
-export async function passesGuard({ dataDir, logger, guard = checkStandaloneGuard, env = process.env }) {
+// starts it once the check runs again. Failing to record guard.json is only logged. skipLog ({ last }), when given,
+// logs the skipped checks only when they differ from the last call's (the re-check while running, so a missing pm2 is
+// not logged every minute).
+export async function passesGuard({ dataDir, logger, guard = checkStandaloneGuard, env = process.env, skipLog = null }) {
   let result;
   try {
     result = await guard({ zylosDir: zylosDirOf(env) });
   } catch (err) {
     result = guardFailure(err);
   }
-  for (const s of result.skipped ?? []) logger.warn(`standalone-client guard: ${s.check} check skipped (${s.error})`);
+  const skipped = (result.skipped ?? []).map((s) => `standalone-client guard: ${s.check} check skipped (${s.error})`);
+  if (!skipLog || skipLog.last !== skipped.join('\n')) for (const line of skipped) logger.warn(line);
+  if (skipLog) skipLog.last = skipped.join('\n');
   try {
     recordGuard(dataDir, result);
   } catch (err) {
@@ -309,25 +314,167 @@ export async function passesGuard({ dataDir, logger, guard = checkStandaloneGuar
   return false;
 }
 
-// Finishes the setup openmax's install/upgrade hook deferred while the standalone client was present
-// (cws-marketplace #158). Loads the hook code only when <dataDir>/setup-pending.json exists; never throws.
-export async function finishPendingSetup({ dataDir, logger, env = process.env }) {
-  if (!fs.existsSync(path.join(dataDir, SETUP_PENDING_FILE))) return null;
+// A deferred setup (setup-pending.json) is tried at each module start and, while the module runs, again after these
+// delays, the last one repeated (group-activation's restart retry schedule and window): 1, 2, 5, 10 and 30 min, then
+// every 30 min, until the next try would come SETUP_RETRY_WINDOW_MS (24 h) or later after the first; then it is given
+// up. A start tries at once but not after the window either. first_attempt_at, attempts, last_attempt_at, last_result,
+// next_attempt_at and given_up_at are kept in the pending file, so restarts keep to the window. Once given up nothing
+// tries it again and SETUP_GIVEN_UP_ALERT is raised; the file written anew by the next install or upgrade hook starts
+// over, and the file removed by a setup that completed (also `node hooks/lib/market-setup.js`) clears the alert.
+export const SETUP_RETRY_BACKOFF_MS = RETRY_BACKOFF_MS;
+export const SETUP_RETRY_WINDOW_MS = RETRY_WINDOW_MS;
+export const SETUP_GIVEN_UP_ALERT = 'setup_pending_given_up';
+
+const pendingFile = (dataDir) => path.join(dataDir, SETUP_PENDING_FILE);
+
+function readPendingSetup(dataDir) {
+  try { return JSON.parse(fs.readFileSync(pendingFile(dataDir), 'utf8')); } catch { return null; }
+}
+
+const setupAttempts = (rec) => (Number.isSafeInteger(rec?.attempts) && rec.attempts > 0 ? rec.attempts : 0);
+const iso = (ms) => new Date(ms).toISOString();
+
+const setupGivenUp = (rec) => `deferred market setup (template shards, Dashboard key) given up after ${setupAttempts(rec)} attempt(s)`
+  + ` in ${SETUP_RETRY_WINDOW_MS / 3600000} h (last: ${rec.last_result ?? 'unknown'}); run \`node hooks/lib/market-setup.js\``
+  + ' in the openmax skill directory to try again';
+
+function writePending(dataDir, rec, logger) {
   try {
-    const { runPendingSetup } = await import('../../hooks/lib/market-setup.js');
-    return await runPendingSetup({ env, dataDir, log: (l) => logger.info(l), error: (l) => logger.warn(l) });
+    writeJsonAtomic(pendingFile(dataDir), rec);
+    return true;
   } catch (err) {
-    logger.warn(`deferred market setup could not run (${err.message}); it is tried again at the next start`);
-    return 'failed';
+    logger.warn(`cannot record the deferred setup attempt: ${err.message}`);
+    return false;
   }
 }
 
-export async function main({ dataDir, guard, pendingSetup = finishPendingSetup } = {}) {
+// True when the pending setup is given up: marked so, or its window has passed (it is then marked).
+function pendingGivenUp(dataDir, rec, { logger, now }) {
+  if (!rec || rec.given_up_at) return Boolean(rec);
+  const first = Date.parse(rec.first_attempt_at);
+  if (!Number.isFinite(first) || now() - first < SETUP_RETRY_WINDOW_MS) return false;
+  writePending(dataDir, { ...rec, next_attempt_at: null, given_up_at: iso(now()) }, logger);
+  return true;
+}
+
+// Counts a setup attempt that did not complete in the pending file, unless the setup removed the file meanwhile.
+function recordSetupAttempt(dataDir, result, { logger, now }) {
+  const cur = readPendingSetup(dataDir);
+  if (!cur) return;
+  const attempts = setupAttempts(cur) + 1;
+  const first = Date.parse(cur.first_attempt_at);
+  const firstAt = Number.isFinite(first) && attempts > 1 ? first : now();
+  const delay = SETUP_RETRY_BACKOFF_MS[Math.min(attempts, SETUP_RETRY_BACKOFF_MS.length) - 1];
+  const last = now() + delay - firstAt >= SETUP_RETRY_WINDOW_MS;
+  const rec = {
+    ...cur, first_attempt_at: iso(firstAt), attempts, last_attempt_at: iso(now()), last_result: result,
+    next_attempt_at: last ? null : iso(now() + delay), given_up_at: last ? iso(now()) : null,
+  };
+  // Given up: the running module raises SETUP_GIVEN_UP_ALERT at its next guard check, which logs it.
+  if (writePending(dataDir, rec, logger) && !last) logger.warn(`deferred market setup tried again in ${delay / 60000} min (attempt ${attempts})`);
+}
+
+// The Dashboard key is issued only by openmax's install / upgrade hook, and only on zylos-core 1.x (a session_mode is
+// set). Installed on 0.9.x the hook issues none ('legacy') and leaves nothing pending; Core's own upgrade to 1.x runs
+// no component hook, it only restarts the services (cws-marketplace #174). So at each start and each runtimeGuard
+// tick (session_mode can appear after the start), on 1.x (single / multi)
+// without a usable key, the key is recorded as a deferred setup (reason dashboard_key_missing) for finishPendingSetup
+// to issue, with its retries and its 24 h window. An existing pending file is left as it is (also a given-up one: it is
+// not started over by a restart). Not in the sandbox (the host gateway stands in for the key) nor when the mode is
+// legacy or unreadable. Never throws; returns true when the file was written.
+export const DASHBOARD_KEY_MISSING = 'dashboard_key_missing';
+
+export function markMissingDashboardKey({ dataDir, zylosDir = zylosDirOf(process.env), logger, sandboxed = isSandboxed(), now = Date.now }) {
+  try {
+    if (sandboxed || fs.existsSync(pendingFile(dataDir))) return false;
+    if (!usesSessionGroups(sessionMode(zylosDir)) || readKey(dataDir)) return false;
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    if (!writePending(dataDir, { reason: DASHBOARD_KEY_MISSING, at: iso(now()) }, logger)) return false;
+    logger.warn('no Dashboard API key on zylos-core 1.x (openmax was set up on Core 0.9.x, or the key was removed);'
+      + ' issuing it as a deferred market setup');
+    return true;
+  } catch (err) {
+    logger.warn(`cannot check the Dashboard API key (${err.message})`);
+    return false;
+  }
+}
+
+// Data dirs whose deferred setup is running, so two runs never overlap.
+const setupRunning = new Set();
+
+// Finishes a pending market setup (deferred by openmax's install/upgrade hook while the standalone client was present,
+// cws-marketplace #158, or recorded by markMissingDashboardKey, cws-marketplace #174), in a worker (runSetupInWorker),
+// only when <dataDir>/setup-pending.json exists; never throws.
+// retry: the call from the running module, made only once next_attempt_at has passed ('waiting' before). A given-up
+// setup is not run ('given_up'), nor one already running ('running'). Aborting `signal` stops waiting for it
+// ('aborted', not counted).
+export async function finishPendingSetup({ dataDir, logger, env = process.env, retry = false, now = Date.now, signal = null, run = runSetupInWorker }) {
+  if (!fs.existsSync(pendingFile(dataDir))) return null;
+  const key = path.resolve(dataDir);
+  if (setupRunning.has(key)) return 'running';
+  const rec = readPendingSetup(dataDir);
+  if (pendingGivenUp(dataDir, rec, { logger, now })) {
+    if (!retry) logger.warn(setupGivenUp(readPendingSetup(dataDir) ?? rec));
+    return 'given_up';
+  }
+  if (retry && now() < (Date.parse(rec?.next_attempt_at) || 0)) return 'waiting';
+  setupRunning.add(key);
+  let result;
+  try {
+    result = await run({ env, dataDir, logger, signal });
+  } catch (err) {
+    if (signal?.aborted) return 'aborted';
+    logger.warn(`deferred market setup could not run (${err.message})`);
+    result = 'failed';
+  } finally {
+    setupRunning.delete(key);
+  }
+  // 'guarded': the standalone client is back and the hook wrote the file anew; the guard stops the module.
+  if (result !== null && result !== 'done' && result !== 'guarded') recordSetupAttempt(dataDir, result, { logger, now });
+  return result;
+}
+
+// While the module runs the standalone-client guard is checked again every GUARD_RECHECK_MS (the module's other
+// state checks run every 30 s; this one asks pm2, so twice that), so a standalone client installed or started after
+// this start is handled as at start: guard.json and the same warning, then onGuarded stops the module with
+// EXIT_GUARDED and the supervisor's 10-minute re-check starts it again once the client is gone. While the guard
+// passes, a missing Dashboard key is recorded (markMissingDashboardKey, with zylosDir), a deferred setup is retried
+// when due (finishPendingSetup) and SETUP_GIVEN_UP_ALERT follows the pending file. The key is checked on each tick,
+// not only at start: after Core's self-upgrade 0.9.x -> 1.x the module restarts before session_mode is written (the
+// supervisor's migration writes it later and restarts only c4-dispatcher), so the start still sees legacy
+// (cws-marketplace #174). Recording is idempotent (an existing pending file is left as it is), so the key setup
+// itself runs only on finishPendingSetup's backoff.
+export const GUARD_RECHECK_MS = 60 * 1000;
+
+export function runtimeGuard({
+  dataDir, logger, state, onGuarded, guard, env = process.env, pendingSetup = finishPendingSetup, now = Date.now, signal = null,
+  zylosDir = null, sandboxed,
+}) {
+  const skipLog = { last: '' };
+  return async () => {
+    if (!(await passesGuard({ dataDir, logger, guard, env, skipLog }))) {
+      logger.warn('market module stopping: the standalone-client guard tripped while it was running');
+      onGuarded();
+      return;
+    }
+    if (zylosDir) markMissingDashboardKey({ dataDir, zylosDir, logger, sandboxed, now });
+    await pendingSetup({ dataDir, logger, env, retry: true, now, signal });
+    const rec = readPendingSetup(dataDir);
+    if (rec?.given_up_at) {
+      const msg = setupGivenUp(rec);
+      if (state.setAlert(SETUP_GIVEN_UP_ALERT, msg)) logger.error(msg);
+    } else {
+      state.clearAlert(SETUP_GIVEN_UP_ALERT);
+    }
+  };
+}
+
+export async function main({ dataDir, guard, pendingSetup = finishPendingSetup, zylosDir = zylosDirOf(process.env), sandboxed } = {}) {
   scrubInstallEnv(process.env, createLogger());
   dataDir ??= resolveDataDir(process.env);
   let config;
   try {
-    config = loadRuntimeConfig({ dataDir });
+    config = loadRuntimeConfig({ dataDir, zylosDir });
   } catch (err) {
     createLogger().error(`cannot start: ${err.message}`);
     return startupExit(err);
@@ -338,6 +485,7 @@ export async function main({ dataDir, guard, pendingSetup = finishPendingSetup }
   }
   const logger = createLogger(config.log_level);
   if (!(await passesGuard({ dataDir, logger, guard }))) return EXIT_GUARDED;
+  markMissingDashboardKey({ dataDir, zylosDir, logger, sandboxed });
   await pendingSetup({ dataDir, logger });
 
   let runtime = null;
@@ -349,17 +497,19 @@ export async function main({ dataDir, guard, pendingSetup = finishPendingSetup }
   const abort = new AbortController();
   let finish;
   const done = new Promise((resolve) => { finish = resolve; });
-  const shutdown = async (signal) => {
+  const shutdown = async (signal, code = 0) => {
     if (stopping) return;
     stopping = true;
-    logger.info(`${signal} received, shutting down`);
+    logger.info(code === EXIT_GUARDED ? 'shutting down (standalone-client guard)' : `${signal} received, shutting down`);
+    process.off('SIGTERM', onTerm);
+    process.off('SIGINT', onInt);
     clearInterval(keepAlive);
     lockWait?.();
     abort.abort();
     await scheduler?.stop();
     runtime?.state.close();
     detachIpc();
-    finish(0);
+    finish(code);
   };
   const onTerm = () => shutdown('SIGTERM');
   const onInt = () => shutdown('SIGINT');
@@ -391,7 +541,11 @@ export async function main({ dataDir, guard, pendingSetup = finishPendingSetup }
     return done;
   }
   const commands = spool(dataDir);
-  scheduler = createScheduler(buildTasks(logger, runtime, commands, { pollNow: () => scheduler?.runNow('poll') }), { logger });
+  // Not awaited: shutdown waits for the running tasks, the guard task among them.
+  const guardCheck = runtimeGuard({
+    dataDir, logger, state: runtime.state, guard, pendingSetup, zylosDir, sandboxed, signal: abort.signal, onGuarded: () => { shutdown('guard', EXIT_GUARDED); },
+  });
+  scheduler = createScheduler(buildTasks(logger, runtime, commands, { pollNow: () => scheduler?.runNow('poll'), guardCheck }), { logger });
   scheduler.start();
   keepAlive = setInterval(() => { if (commands.pending()) scheduler.runNow('poll'); }, SPOOL_CHECK_MS);
   return done;

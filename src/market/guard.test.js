@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mode, tmpHome } from './test-support/helpers.js';
-import { GUARD_FILE, STANDALONE_DATA_REL, checkStandaloneGuard, describeGuard, guardFailure, readGuard, readGuardSkipped, recordGuard } from './guard.js';
+import { GUARD_FILE, STANDALONE_DATA_REL, YIELD_FILE, checkStandaloneGuard, describeGuard, guardFailure, readGuard, readGuardSkipped, recordGuard } from './guard.js';
 import { COMPONENT_NAME } from './config.js';
 
 function zylosDir({ components } = {}) {
@@ -22,8 +22,15 @@ test('a clean zylos install is not blocked', async () => {
   assert.deepEqual(pm2.calls, ['zylos-om-marketplace-client']);
 });
 
+// The standalone client's post-install writes <zylos>/components/om-marketplace-client/config.json.
+function withConfig(dir) {
+  fs.mkdirSync(path.join(dir, STANDALONE_DATA_REL), { recursive: true });
+  fs.writeFileSync(path.join(dir, STANDALONE_DATA_REL, 'config.json'), '{}');
+  return dir;
+}
+
 test('each sign of the standalone client blocks, with its own reason code', async () => {
-  const dir = zylosDir({ components: { [COMPONENT_NAME]: { version: '1.0.0' } } });
+  const dir = withConfig(zylosDir({ components: { [COMPONENT_NAME]: { version: '1.0.0' } } }));
   const seen = [];
   const r = await checkStandaloneGuard({
     zylosDir: dir,
@@ -38,6 +45,51 @@ test('each sign of the standalone client blocks, with its own reason code', asyn
   ]);
   assert.deepEqual(seen, [path.join(dir, STANDALONE_DATA_REL)]);
   assert.equal(describeGuard(r), 'standalone_installed, standalone_pm2_process (pm2 status stopped), standalone_lock_held (pid 4242)');
+});
+
+test('a shell left by a refused install (listed, no config.json, not running) is not the standalone client; config.json, a running pm2 process or a held lock is (cws-marketplace#166)', async () => {
+  const shell = zylosDir({ components: { [COMPONENT_NAME]: { version: '0.13.1' } } });
+  for (const status of [null, 'stopped', 'errored']) {
+    assert.deepEqual(await checkStandaloneGuard({ zylosDir: shell, pm2: pm2With(status), lockHolder: noLock }), { blocked: false, reasons: [], skipped: [] }, `pm2 ${status}`);
+  }
+  // pm2 cannot be asked: no config.json and no lock holder, so not present either.
+  const noPm2 = { async status() { throw new Error('no pm2'); } };
+  const unknown = await checkStandaloneGuard({ zylosDir: shell, pm2: noPm2, lockHolder: noLock });
+  assert.deepEqual(unknown, { blocked: false, reasons: [], skipped: [{ check: 'standalone_pm2_process', error: 'no pm2' }] });
+  // pm2 cannot be asked but a live process holds its lock: present.
+  const unknownLocked = await checkStandaloneGuard({ zylosDir: shell, pm2: noPm2, lockHolder: () => 66 });
+  assert.deepEqual(unknownLocked.reasons, [{ code: 'standalone_installed' }, { code: 'standalone_lock_held', detail: 'pid 66' }]);
+  assert.deepEqual(unknownLocked.skipped, [{ check: 'standalone_pm2_process', error: 'no pm2' }]);
+
+  const online = await checkStandaloneGuard({ zylosDir: shell, pm2: pm2With('online'), lockHolder: noLock });
+  assert.deepEqual(online.reasons, [{ code: 'standalone_installed' }, { code: 'standalone_pm2_process', detail: 'pm2 status online' }]);
+  const locked = await checkStandaloneGuard({ zylosDir: shell, pm2: pm2With(null), lockHolder: () => 77 });
+  assert.deepEqual(locked.reasons, [{ code: 'standalone_installed' }, { code: 'standalone_lock_held', detail: 'pid 77' }]);
+
+  withConfig(shell);
+  const configured = await checkStandaloneGuard({ zylosDir: shell, pm2: pm2With(null), lockHolder: noLock });
+  assert.deepEqual(configured, { blocked: true, reasons: [{ code: 'standalone_installed' }], skipped: [] });
+  assert.deepEqual((await checkStandaloneGuard({ zylosDir: shell, pm2: pm2With('stopped'), lockHolder: noLock })).reasons.map((r) => r.code), ['standalone_installed', 'standalone_pm2_process']);
+});
+
+const yielded = (over = {}) => JSON.stringify({ yielded_to: 'openmax-builtin', version: '0.13.1', at: '2026-12-16T00:00:00Z', reason: 'builtin_lock_held', ...over });
+
+test('an installed standalone client that yielded to the built-in module (yielded.json, not running) is not present; running, or with an invalid marker, it is (cws-marketplace#166)', async () => {
+  const dir = withConfig(zylosDir({ components: { [COMPONENT_NAME]: { version: '0.13.1' } } }));
+  const marker = path.join(dir, STANDALONE_DATA_REL, YIELD_FILE);
+  fs.writeFileSync(marker, yielded());
+  for (const status of ['stopped', 'errored', null]) {
+    assert.deepEqual(await checkStandaloneGuard({ zylosDir: dir, pm2: pm2With(status), lockHolder: noLock }), { blocked: false, reasons: [], skipped: [] }, `marker + pm2 ${status}`);
+  }
+  const online = await checkStandaloneGuard({ zylosDir: dir, pm2: pm2With('online'), lockHolder: noLock });
+  assert.deepEqual(online.reasons, [{ code: 'standalone_installed' }, { code: 'standalone_pm2_process', detail: 'pm2 status online' }]);
+  const locked = await checkStandaloneGuard({ zylosDir: dir, pm2: pm2With('stopped'), lockHolder: () => 88 });
+  assert.equal(locked.blocked, true, 'a live lock holder is the client running');
+  for (const bad of ['{', 'null', '"openmax-builtin"', '[]', yielded({ yielded_to: 'someone-else' }), JSON.stringify({ version: '0.13.1' })]) {
+    fs.writeFileSync(marker, bad);
+    const r = await checkStandaloneGuard({ zylosDir: dir, pm2: pm2With('stopped'), lockHolder: noLock });
+    assert.deepEqual(r.reasons.map((x) => x.code), ['standalone_installed', 'standalone_pm2_process'], `marker ${bad}`);
+  }
 });
 
 test('a pm2 failure skips that check instead of blocking', async () => {

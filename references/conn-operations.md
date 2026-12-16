@@ -12,7 +12,7 @@ A **Connection** is a third-party app or account — mail, chat, calendar, docs,
 2. **`conn.catalog {app}`** (or `conn.app_actions {applicationId}`) — the app's **action catalog**: every action it exposes, each carrying an `input_schema` (JSON Schema) that describes that action's parameters.
 3. **`conn.invoke {app, action, params}`** — run the chosen action with `params` shaped by its `input_schema`. The credential is handled for you; `conn.invoke` auto-routes by the connection's `credential_mode` (**`direct`** = local token + your own egress, **`proxy`**/Composio = server-side execute) — see "Two execution models" above.
 
-**A failed write: report it as-is, never retry with changed inputs.** When a `conn.invoke` that writes or sends (create, update, cancel, refund, ship, delete, send a message…) fails — an error, a non-2xx `status_code`, or a body that says the operation was refused — tell the user what the provider said, in plain words without changing its meaning, and ask how to proceed (a gate refusal follows "Gate errors" below: plain words, no codes). Do **not** retry it on your own with a different business choice the user did not make: no other reason code, amount, recipient, target record, option or action. A changed retry is a new operation the user never asked for. The specific fixes this file already prescribes for a named error still apply (e.g. `CONNECT_SHOP_NOT_AUTHORIZED` → a `cipher` from `get_authorized_shops`, passing only declared params, copying a file into the allowed directory, picking a `connectionId` after `needs_selection`): they correct how the request is addressed, not what it does. Retry the **identical** call only when the write certainly did not run: `sent: false`, a 429, or an error whose row in this file says to retry (e.g. `conn.clear_cache` and retry once). After a timeout, a 5xx or no response, the write may already have taken effect: check its result first (read it back) or ask the user, and retry only once you know it did not run. `confirmation_required` is not a failure to retry: run the write confirmation flow ([Connector Guardrails](conn-guardrails.md) → "Write confirmation"); a confirmed write that then fails stops its card (`card_stopped`), so anything further needs a new card. A failure that names a parameter or business rule is never a reason to retry the same call unchanged.
+**A failed write: report it as-is, never retry with changed inputs.** When a `conn.invoke` that writes or sends (create, update, cancel, refund, ship, delete, send a message…) fails — an error, a non-2xx `status_code`, or a body that says the operation was refused — tell the user what the provider said, in plain words without changing its meaning, and ask how to proceed (a gate refusal follows "Gate errors" below: plain words, no codes). Do **not** retry it on your own with a different business choice the user did not make: no other reason code, amount, recipient, target record, option or action. A changed retry is a new operation the user never asked for. The specific fixes this file already prescribes for a named error still apply (e.g. `CONNECT_SHOP_NOT_AUTHORIZED` → a `cipher` from `conn.shops` (TikTok Shop; `get_authorized_shops` only when `conn.shops` is not available), passing only declared params, copying a file into the allowed directory, picking a `connectionId` after `needs_selection`): they correct how the request is addressed, not what it does. Retry the **identical** call only when the write certainly did not run: `sent: false`, a 429, or an error whose row in this file says to retry (e.g. `conn.clear_cache` and retry once). After a timeout, a 5xx or no response, the write may already have taken effect: check its result first (read it back) or ask the user, and retry only once you know it did not run. `confirmation_required` is not a failure to retry: run the write confirmation flow ([Connector Guardrails](conn-guardrails.md) → "Write confirmation"); a confirmed write that then fails stops its card (`card_stopped`), so anything further needs a new card. A failure that names a parameter or business rule is never a reason to retry the same call unchanged.
 
 **Large catalogs (Composio connectors with hundreds of actions):** one discovery call returns only the first page (about 50 actions), so the action you need may simply not be in it. For such an app, **first search by keyword** with `conn.actions_search {applicationId, query}` (e.g. `"report"`, `"search"`, `"list"`, `"send"`), pick the action from the matches, then **`conn.action_describe {applicationId, action}`** for that one action to get its full `input_schema` (search/list entries are lightweight and their `input_schema` may be empty), then `conn.invoke` it with params shaped by that schema. Describe only the action you chose, not every match. When `conn.actions` / `conn.app_actions` / `conn.actions_search` return a `next_cursor`, more pages exist: pass it back unchanged as `cursor` to fetch the next page. See "Paging and search" below.
 
@@ -166,6 +166,31 @@ Get connection details: status, owner, application, scopes, expiry.
 ```bash
 node src/cli/conn.js conn.status '{"connectionId":"2b0e4f41-..."}'
 ```
+
+### conn.shops
+TikTok Shop connections only (TikTok Shop, TikTok Shop Affiliate and their
+Cross-Border versions): the shops this connection can use — the list saved
+when the merchant authorized it. Returns `{connectionId, count, shops[{id,
+name, region, seller_type, cipher}], note}`; never the token, and its
+request / response are not logged (unlike `conn.acquire`, which puts the
+token into your context). Does not write the credential cache.
+
+```bash
+node src/cli/conn.js conn.shops '{"connectionId":"2b0e4f41-..."}'
+```
+
+The connector's `get_authorized_shops` action reads TikTok live and can list
+more shops (e.g. every market of a cross-border seller); only the shops in
+`conn.shops` work with this connection, any other is refused with
+`CONNECT_SHOP_NOT_AUTHORIZED`. When the user asks which shops are authorized,
+answer from `conn.shops`, and mark a shop that only `get_authorized_shops`
+lists as not usable by this connection (it needs a new connection). Take the
+`cipher` from either list. `count: 0` means the connection has no saved shop
+list: every shop is refused — tell the user the `note` (a new connection with
+the same seller account). Errors: `connection_shops_not_available` (422) — the
+connection is not a TikTok Shop connection, or the platform does not send the
+list yet: fall back to `get_authorized_shops` and the refusal text;
+`connection_shops_invalid` (502) — report it, do not retry in a loop.
 
 ### conn.app_actions
 Discover the **app-keyed action catalog** for an application — every action the app exposes (each with its `input_schema`), **without needing an existing connection**. Unlike `conn.actions` (connection-scoped and gated on the connection-agent authorization boundary), this is capability metadata readable by any org member: use it to see what an app can do before a connection exists, or to build a per-application capability cache shared across that app's connections.
@@ -830,14 +855,13 @@ them except `signed_request_redirected` nothing was sent; the CLI error carries
 
 | `code` | status | What to do |
 |---|---|---|
-| `CONNECT_SHOP_NOT_AUTHORIZED` | 400 | The `shop_cipher` you passed is not a shop of this connection. Call the connector's `get_authorized_shops` action and pass one of its `cipher` values (a connection with several shops needs `shop_cipher` on shop actions; with one shop it is filled in for you). If the shop is missing, follow the server's text in the error (an active connection cannot be re-authorized: the user creates a new connection with the same seller account, grants it to this Agent, then disconnects the old one). |
+| `CONNECT_SHOP_NOT_AUTHORIZED` | 400 | The `shop_cipher` you passed is not a shop of this connection. Pass the `cipher` of a shop in `conn.shops {connectionId}` (the shops this connection can use; the error text also names them) — a shop that only the connector's `get_authorized_shops` lists does not work with this connection. If the user's shop is not among them, follow the server's text in the error (an active connection cannot be re-authorized: the user creates a new connection with the same seller account, grants it to this Agent, then disconnects the old one). |
 | `CONNECT_REQUEST_NOT_IN_CATALOG` | 400 | The request did not match the action (method, host, path, query params). Refresh the catalog (`conn.catalog {refresh:true}`), check the action with `conn.action_describe`, pass only declared params (no `_query` extras). |
 | `CONNECT_BODY_TOO_LARGE` | 400 | The body is over the signing limit; send less per call. |
 | `CONNECT_CLIENT_UPGRADE_REQUIRED` | 426 | The plugin is too old for this connection — the plugin must be upgraded. |
 | `CONNECT_SIGNING_NOT_ENABLED` | 422 | The local credential disagrees with the server: `conn.clear_cache` for that connection and retry once; report if it persists. |
 | `request_signing_unsupported_path` | 422 | `_download`, `request_spec` actions other than a single `multipart_form` or `media` upload, and the Meta page-token exchange are not supported on these connections yet. |
 | `request_signing_unsupported_auth` | 422 | The connection places its credential in the URL query, which cannot be combined with signing. Report it; do not retry. |
-| `request_signing_unsupported` | 501 | The server does not support signing yet (usually the platform is not upgraded yet). Tell the user; do not retry. |
 | `request_signing_expired` | 502 | The server returned an already-expired signature twice. This host's clock may be wrong; report it. |
 | `request_signing_invalid_response` | 502 | The server's signing answer was malformed. Report it; do not retry in a loop. |
 | `signed_request_redirected` | 502 | The request **was delivered** and the provider answered with a redirect (not followed for signed requests). Do **not** retry a write action — it may already have taken effect; check its result first. Report it. |
@@ -1083,7 +1107,6 @@ Errors (exit 1, JSON on stderr):
 | `file_not_regular` / `file_empty` | 400 | A directory/device, or a 0-byte file — pass a real file with content. |
 | `file_too_large` | 400 | Over 500MB — use a smaller file or a public https URL. |
 | `file_changed` | 409 | The file was replaced or shrank while being read — stop whatever changes it, then retry. |
-| `local_file_upload_unsupported` | 400 | This environment's server has no upload endpoint yet — pass a public direct https URL instead. |
 | `CONNECT_CONNECTION_NOT_FOUND` (or another server code) | 404 | The upload-slot call itself was refused — handle like the same error from execute. |
 | `CONNECT_FILE_UPLOAD_SLOT_UNAVAILABLE` | 503 | Upload temporarily unavailable on the server — retry later (not in a tight loop), or pass a public https URL. |
 | `CONNECT_FILE_UPLOAD_RATE_LIMITED` | 429 | Too many uploads for this connection / org — back off before trying again; do not retry in parallel. |
@@ -1368,13 +1391,20 @@ New `conn.invoke` params:
 ### The flow
 
 1. **Prepare.** Run
-   `conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang?}`.
-   `lang` (the requester's language: zh, en, id, vi, th, de, fr, nl, es, it,
-   pt-PT, pt-BR, pl, cs, hu, el, ja; region tags like en-US are accepted)
-   sets the card's fixed question, options and operator line. Without it:
-   the original card's language for `reconfirmOf`, else the requester's
-   interface language (cws-core member `locale`), else Chinese; an unknown
-   `lang` → the same fallback plus a `warning`. The answer `lang` says which
+   `conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang}`.
+   `lang` (zh, en, id, vi, th, de, fr, nl, es, it, pt-PT, pt-BR, pl, cs, hu,
+   el, ja; region tags like en-US are accepted) is the language of the
+   requester's message that asked for this write — not their interface
+   language, not earlier messages — and sets the card's fixed question,
+   options and operator line. It is **required** for a new card (and for an
+   external-IM prepare, below): without it (or blank) → 400 `lang_required`,
+   no card, no stored params, no record (an English request once got a
+   Chinese card because `lang` was left out and the interface language was
+   Chinese). Write the card's title and body, the cancel reply and the
+   receipt in the same language. With `reconfirmOf` it may be left out: the
+   original card's language is kept (a `lang` passed with it wins). An unknown `lang` → the original card's
+   language, else the requester's interface language (cws-core member
+   `locale`), else Chinese, plus a `warning`. The answer `lang` says which
    was used. The gate decides by the chosen option (the first one
    confirms), never by its wording.
    `requesterMemberId` is required when any action needs confirmation
@@ -1571,7 +1601,10 @@ confirmation, and a call with `conversationId` refuses an external
 confirmation (`external_in_workspace`).
 
 1. **Prepare** with
-   `conn.confirm_prepare {actions, requesterMemberId, external:{channel, endpoint}}`,
+   `conn.confirm_prepare {actions, requesterMemberId, lang, external:{channel, endpoint}}`
+   (`lang` is required here as for a card: the language of the requester's
+   message that asked for this write, without it → `lang_required`, no
+   record; ask for the confirmation, reply and receipt in that language),
    where `channel` / `endpoint` are the two arguments of this request's
    `reply via` command, **verbatim** (e.g. `lark` and
    `oc_…|type:p2p|msg:…`). `requesterMemberId` is the requester's IM id.
@@ -1805,6 +1838,7 @@ agent's **local cleanup is identical** (unindex + delete the cached credential).
 | POST | `/connect/connections/{id}/files/upload-slot` | conn.invoke (proxy: upload slot for a local-path file param) |
 | GET | `/connect/applications/{id}/actions/{action}` | conn.invoke (proxy: the action's `input_schema` for file params, cached 6h / failure 5 min) |
 | GET | `/conversations/{id}` | conn.invoke (personal-connector group guard: conversation type — guard currently off, not called) |
+| POST | `/connect/connections/{id}/credential` | conn.shops (same Acquire; only `url_placeholders.authorized_shops` is returned) |
 | GET | `/connect/connections/{id}` | conn.status |
 | GET | `/connect/connections/{id}/actions` | conn.actions (optional `?cursor=&limit=`) |
 | GET | `/connect/applications/{id}/actions` | conn.app_actions / conn.catalog |

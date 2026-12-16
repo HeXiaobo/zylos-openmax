@@ -180,8 +180,6 @@ export function shardLayout(dataDir, displayDataDir = dataDir) {
   return { parts, items };
 }
 
-export const shardPlan = (dataDir) => shardLayout(dataDir).parts;
-
 // D/injected.json, written by the first shard at every session start: {at, items: [{adoption_id, rendered_sha256}]},
 // the templates that session was given. The client reads it to confirm that a template write reached a session.
 export const MARKER_FILE = 'injected.json';

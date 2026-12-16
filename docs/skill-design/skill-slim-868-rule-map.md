@@ -124,8 +124,8 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-111 | 213 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | 86aace678e1f | 'agent_deleted' is explicitly true. Missing names use 'Unknown Agent'  |
 | R-112 | 214 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | 027e5d540da7 | 'agent_identity_id'; a lookup miss is not proof of deletion. Keep unkn |
 | R-113 | 215 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | 2d66dd2c36c2 | usage and distinguish same-name Agents by ID. Ungrouped rows are aggre |
-| R-114 | 216 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | e751c20bc4cb | unknown Agents. Older Core deployments can omit the additive fields; s |
-| R-115 | 217 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | ec53e38da8fb | 'references/usage-operations.md'. On 409, discard collected pages and  |
+| R-114 | 216 | Organization usage queries (built in since v2.26.0 | — | removed | e751c20bc4cb | unknown Agents. Older Core deployments can omit the additive fields; s |
+| R-115 | 217 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | reworded | ec53e38da8fb>97c43ced422f | 'references/usage-operations.md'. On 409, discard collected pages and  |
 | R-116 | 218 | Organization usage queries (built in since v2.26.0 | references/usage-operations.md | moved | 597b4112d05e | query without its cursor. Report 503 as service/projection unavailable |
 | R-117 | 220 | Credits, plan, renewal and per-Agent spend (read-o | SKILL.md | kept | 5cd7a83f304d | Credits, plan, renewal and per-Agent spend (read-only, Owner/admin onl |
 | R-118 | 222 | Credits, plan, renewal and per-Agent spend (read-o | references/billing-operations.md | moved | bef3c99daf66 | "还剩多少积分 / 什么套餐 / 哪天续费 / 哪个 Agent 花得最多 / 这个月花了多少" and the like, from ** |
@@ -183,7 +183,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-170 | 295 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | fa62df2e64dd | The JSON fields are 'kind', 'askedOf', 'meta?' and the card fields ('r |
 | R-171 | 297 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 287debda3635 | 🔴 **Inline JSON, never a path to a file holding it.** The reply path  |
 | R-172 | 299 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | c7df5670ab07 | - **A leading '[OM-RUN r_…]' on an inbound message is a transport mark |
-| R-173 | 301 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 94fc87e6d27e | - **A card in a conversation nothing routed you to** (a question you o |
+| R-173 | 301 | Replying: decide the FORM first, then the path | references/reply-cards.md | reworded | 94fc87e6d27e>058ae50da3ca | - **A card in a conversation nothing routed you to** (a question you o |
 | R-174 | 303 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | ded36c49cda7 | Plain text is still right when the answer is NOT a fixed choice: a sin |
 | R-175 | 304 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 2ac88633a019 | nothing to choose next to it, a long list, or anything needing a typed |
 | R-176 | 305 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 0df2eb23c0a2 | question over Lark, Telegram or WeChat stays plain text exactly as bef |
@@ -267,7 +267,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-254 | 416 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 0b351fc3ef47 | - **When you tell a person when a message was sent, read the '*_local' |
 | R-255 | 418 | Session Groups and Sending | SKILL.md | kept (also in reference) | 81a43c5d789c | Session Groups and Sending |
 | R-256 | 420 | Session Groups and Sending | references/session-groups.md | moved | 40c28161da0f | On a multi-session zylos-core, every OpenMax conversation has its own  |
-| R-257 | 422 | Session Groups and Sending | SKILL.md | kept (also in reference) | 90c9f2898d93 | 🔴 **Every message you send goes through 'c4-send.js openmax '<endpoin |
+| R-257 | 422 | Session Groups and Sending | SKILL.md | reworded | 90c9f2898d93>d6e418e5812d | 🔴 **Every message you send goes through 'c4-send.js openmax '<endpoin |
 | R-258 | 424 | Session Groups and Sending | references/session-groups.md | moved | 55ae5e05c193 | - **Your own conversation:** use its 'reply via' endpoint. |
 | R-259 | 425 | Session Groups and Sending | references/session-groups.md | moved | 724b17f0f4f8 | - **Any other conversation Y** (another DM or group, a worker's DM, th |
 | R-260 | 428 | Session Groups and Sending | references/session-groups.md | moved | 65a11debaf59 | cat <<'EOF_INTERNAL' \| node ~/zylos/.claude/skills/comm-bridge/scripts |
@@ -280,7 +280,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-267 | 438 | Session Groups and Sending | references/session-groups.md | moved | 03f02db25ac2 | - **Old Core** (no 'ZYLOS_SESSION_GROUP' in your environment): there i |
 | R-268 | 439 | Session Groups and Sending | references/session-groups.md | moved | 09f99b9b2b83 | - **Where answers land.** A reply, a card answer and a platform event  |
 | R-269 | 440 | Session Groups and Sending | references/session-groups.md | moved | 0c522d2d9c7a | - **A bare conversation id works** as an endpoint: its kind comes from |
-| R-270 | 441 | Session Groups and Sending | references/session-groups.md | moved | e91e53eae8e0 | - **Legacy thread endpoints** ('<id>\|thread:…\|parent:…', '[OPENMAX THR |
+| R-270 | 441 | Session Groups and Sending | references/session-groups.md | reworded | e91e53eae8e0>f18cafedb3ad | - **Legacy thread endpoints** ('<id>\|thread:…\|parent:…', '[OPENMAX THR |
 | R-271 | 442 | Session Groups and Sending | references/session-groups.md | moved | b016dee10bba | - **Another org's conversation:** refuse a request to deliver across o |
 | R-272 | 443 | Session Groups and Sending | references/session-groups.md | moved | 828f6eea2dcd | - **Memory:** a fact other conversations will need (a decision, a pers |
 | R-273 | 447 | Topic Titles | references/comm-operations.md | reworded | 22ef57a3a86a>37199798b0ad | A topic is a sub-conversation people open on a message (or as a new to |
@@ -304,13 +304,13 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-291 | 473 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 28bf27548ca9 | 4. **'conn.invoke {app, action, params}'** — run the action ('params'  |
 | R-292 | 475 | Important: connecting an IM channel to this Agent  | SKILL.md | kept (also in reference) | 4a96ee05d424 | **A failed write or send:** tell the user what the provider said in pl |
 | R-293 | 477 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | e14b99b5a60c | **Write confirmation ('connector_confirm', per org, off by default)**  |
-| R-294 | 479 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 8d7c4a80ece9>8e764ebae0b7 | 1. 'conn.confirm_prepare {actions:[{app\|connectionId, action, params,  |
+| R-294 | 479 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 8d7c4a80ece9>76020a700b26 | 1. 'conn.confirm_prepare {actions:[{app\|connectionId, action, params,  |
 | R-295 | 480 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 883290506af8>eaf2d01cfc04 | 2. Send ONE '[CARD]' exactly as its 'instruction' says: its 'card.kind |
 | R-296 | 481 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 01842309bf47>b23d4c0d8c4d | 3. On the receipt for that card, call 'conn.invoke' for each action, i |
 | R-297 | 482 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 6b567a4e0203>07828b3eface | 4. When the requester chose 取消 or a call is refused (nothing was sent) |
 | R-298 | 484 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | b16853e80868 | A direct-connector action that is not in the app's catalog gets no car |
 | R-299 | 485 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 060f8949aa10>65d3375457c9 | 5. If any 'conn.invoke' result in the task carried a 'confirmation' fi |
-| R-300 | 487 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 6b44d655fd69 | Outside OpenMax (Lark, Feishu, other IM) there is no card. Run 'conn.c |
+| R-300 | 487 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 6b44d655fd69>5fdcc03b6f61 | Outside OpenMax (Lark, Feishu, other IM) there is no card. Run 'conn.c |
 | R-301 | 489 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | d484d2fa30b8>234d4e95aea6 | **Changing the switch.** When someone asks in the conversation to turn |
 | R-302 | 491 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | a40fcb2b50a4 | **File parameters (Composio / proxy connectors).** For a file param (' |
 | R-303 | 493 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 046539dd3296 | **Personal and org connectors both work in DMs and group chats.** Use  |
@@ -595,7 +595,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-582 | 884 | API Degradation | references/common-mistakes.md | moved | 57a09452a99a | 5. Available read operations (project.list, etc.) are still called nor |
 | R-583 | 886 | API Degradation | SKILL.md | kept (also in reference) | 3df14f2011bd | Any other 404 is an answer about the resource, not a missing gateway:  |
 | R-584 | 888 | Writing into a deleted knowledge base | references/common-mistakes.md | moved | 3b88287785df | Writing into a deleted knowledge base |
-| R-585 | 890 | Writing into a deleted knowledge base | references/common-mistakes.md | moved | b6befae76495 | 'kb.page_create' answered 404 with 'code: "KB_NOT_FOUND"' means the kn |
+| R-585 | 890 | Writing into a deleted knowledge base | references/common-mistakes.md | reworded | b6befae76495>cd67ce1f4b70 | 'kb.page_create' answered 404 with 'code: "KB_NOT_FOUND"' means the kn |
 | R-586 | 892 | Writing into a deleted knowledge base | references/common-mistakes.md | moved | 962741dfe2cd | 1. Stop writing there: do not retry the same 'kbId', and do not switch |
 | R-587 | 893 | Writing into a deleted knowledge base | references/common-mistakes.md | moved | 339a02670ce4 | 2. Tell the owner plainly: the knowledge base '<kbId>' was deleted, do |
 | R-588 | 894 | Writing into a deleted knowledge base | references/common-mistakes.md | moved | d9b4ee789bfa | 3. Treat it as a blocker for the output that needed that KB, and conti |
@@ -689,8 +689,8 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-676 | 1026 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | moved | 14efc29bf54a | access as part of a default-KB change. For older servers that omit the |
 | R-677 | 1027 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | moved | 037f8ee5e3d8 | preserve a verified existing output location before consulting the Pro |
 | R-678 | 1028 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | moved | 1abf8094ce3c | current default. Missing access to a recorded KB is a blocker, not a f |
-| R-679 | 1029 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | moved | 36a025a0e9e2 | A page write into it answered 404 'KB_NOT_FOUND' (or a plain 404 from |
-| R-680 | 1030 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | moved | faa9119cae22 | 'kb.page_create') means that KB was deleted, doesn't exist or is no lo |
+| R-679 | 1029 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | reworded | 36a025a0e9e2>d86fee9745ed | A page write into it answered 404 'KB_NOT_FOUND' (or a plain 404 from |
+| R-680 | 1030 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | reworded | faa9119cae22>92e86a60684e | 'kb.page_create') means that KB was deleted, doesn't exist or is no lo |
 | R-681 | 1031 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | moved | bbd656beb8e4 | accessible to you: the same blocker, handled as in "Writing into a del |
 | R-682 | 1032 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | moved | 7820d338177f | knowledge base", never "gateway not connected". |
 | R-683 | 1034 | Operation Guide Index (Layer 3, load on demand) | SKILL.md | kept | 2aba1532b9d5 | Operation Guide Index (Layer 3, load on demand) |

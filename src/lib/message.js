@@ -1,5 +1,5 @@
 /**
- * Message format helpers per DESIGN.md §3.4 and §3.5.
+ * Message format helpers.
  *
  * Endpoint format (C4 routing key / `reply via` target):
  *   <conversationId>[|type:<dm|group|sub>][|reply:<messageId>][|msg:<sourceMessageId>]
@@ -14,9 +14,10 @@
  * send.js routes purely off the conversation id plus the reply suffix.
  * `parseEndpoint` still accepts the legacy `[OPENMAX DM|GROUP]/<id>...` (or
  * older `[COCO TYPE]/`) prefix, whose type is not trusted. Legacy thread
- * endpoints (`|thread:…|parent:…`, `[OPENMAX THREAD]/`) are no longer produced:
- * for one release (2.35.x) they are parsed, their thread part is ignored and
- * flagged as `legacyThread`, and the message goes to the leading conversation.
+ * endpoints (`|thread:…|parent:…`, `[OPENMAX THREAD]/`) are no longer produced
+ * and are deprecated (a later release refuses them): they are parsed, their
+ * thread part is ignored and flagged as `legacyThread`, and the message goes
+ * to the leading conversation.
 
  * Inbound C4 text format (tag on its own line; the attributed utterance lives
  * inside <current-message> for parity with other C4 channels):
@@ -76,8 +77,8 @@ export function newClientMsgId() {
  * it becomes `sourceMessageId` and changes no routing. Unknown keys are
  * ignored. A legacy thread form (`thread:` / `parent:` segments, or the
  * `[OPENMAX THREAD]/` prefix) sets `legacyThread: true` and its thread / parent
- * values are dropped: the platform no longer has threads (2.35.x compatibility;
- * refused from 2.36.0).
+ * values are dropped: the platform no longer has threads (deprecated; a later
+ * release refuses them).
  *
  * @param {string} endpoint
  * @returns {{conversationId:string, endpointType?:string, parentConversationId?:string,
@@ -556,25 +557,6 @@ export function looksLikeMarkdown(text) {
          /\[[^\]]+\]\([^)]+\)/.test(text) ||
          /\*\*\S/.test(text) ||
          /`[^`]+`/.test(text);
-}
-
-/**
- * MEDIA prefix detection for outbound messages.
- * Matches `[MEDIA:image]/path/to/file` or `[MEDIA:file]/path/to/doc.pdf`.
- *
- * @deprecated Use `parseMediaMessage` (src/lib/media-message.js), which
- * scripts/send.js uses: it also reads the `[MENTIONS]` line and refuses a
- * malformed message. Kept only for existing callers / tests.
- */
-export function parseMediaPrefix(message) {
-  // First line after the tag is the file path (may contain spaces); anything
-  // after the first newline is an optional caption that travels with the media
-  // message (cws-fe puts it in content.body.text). Path-only messages (no
-  // newline) keep working unchanged.
-  const m = /^\[MEDIA:(image|file)\]([^\n]*)(?:\n([\s\S]*))?$/.exec(message || '');
-  if (!m) return null;
-  const caption = m[3] != null ? m[3].trim() : '';
-  return { kind: m[1], localPath: m[2].trim(), caption: caption || undefined };
 }
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
