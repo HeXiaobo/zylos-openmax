@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.43.0] - 2026-12-16
+
+### Summary
+
+- **Sends work again on Core 1.0.0–1.0.5 and 1.1.0-beta.1–6; Marketplace template shards work again on Core older than 1.1.0 (#484, #485; #433).** 2.42.0 broke both.
+- **`conn.shops` (#480):** the shops a TikTok Shop connection can use, without the token.
+- **Market module (#482, #472):** notices a standalone om-marketplace-client that appears while it runs and retries a deferred setup with backoff; a revoked market skill is uninstalled and stops working in the running session. Publish om-marketplace-client 0.13.1 only after this release.
+- **Skills used (#471):** a skill's script or file used by a path relative to the shell's directory counts as a use.
+- **Connector write confirmation (#469; OPENM-1668):** a re-confirmation card repeats the original card's content; options carry keys.
+- **CLI (#476, #477):** `[rpc]` log lines go to stderr; help is no longer cut off when stdout is a pipe.
+- **Cleanup (#478):** compatibility branches and unused code removed.
+
 ### Added
 
 - **`conn.shops {connectionId}`: the shops a TikTok Shop connection can use, without the token (INT acceptance 12-14, observation 2).** A TikTok Shop connection (TikTok Shop, TikTok Shop Affiliate and their Cross-Border versions) only accepts the shops saved when the merchant authorized it, but the connector's `get_authorized_shops` reads TikTok live and can list more (a single-shop MY cross-border connection listed SG, GB and MY, and the Agent called all three authorized). cws-connect now hands the saved list out on Acquire as the `authorized_shops` placeholder; `conn.shops` calls Acquire and returns only `{connectionId, count, shops[{id, name, region, seller_type, cipher}], note}` (no token, no other credential or placeholder field; the credential cache is not written). An empty list says a new connection is needed; a connection without the placeholder (not TikTok Shop, or an older cws-connect) answers 422 `connection_shops_not_available`, a malformed one 502 `connection_shops_invalid`. Its Acquire runs with the `[rpc]` body hidden (`sensitiveBody`), so the log never prints the token or, on another connection kind, e.g. an MCP connection's server headers / env. A refused TikTok Shop cipher (`CONNECT_SHOP_NOT_AUTHORIZED`, scheme `tiktok_shop_v2`) now tells the Agent to pick the shop from `conn.shops` (`get_authorized_shops` only when `conn.shops` is not available); other schemes keep their wording. `references/conn-operations.md` documents it (also the write-failure rule and the `CONNECT_SHOP_NOT_AUTHORIZED` row; the refusal text from cws-connect also names the usable shops). SKILL.md is unchanged.
