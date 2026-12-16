@@ -7,7 +7,7 @@ import path from 'node:path';
 import { ROOT, tmpHome } from './test-support/helpers.js';
 import {
   INJECT_MAX_TOKENS, SHARD_BUDGET, SHARD_HEADER_RESERVE, declaration, declarationsReady, estimateTokens,
-  parseRole, readSlots, roleLines, shardName, shardsDir, staleDeclaration, writeSlots,
+  parseRole, readSlots, roleLines, shardName, shardsDir, writeSlots,
 } from './shards.js';
 import {
   DATA_LABEL, DATA_LINE, GROUP_MARKER_DIR, MARKER_FILE, PRIORITY_LINE, composeParts, emitSlot, groupMarkerFile, readGroupMarker, readGroupMarkers,
@@ -375,11 +375,15 @@ test('an unreadable host Core, or an older Core in a sandbox, does not register 
   }
 });
 
+// A child process that resolves the instance root (emitSlot reads <zylos>/.zylos/config.json) gets a temp HOME and
+// ZYLOS_DIR, never this machine's ~/zylos.
+const isolated = () => { const home = tmpHome(); return { HOME: home, ZYLOS_DIR: path.join(home, 'zylos') }; };
+
 // Stands in for Core's hook sync: turns the declarations into slot hooks of the active runtime.
 const fakeSync = (calls) => (z) => { calls.push(z); writeSlotHooks(z); };
 const readDecl = (z, n) => JSON.parse(fs.readFileSync(path.join(shardsDir(z), `${shardName(n)}.json`), 'utf8'));
 
-test('Core before 1.1.0 (not sandboxed): the four shards.d declarations name session-start-N.js and the hook sync runs (#433)', () => {
+test('Core before 1.1.0 (not sandboxed): the four shards.d declarations name the emit-only market-template-N.js and the hook sync runs (#433)', () => {
   for (const version of ['0.9.6', '1.0.5', '1.1.0-beta.6']) {
     const z = zylos({ version });
     const env = { PATH: '' };
@@ -389,10 +393,12 @@ test('Core before 1.1.0 (not sandboxed): the four shards.d declarations name ses
     assert.equal(installShards({ env, zylosDir: z, sandboxed: false, log: (l) => logs.push(l), error: (l) => assert.fail(l), sync: fakeSync(calls) }), true, version);
     assert.deepEqual(calls, [z]);
     for (const n of [1, 2, 3, 4]) {
-      assert.deepEqual(readDecl(z, n), { name: shardName(n), order: 60 + n, emitter: `skills/openmax/src/market/shards/session-start-${n}.js`, budget: { maxChars: 10000, maxTokens: 2200 } });
+      assert.deepEqual(readDecl(z, n), { name: shardName(n), order: 60 + n, emitter: `skills/openmax/src/market/shards/market-template-${n}.js`, budget: { maxChars: 10000, maxTokens: 2200 } });
       assert.ok(fs.existsSync(path.join(z, '.claude', readDecl(z, n).emitter)), 'the emitter resolves in the installed skill');
     }
     assert.match(logs.join('\n'), new RegExp(`for Core ${version.replaceAll('.', '\\.')}`));
+    // Only the 1.1.0 betas need the owner's approval of each shards.d shard.
+    assert.equal(logs.some((l) => l.includes('zylos sandbox hooks approve openmax session_start:market-template-4 <digest> all')), version.startsWith('1.1.0-'), version);
     assert.equal(declarationsReady(z, { env, sandboxed: false }), true);
     // Run again: nothing to write and the hooks are present, so no hook sync.
     assert.equal(installShards({ env, zylosDir: z, sandboxed: false, log: () => {}, error: (l) => assert.fail(l), sync: fakeSync(calls) }), true);
@@ -400,21 +406,20 @@ test('Core before 1.1.0 (not sandboxed): the four shards.d declarations name ses
   }
 });
 
-test('Core before 1.1.0: a stale declaration from before 2.42.0 (market-template-N.js, now missing) is rewritten in place (#433)', () => {
+test('Core before 1.1.0: declarations left by openmax 2.41.0 or older are already valid and are kept as they are (#433)', () => {
   const z = zylos({ version: '0.9.6', hooks: true });
   const dir = shardsDir(z);
   fs.mkdirSync(dir, { recursive: true });
-  for (const n of [1, 2, 3, 4]) fs.writeFileSync(path.join(dir, `${shardName(n)}.json`), JSON.stringify(staleDeclaration(n)));
+  // Byte for byte what 2.41.0 wrote on a real host.
+  for (const n of [1, 2, 3, 4]) {
+    fs.writeFileSync(path.join(dir, `${shardName(n)}.json`), `{"name":"market-template-${n}","order":6${n},"emitter":"skills/openmax/src/market/shards/market-template-${n}.js","budget":{"maxChars":10000,"maxTokens":2200}}`);
+  }
   fs.writeFileSync(path.join(dir, 'other-component.json'), '{"name":"other","order":10,"emitter":"skills/other/emit.js"}');
-  assert.equal(fs.existsSync(path.join(z, '.claude', staleDeclaration(1).emitter)), false, 'the stale emitter file is gone');
+  const before = fs.readdirSync(dir).map((f) => fs.statSync(path.join(dir, f)).mtimeMs);
   const env = { PATH: '' };
-  assert.equal(declarationsReady(z, { env, sandboxed: false }), false);
-  const calls = [];
-  assert.equal(installShards({ env, zylosDir: z, sandboxed: false, log: () => {}, error: (l) => assert.fail(l), sync: fakeSync(calls) }), true);
-  for (const n of [1, 2, 3, 4]) assert.deepEqual(readDecl(z, n), declaration(n));
-  assert.equal(calls.length, 1, 'a rewritten declaration re-runs the hook sync');
-  assert.equal(fs.readFileSync(path.join(dir, 'other-component.json'), 'utf8'), '{"name":"other","order":10,"emitter":"skills/other/emit.js"}');
-  assert.equal(declarationsReady(z, { env, sandboxed: false }), true);
+  assert.equal(declarationsReady(z, { env, sandboxed: false }), true, 'its emitter resolves in this package');
+  assert.equal(installShards({ env, zylosDir: z, sandboxed: false, log: () => assert.fail('nothing to write'), error: (l) => assert.fail(l), sync: () => assert.fail('no sync') }), true);
+  assert.deepEqual(fs.readdirSync(dir).map((f) => fs.statSync(path.join(dir, f)).mtimeMs), before);
 });
 
 test('Core before 1.1.0: not ready while a slot hook is missing; a failed sync fails the setup', () => {
@@ -435,28 +440,28 @@ test('Core before 1.1.0: not ready while a slot hook is missing; a failed sync f
   assert.equal(declarationsReady(z, { env, sandboxed: false }), true);
 });
 
-test('Core 1.1.0+: both our current and our pre-2.42.0 declarations are removed and no hook sync runs (#433)', () => {
+test('Core 1.1.0+: our shards.d declarations are removed and no hook sync runs (#433)', () => {
   for (const version of ['1.1.0', '1.1.2']) {
     const z = zylos({ version });
     const dir = shardsDir(z);
     fs.mkdirSync(dir, { recursive: true });
-    for (const n of [1, 2]) fs.writeFileSync(path.join(dir, `${shardName(n)}.json`), JSON.stringify(declaration(n)));
-    for (const n of [3, 4]) fs.writeFileSync(path.join(dir, `${shardName(n)}.json`), JSON.stringify(staleDeclaration(n)));
+    for (const n of [1, 2, 3, 4]) fs.writeFileSync(path.join(dir, `${shardName(n)}.json`), JSON.stringify(declaration(n)));
     assert.equal(installShards({ env: { PATH: '' }, zylosDir: z, sandboxed: false, log: () => {}, error: (l) => assert.fail(l), sync: () => assert.fail('no sync') }), true);
     assert.deepEqual(fs.readdirSync(dir), []);
   }
 });
 
-test('session-start-N.js imported by Core 0.9.x: emit(payload) returns the shard and the import neither reads stdin nor writes stdout (#433)', () => {
+test('market-template-N.js imported by Core 0.9.x/1.0.x: emit(payload) returns the shard and the import neither reads stdin nor writes stdout (#433)', () => {
   const d = slotted('legacy template\n');
-  // Like Core 0.9.6's shard-registry emitComponentShard: import the emitter, call module.emit ?? module.default.
+  // Like Core 0.9.6 / 1.0.5 shard-registry emitComponentShard: import the emitter, call module.emit ?? module.default.
   const script = `const m = await import(process.env.EMITTER); const emit = m.emit ?? m.default;
     if (typeof emit !== 'function') throw new Error('exports no emit() function');
     process.stderr.write(JSON.stringify({ text: await emit({ session_id: 's', source: 'startup' }) }));`;
   for (const n of [1, 2]) {
     // stdin stays open (never ended): an import that read it would hang until the timeout.
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      env: { OM_MARKETPLACE_CLIENT_HOME: d, PATH: '', EMITTER: path.join(ROOT, 'shards', `session-start-${n}.js`) }, encoding: 'utf8', timeout: 10_000, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...isolated(), OM_MARKETPLACE_CLIENT_HOME: d, PATH: '', EMITTER: path.join(ROOT, 'shards', `${shardName(n)}.js`) },
+      encoding: 'utf8', timeout: 10_000, stdio: ['pipe', 'pipe', 'pipe'],
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stdout, '', 'nothing written to the orchestrator stdout');
@@ -464,6 +469,28 @@ test('session-start-N.js imported by Core 0.9.x: emit(payload) returns the shard
     assert.equal(text, n === 1 ? `${PRIORITY_LINE}\nTemplate files are under ${path.join(d, 'templates', ID)}/\n\nlegacy template\n` : '');
   }
   assert.ok(fs.existsSync(path.join(d, MARKER_FILE)), 'shard 1 records injected.json on the legacy path');
+});
+
+test('market-template-N.js under Core 1.1\'s legacy runner (hook-entry.mjs: argv set to the emitter, packet read by the runner) prints one packet (#433 P3-1)', () => {
+  const d = slotted('runner template\n');
+  // cli/lib/sandbox/hook-entry.mjs at zylos-core v1.1.2, legacy branch.
+  const runner = `import fs from 'node:fs'; import { pathToFileURL } from 'node:url';
+    const script = process.env.EMITTER; process.argv = [process.execPath, script];
+    const module = await import(pathToFileURL(script).href);
+    const { context } = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const emit = module.emit ?? module.default;
+    const text = await emit(context);
+    process.stdout.write(JSON.stringify({ version: 1, text: text ?? '' }));`;
+  const input = JSON.stringify({ version: 1, hook_event_name: 'SessionStart', hook_id: shardName(1), context: { component: 'openmax', session_group: 'origin', session_id: 'sess' } });
+  const run = (file) => spawnSync(process.execPath, ['--input-type=module', '-e', runner], {
+    input, env: { ...isolated(), OM_MARKETPLACE_CLIENT_HOME: d, PATH: '', EMITTER: path.join(ROOT, 'shards', file) }, encoding: 'utf8', timeout: 10_000,
+  });
+  const r = run(`${shardName(1)}.js`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { version: 1, text: `${PRIORITY_LINE}\nTemplate files are under ${path.join(d, 'templates', ID)}/\n\nrunner template\n` });
+  assert.equal(JSON.parse(fs.readFileSync(groupMarkerFile(d, 'origin'), 'utf8')).session_id, 'sess', 'the packet context names the session group');
+  // The SKILL.md script entry is not an emitter: under the same runner it fails (why shards.d never names it).
+  assert.notEqual(run('session-start-1.js').status, 0);
 });
 
 test('sandbox setup works without host files and reports all four approvals', () => {

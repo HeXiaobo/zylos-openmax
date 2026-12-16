@@ -197,6 +197,9 @@ export async function teardownMarket({
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Run by hand (e.g. after a Core upgrade): also align SKILL.md with the installed Core first.
+  const { alignSkillManifest } = await import('../../src/market/skill-manifest.js');
+  alignSkillManifest();
   const r = await setupMarket();
   process.exit(r === 'failed' || r === 'incomplete' ? 1 : 0);
 }
