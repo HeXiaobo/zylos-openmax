@@ -304,7 +304,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-291 | 473 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | 28bf27548ca9 | 4. **'conn.invoke {app, action, params}'** — run the action ('params'  |
 | R-292 | 475 | Important: connecting an IM channel to this Agent  | SKILL.md | kept (also in reference) | 4a96ee05d424 | **A failed write or send:** tell the user what the provider said in pl |
 | R-293 | 477 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | moved | e14b99b5a60c | **Write confirmation ('connector_confirm', per org, off by default)**  |
-| R-294 | 479 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 8d7c4a80ece9>8e764ebae0b7 | 1. 'conn.confirm_prepare {actions:[{app\|connectionId, action, params,  |
+| R-294 | 479 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 8d7c4a80ece9>76020a700b26 | 1. 'conn.confirm_prepare {actions:[{app\|connectionId, action, params,  |
 | R-295 | 480 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 883290506af8>eaf2d01cfc04 | 2. Send ONE '[CARD]' exactly as its 'instruction' says: its 'card.kind |
 | R-296 | 481 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 01842309bf47>b23d4c0d8c4d | 3. On the receipt for that card, call 'conn.invoke' for each action, i |
 | R-297 | 482 | Important: connecting an IM channel to this Agent  | references/conn-guardrails.md | reworded | 6b567a4e0203>07828b3eface | 4. When the requester chose 取消 or a call is refused (nothing was sent) |
