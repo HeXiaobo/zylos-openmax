@@ -131,9 +131,11 @@ export async function setupMarket({
       return 'guarded';
     }
     // installShards and provisionDashboardKey report a failure by their result, not by throwing. A deferred setup is
-    // cleared only when both worked, so the module tries it again at its next start.
+    // cleared only when both worked, so the module tries it again at its next start. 'core_too_old' counts as not
+    // worked: it is also the result when `zylos --version` cannot be read (cws-marketplace #174).
     const shardsOk = shards({ env, zylosDir, log, error }) !== false;
-    const keyOk = (await dashboardKey({ env, zylosDir, dataDir, log, error })) !== 'failed';
+    const key = await dashboardKey({ env, zylosDir, dataDir, log, error });
+    const keyOk = key !== 'failed' && key !== 'core_too_old';
     if (!shardsOk || !keyOk) return 'incomplete';
     clearSetupPending(dataDir);
     return 'done';

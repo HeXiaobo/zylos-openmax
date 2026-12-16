@@ -173,3 +173,21 @@ test('a key setup that keeps failing follows the existing retry window: a restar
   writeKey(h.dataDir, KEY);
   assert.equal(mark(h), false);
 });
+
+test('a Core version the service cannot read (no `zylos` on its PATH) keeps the key setup in the retry window (cws-marketplace #174)', { timeout: 30_000 }, async () => {
+  const h = upgradedHost();
+  const { env } = withKeyTools(h);
+  const noZylos = { ...env, PATH: path.join(tmpHome(), 'empty-bin') };
+  const logger = memLogger();
+  assert.equal(mark(h), true);
+  assert.equal(await finishPendingSetup({ dataDir: h.dataDir, logger, env: noZylos, now: () => T0 }), 'incomplete');
+  assert.equal(h.read().attempts, 1);
+  assert.equal(h.read().next_attempt_at, new Date(T0 + MIN).toISOString());
+  assert.ok(logger.lines.some(([, m]) => /version unknown/.test(m)), JSON.stringify(logger.lines));
+  assert.equal(await finishPendingSetup({ dataDir: h.dataDir, logger, env: noZylos, retry: true, now: () => T0 + MIN }), 'incomplete');
+  assert.equal(h.read().attempts, 2);
+  // Once `zylos` is found the next retry issues the key.
+  assert.equal(await finishPendingSetup({ dataDir: h.dataDir, logger, env, retry: true, now: () => T0 + 3 * MIN }), 'done');
+  assert.equal(readKey(h.dataDir)?.key, KEY);
+  assert.equal(fs.existsSync(h.file), false);
+});
