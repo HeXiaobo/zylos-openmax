@@ -288,7 +288,7 @@ export function recordPendingQuestion(record, { file = PENDING_QUESTIONS_PATH, p
   withPendingLock(file, () => {
     const records = readAll(file)
       .filter((r) => String(r.cardMessageId) !== String(cardMessageId));
-    records.push({ ...record, cardMessageId: String(cardMessageId) });
+    records.push({ ...record, askedOf: lowercaseMemberIds(record.askedOf), cardMessageId: String(cardMessageId) });
     const asked = Date.parse(askedAt);
     const clock = Number.isNaN(asked) ? Date.now() : asked;
     const kept = trimPendingQuestions(records, PENDING_QUESTIONS_MAX, clock);
@@ -361,6 +361,18 @@ export function isAnswerAuthorized(record, actorMemberId) {
   if (!actorMemberId) return false;
   const want = String(actorMemberId);
   return askedOfList(record).some((id) => id === want);
+}
+
+const MEMBER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Member ids are stored lowercased, the form the platform sends back as the
+// answering member and the form a choice card sends as asked_of, so an id the
+// Agent wrote in uppercase still matches its owner's answer (and every other
+// reader of the record: the connector gate, the repeat-card window). Anything
+// else is kept as written.
+function lowercaseMemberIds(askedOf) {
+  const lower = (id) => (typeof id === 'string' && MEMBER_ID_RE.test(id) ? id.toLowerCase() : id);
+  return Array.isArray(askedOf) ? askedOf.map(lower) : lower(askedOf);
 }
 
 /** `askedOf` as a list of non-empty id strings, whichever shape was stored. */
