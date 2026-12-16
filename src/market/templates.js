@@ -282,7 +282,7 @@ export function createTemplates({
   }
 
   function hooksMissing(it, body) {
-    const msg = 'template slot hooks require Core 1.1.0 or later; verify the Core version before adopting the template again';
+    const msg = 'template slot hooks are not in place: Core 1.1.0 or later declares them from openmax, an older Core (not sandboxed) needs openmax\'s shards.d declarations and their hooks (run `node hooks/lib/market-setup.js` in the openmax skill directory); then adopt the template again';
     if (state.setAlert('template_hooks_missing', msg)) logger.warn(msg);
     logger.warn(`template intent ${it.id} reported as inject_unavailable: the slot hooks are missing`);
     return { ...body, status: 'failed', error_code: 'CLIENT_INTERNAL', error_message: 'inject_unavailable', rendered_sha256: it.bundle_sha256 };
