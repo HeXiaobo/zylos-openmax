@@ -395,7 +395,8 @@ export function createTemplates({
     else if (closedFailed && res.error_code !== 'INSTALL_TIMEOUT') revoke(r.adoption_id, 'market closed the write as failed');
     else if (wrote && !closedFailed) await activate(r);
     else if (res && r.body.kind === 'uninstall' && r.body.status === 'succeeded' && r.activation?.removed) {
-      activation?.recordRemove({ adoptionId: r.adoption_id, at: r.activation.slot_at });
+      // The uninstall comes from the user, like every write order (see activate): the session is asked for on the quick path.
+      activation?.recordRemove({ adoptionId: r.adoption_id, at: r.activation.slot_at, userInitiated: true });
     }
     state.update('template_reports', {}, (d) => { delete d[requestId]; });
     setIntent(r.intent_id, null);

@@ -175,6 +175,17 @@ test('a write, removal or starter message while the session mode cannot be read 
   assert.equal(await a.tick(), 'confirmed');
 });
 
+test('a removal the user ordered while the session mode cannot be read keeps the quick path once it is recorded', async (t) => {
+  const f = await harness(t);
+  let mode = null;
+  const a = f.make(undefined, { mode: () => mode });
+  assert.equal(a.recordRemove({ adoptionId: A1, at: new Date(f.clock.t).toISOString(), userInitiated: true }), 'deferred');
+  mode = 'legacy';
+  f.status({ idle_seconds: 30 });
+  assert.equal(await a.tick(), 'requested');
+  assert.equal(f.pending().user, true);
+});
+
 test('on zylos-core 1.x a check raises the Dashboard credential alert while the Dashboard cannot be used; never on the legacy path', async (t) => {
   const f = await harness(t);
   let mode = 'multi';
@@ -1392,8 +1403,10 @@ test('remove then hire: the change written after an unconfirmed request is asked
   f.marker([{ adoption_id: A1, rendered_sha256: S1 }]);
   f.advance(1000);
   f.adopt(A1, S1, 'removed');
-  a.recordRemove({ adoptionId: A1, at: new Date(f.clock.t).toISOString() });
-  assert.deepEqual(await f.twoTicks(a), ['sampled', 'requested']);
+  a.recordRemove({ adoptionId: A1, at: new Date(f.clock.t).toISOString(), userInitiated: true });
+  // The user's removal takes the quick path: asked for at once on an Agent idle 30 s.
+  f.status({ idle_seconds: 30 });
+  assert.equal(await a.tick(), 'requested');
   // Delivered at the next check; hired two minutes later, and no session follows the removal's request.
   f.advance(ACTIVATION_CHECK_MS);
   f.status();
@@ -1681,6 +1694,25 @@ test('update: the automatic budget used up does not block a quick request, and a
   userWritten(f, a);
   f.status({ idle_seconds: 30 });
   assert.equal(await a.tick(), 'requested');
+  const doc = f.state.read('activation', null);
+  assert.deepEqual([doc.requests.length, doc.update_requests.length], [DAILY_REQUESTS, 1]);
+});
+
+test('remove: a removal the user ordered is asked for at once when the automatic budget (cooldown and daily cap) is used up', async (t) => {
+  const f = await harness(t);
+  f.advance(12 * 60 * 60 * 1000);
+  const a = f.make();
+  f.adopt(A1, S1);
+  f.marker([{ adoption_id: A1, rendered_sha256: S1 }]);
+  f.advance(1000);
+  // The last automatic request a second ago (cooldown runs) and the day's DAILY_REQUESTS all used.
+  const used = Array.from({ length: DAILY_REQUESTS }, (_, i) => new Date(f.clock.t - i * 1000).toISOString());
+  f.state.update('activation', {}, (d) => ({ ...d, requests: used }));
+  f.adopt(A1, S1, 'removed');
+  a.recordRemove({ adoptionId: A1, at: new Date(f.clock.t).toISOString(), userInitiated: true });
+  f.status({ idle_seconds: 30 });
+  assert.equal(await a.tick(), 'requested');
+  assert.equal(f.controls.length, 1);
   const doc = f.state.read('activation', null);
   assert.deepEqual([doc.requests.length, doc.update_requests.length], [DAILY_REQUESTS, 1]);
 });

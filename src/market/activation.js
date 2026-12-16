@@ -826,16 +826,19 @@ export function createActivation({
       return 'pending';
     },
     // A template uninstall that took the adoption out of its slot: it must be gone from the next session.
-    recordRemove({ adoptionId, at }) {
+    // userInitiated: the user ordered the uninstall (as for recordWrite, the quick requests on update_requests).
+    recordRemove({ adoptionId, at, userInitiated = false }) {
       const m = mode();
-      if (m === null) return defer('removal', { adoptionId, at });
+      if (m === null) return defer('removal', { adoptionId, at, userInitiated });
       if (usesSessionGroups(m)) return groups.recordRemove({ adoptionId, at });
       if (!isCanonicalUuid(adoptionId)) return undefined;
       merge(adoptionId, at, (q) => {
         if (q.removed.includes(adoptionId) && Date.parse(at) <= Date.parse(q.written_at)) return;
         q.targets = q.targets.filter((x) => x.adoption_id !== adoptionId);
         q.removed = [...q.removed.filter((x) => x !== adoptionId), adoptionId];
+        if (userInitiated) q.user = true;
       });
+      logger.info(`activation: template removal of adoption ${adoptionId} recorded; a new session is asked for once the Agent is idle`);
     },
     // A market skill was turned off or uninstalled (also on its revocation) at `at`: the running session still lists it,
     // so a new session is asked for once the Agent is idle (see skillsStep; on zylos-core 1.x each running session group
