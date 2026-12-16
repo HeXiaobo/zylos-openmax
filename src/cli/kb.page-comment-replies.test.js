@@ -96,7 +96,7 @@ test('kb.page_comment_reply posts {body} to .../comments/{comment_id}/replies an
   assert.equal(requests[0].auth, 'Bearer kb-test-token');
   assert.deepEqual(result(out.stdout), serverReply());
   // The reply text stays out of the [rpc] lines, request and answer.
-  const rpc = out.stdout.split('\n').filter(line => line.startsWith('[rpc]'));
+  const rpc = out.stderr.split('\n').filter(line => line.startsWith('[rpc]'));
   assert.equal(rpc.length, 2);
   assert.match(rpc[0], /"body":"\[REDACTED\]"/);
   assert.match(rpc[1], /"body":"\[REDACTED\]"/);
@@ -109,7 +109,7 @@ test('kb.page_comment_edit patches {body} on .../comments/{id} and prints the ed
   assert.equal(out.code, 0, out.stderr);
   assert.deepEqual(requests.map(r => [r.method, r.url, r.body]), [['PATCH', REPLY_URL, { body: '已改成同口径（第 6 版）。' }]]);
   assert.deepEqual(result(out.stdout), serverEdited());
-  for (const line of out.stdout.split('\n').filter(l => l.startsWith('[rpc]'))) assert.doesNotMatch(line, /同口径/);
+  for (const line of out.stderr.split('\n').filter(l => l.startsWith('[rpc]'))) assert.doesNotMatch(line, /同口径/);
 });
 
 test('kb.page_comment_edit: a top-level comment prints comment_id null; replyId names the reply and wins over commentId', async t => {

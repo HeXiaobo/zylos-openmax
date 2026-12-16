@@ -990,7 +990,7 @@ export async function resolveCredential({ orgId, connectionId, cached }, { acqui
 //  Audit logging (O6) — URL + params only, secrets redacted, short.
 // ---------------------------------------------------------------------------
 
-// Mirrors client.js's RPC logging surfaces: stdout gated by COCO_RPC_LOG,
+// Mirrors client.js's RPC logging surfaces: stderr gated by COCO_RPC_LOG,
 // file append gated by COCO_RPC_LOG_FILE. Tagged [conn.direct] for grep.
 function defaultAudit(line) {
   if (process.env.COCO_RPC_LOG !== '0') console.error(line);
