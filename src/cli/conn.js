@@ -2007,6 +2007,16 @@ async function runConfirmPrepare() {
   // the original card's, else the requester's interface language (cws-core
   // member `locale`, Workspace only), else Chinese, the wording before.
   if (params.lang !== undefined && typeof params.lang !== 'string') throw bad('lang must be a language tag string such as "en", "de" or "pt-BR"');
+  // A new card must name its language (TikTok obs-2 R4: an English request got
+  // a Chinese card when `lang` was left out and the requester's interface
+  // language was Chinese; the same request with `lang` got an English one).
+  // A re-confirmation keeps the original card's language.
+  if (metaActions.length && !original && (params.lang === undefined || !String(params.lang).trim())) {
+    throw Object.assign(
+      bad('lang is required: pass the language of the requester\'s message that asked for this write (e.g. "en" for an English request, "zh" for a Chinese one) — not their interface language or earlier messages; write the card title, body and every later reply and receipt in that same language'),
+      { code: 'lang_required', actions: out },
+    );
+  }
   // External IM: the requester is an IM id, not a Workspace member, so /members would 404; the chat sender name is used below.
   const profile = metaActions.length && !ext ? await memberProfile(orgId, requester) : { name: null, locale: null };
   // Only a recognized language is recorded on the card (meta.lang); without
@@ -2954,7 +2964,7 @@ Capability cache (runtime/connect/)
                                                                  #   {external:true,id,by,at,text} with id from conn.confirm_prepare
                                                                  #   external — never in a Workspace conversation)
                                                                  #   + requesterMemberId; else 403 code/reason/hint, nothing sent
-  conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang?, external?:{channel, endpoint}}
+  conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang, external?:{channel, endpoint}}
                                                                  # effect + params digest per action → meta.actions for the confirmation card
                                                                  #   (external: no card; a prepared record id for the external-IM confirmation)
                                                                  #   card: params stored locally by digest (≤64 KB each, else PARAMS_TOO_LARGE, no card)

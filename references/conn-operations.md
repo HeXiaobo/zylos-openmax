@@ -1391,13 +1391,19 @@ New `conn.invoke` params:
 ### The flow
 
 1. **Prepare.** Run
-   `conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang?}`.
-   `lang` (the requester's language: zh, en, id, vi, th, de, fr, nl, es, it,
-   pt-PT, pt-BR, pl, cs, hu, el, ja; region tags like en-US are accepted)
-   sets the card's fixed question, options and operator line. Without it:
-   the original card's language for `reconfirmOf`, else the requester's
-   interface language (cws-core member `locale`), else Chinese; an unknown
-   `lang` → the same fallback plus a `warning`. The answer `lang` says which
+   `conn.confirm_prepare {actions:[{app|connectionId, action, params?, summary}], requesterMemberId, lang}`.
+   `lang` (zh, en, id, vi, th, de, fr, nl, es, it, pt-PT, pt-BR, pl, cs, hu,
+   el, ja; region tags like en-US are accepted) is the language of the
+   requester's message that asked for this write — not their interface
+   language, not earlier messages — and sets the card's fixed question,
+   options and operator line. It is **required** for a new card: without it
+   (or blank) → 400 `lang_required`, no card (an English request once got a
+   Chinese card because `lang` was left out and the interface language was
+   Chinese). Write the card's title and body, the cancel reply and the
+   receipt in the same language. With `reconfirmOf` it may be left out: the
+   original card's language is kept. An unknown `lang` → the original card's
+   language, else the requester's interface language (cws-core member
+   `locale`), else Chinese, plus a `warning`. The answer `lang` says which
    was used. The gate decides by the chosen option (the first one
    confirms), never by its wording.
    `requesterMemberId` is required when any action needs confirmation

@@ -74,7 +74,15 @@ async function withServer(fn, { executeStatus = 200, routes = {} } = {}) {
   }
 }
 
+// conn.confirm_prepare requires `lang` for a new card (TikTok obs-2 R4); the
+// tests that are not about the language pass the old default (zh) unless they
+// set one, or opt out with NO_LANG to test the refusal.
+const NO_LANG = Symbol('no-lang');
 function runConn(home, command, params, apiUrl = 'http://127.0.0.1:1') {
+  if (command === 'conn.confirm_prepare' && params && typeof params === 'object') {
+    if (params[NO_LANG]) params = { ...params };
+    else if (params.lang === undefined && params.reconfirmOf === undefined) params = { ...params, lang: 'zh' };
+  }
   return new Promise((resolve) => {
     const env = { ...process.env, HOME: home, ZYLOS_DIR: path.join(home, 'zylos'), COCO_API_URL: apiUrl, COCO_AUTH_TOKEN: 'test-token', COCO_RPC_LOG: '0' };
     delete env.OPENMAX_CONN_EFFECT_LOG;
@@ -742,14 +750,14 @@ test('lang: an English card (question, options, operator line) confirms / cancel
     const reDe = JSON.parse((await runConn(home, 'conn.confirm_prepare', { reconfirmOf: 'm-en-old', lang: 'de' }, url)).stdout);
     assert.deepEqual(reDe.card.fields[0].options, [{ key: 'proceed', label: 'Fortfahren' }, { key: 'cancel', label: 'Abbrechen' }]);
 
-    // No lang → the Chinese card exactly as before; an unknown lang → Chinese plus a warning.
-    const zh = await prepare({});
+    // lang zh → the Chinese card as before (now recorded in meta.lang); an unknown lang → Chinese plus a warning.
+    const zh = await prepare({ lang: 'zh' });
     assert.equal(zh.lang, 'zh');
     assert.equal(zh.card.fields[0].label, '是否执行以上操作？');
     assert.deepEqual(zh.card.fields[0].options, [{ key: 'confirm', label: '确认执行' }, { key: 'cancel', label: '取消' }]);
     assert.match(zh.card.summary, /^操作人：/);
     assert.deepEqual(zh.card.meta, zh.meta);
-    assert.equal(zh.card.meta.lang, undefined, 'no lang → no meta.lang, the card as before');
+    assert.equal(zh.card.meta.lang, 'zh');
     const xx = await prepare({ lang: 'tlh' });
     assert.deepEqual(xx.card.fields[0].options, [{ key: 'confirm', label: '确认执行' }, { key: 'cancel', label: '取消' }]);
     assert.match(xx.warning, /lang "tlh" is not one of/);
@@ -760,11 +768,20 @@ test('lang: an English card (question, options, operator line) confirms / cancel
   });
 });
 
-test('lang: without lang the requester\'s interface language (member locale) is used; lang overrides it', async () => {
+test('lang: a new card without lang is refused (lang_required), whatever the interface language; an unknown lang falls back to the member locale; lang overrides it', async () => {
   const home = setupHome({ confirm: ALL_ON });
   const actions = [{ connectionId: 'c-gs', action: WRITE.action, params: WRITE.params, summary: 'x' }];
   await withServer(async (url) => {
-    const de = JSON.parse((await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions }, url)).stdout);
+    for (const lang of [undefined, '', '  ']) {
+      const r = await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions, ...(lang === undefined ? { [NO_LANG]: true } : { lang }) }, url);
+      assert.notEqual(r.code, 0);
+      const err = lastJsonLine(r.stderr);
+      assert.equal(err.code, 'lang_required');
+      assert.match(err.error, /language of the requester's message/);
+      assert.equal(r.stdout, '');
+    }
+    const de = JSON.parse((await runConn(home, 'conn.confirm_prepare', { requesterMemberId: 'u-req', actions, lang: 'tlh' }, url)).stdout);
+    assert.match(de.warning, /not one of/);
     assert.equal(de.lang, 'de');
     assert.deepEqual(de.card.fields[0].options, [{ key: 'confirm', label: 'Ausführen' }, { key: 'cancel', label: 'Abbrechen' }]);
     assert.equal(de.operator.line, 'Ausgeführt von: Lena');
