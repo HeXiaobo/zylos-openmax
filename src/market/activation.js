@@ -72,7 +72,8 @@ export const STUCK_ALERT = 'template_activation_stuck';
 export const PENDING_ALERT = 'template_activation_pending_24h';
 export const NEW_SESSION_TEXT = 'Agent Market templates were updated and the market client has verified, from the injected template hashes, '
   + 'that the current session does not match them. Start a new session now with the new-session skill. Do not check whether one is needed.';
-export const SKILLS_SESSION_TEXT = 'An Agent Market skill of this Agent was turned off, uninstalled or revoked, and the current session still lists it. '
+export const SKILLS_SESSION_TEXT = 'An Agent Market skill of this Agent was turned off or uninstalled (by the user, or because the market revoked it), '
+  + 'and the current session still lists it. '
   + 'Start a new session now with the new-session skill. Do not check whether one is needed.';
 export const CONTROL_TIMEOUT_MS = 15_000;
 // The control queue gives up a request not delivered (or left running) after this; passed as its ack deadline. With
@@ -836,9 +837,9 @@ export function createActivation({
         q.removed = [...q.removed.filter((x) => x !== adoptionId), adoptionId];
       });
     },
-    // A market skill was turned off, uninstalled or revoked at `at`: the running session still lists it, so a new session is
-    // asked for once the Agent is idle (see skillsStep; on zylos-core 1.x each running session group is restarted once
-    // idle). Changes before the next check share one record, and so one session. Never throws.
+    // A market skill was turned off or uninstalled (also on its revocation) at `at`: the running session still lists it,
+    // so a new session is asked for once the Agent is idle (see skillsStep; on zylos-core 1.x each running session group
+    // is restarted once idle). Changes before the next check share one record, and so one session. Never throws.
     recordSkillChange({ at = iso() } = {}) {
       const t = Number.isFinite(Date.parse(at)) ? new Date(Date.parse(at)).toISOString() : iso();
       try {
@@ -859,7 +860,7 @@ export function createActivation({
           fresh = true;
         });
         if (fresh) state.clearAlert(SKILLS_STUCK_ALERT);
-        logger.info('activation: a market skill was turned off, uninstalled or revoked; a new session is asked for once the Agent is idle');
+        logger.info('activation: a market skill was turned off or uninstalled (or revoked); a new session is asked for once the Agent is idle');
         return 'pending';
       } catch (err) {
         logger.warn(`activation: market skill change not recorded (${err.message}); the skill stays listed until the next session`);

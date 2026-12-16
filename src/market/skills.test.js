@@ -40,7 +40,7 @@ test('upgrade lands the higher version, keeps the old one in the rollback area, 
   assert.deepEqual(fs.readdirSync(path.join(h.dataDir, 'rollback', 'demo-skill')), ['2']);
 });
 
-test('upgrade monotonicity: not higher is refused; a lower version is allowed only when the installed one is revoked', async (t) => {
+test('upgrade monotonicity: not higher is refused; a lower version installs once the installed one is revoked (and uninstalled)', async (t) => {
   const { h, s } = await installed(t, { versions: { 1: skillPackage(), 2: v2() } });
   await h.queue(['upgrade', 2]);
   await s.runRound();
@@ -52,7 +52,8 @@ test('upgrade monotonicity: not higher is refused; a lower version is allowed on
   await h.queue(['upgrade', 1]);
   assert.deepEqual(await s.runRound(), ['succeeded']);
   assert.equal(h.marker().version_no, 1);
-  assert.deepEqual(quarantined(h), { [`2-${VID(2)}`]: 2 });
+  assert.deepEqual(quarantined(h), {});
+  assert.deepEqual(h.sent(':uninstall').map((r) => r.json.reason), ['revoked']);
 });
 
 test('C-02 201 with a bad shape is reported as CLIENT_INTERNAL', async (t) => {

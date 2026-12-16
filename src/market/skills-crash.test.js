@@ -115,8 +115,8 @@ test('a version revoked while the process was down after landing is reported VER
   assert.equal(h.marker().version_no, 1);
   const rec = h.state.read('installs', {})[SKILL];
   assert.deepEqual([rec.version_no, rec.state], [1, 'enabled']);
-  const q = path.join(h.dataDir, 'quarantine', 'market--demo-skill');
-  assert.deepEqual(fs.readdirSync(q), [`2-${VID(2)}`]);
+  // The revoked landed copy is discarded, not quarantined.
+  assert.equal(fs.existsSync(path.join(h.dataDir, 'quarantine', 'market--demo-skill')), false);
 });
 
 // rmSync that deletes the marker first and then dies, like a recursive delete killed part way.

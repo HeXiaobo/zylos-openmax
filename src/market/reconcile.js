@@ -116,16 +116,6 @@ export function dropUrgentActivated(state, adoptionId) {
   });
 }
 
-// The urgent revoked_disabled entry of a skill record just revoked; null when the record lacks a usable version id.
-export function revokedEntry(skillId, rec) {
-  if (!isCanonicalUuid(skillId) || !isCanonicalUuid(rec?.skill_version_id)) return null;
-  return {
-    key: `revoked_disabled:${skillId}:${rec.skill_version_id}`,
-    org_id: rec.org_id,
-    item: { kind: 'revoked_disabled', skill_id: skillId, ...local(rec) },
-  };
-}
-
 // Skill discrepancies between C-12 of orgId and the local scan; returns the items and the skills that match.
 export function compareSkills(listed, scan, orgId) {
   const items = [];

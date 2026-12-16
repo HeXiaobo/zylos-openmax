@@ -493,3 +493,31 @@ test('the runtime wires a skill turned off to the activation: a new session is a
   const rec = rt.state.read('activation', null).skills;
   assert.deepEqual([rec.request_count, rec.requested_at], [0, null]);
 });
+
+test('the runtime uninstalls a revoked enabled skill and wires it to the activation: a new session is asked for at the next check', async (t) => {
+  const { fake } = await marketHarness(t);
+  const logger = { debug() {}, info() {}, warn() {}, error() {} };
+  const config = { bff_url: fake.url, api_key: FAKE_KEY, org_id: ORG, member_id: AGENT, orgs: { [ORG]: { member_id: AGENT } } };
+  const dataDir = path.join(tmpHome(), 'd');
+  const zylosDir = path.join(tmpHome(), 'zylos');
+  const skillsDir = path.join(zylosDir, '.claude', 'skills');
+  const skillId = '0190f0f0-0000-7000-8000-000000000001';
+  const dir = path.join(skillsDir, 'market--demo');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '.market-managed'), JSON.stringify({ skill_id: skillId }));
+  const rt = createRuntime({ config, dataDir, logger, skillsDir, zylosDir });
+  t.after(() => rt.state.close());
+  rt.state.write('installs', { [skillId]: { org_id: ORG, slug: 'demo', state: 'enabled', version_no: 1, skill_version_id: skillId, package_sha256: 'a'.repeat(64) } });
+  rt.state.write('revoked', { skill_version_id: [skillId] });
+  await revocationEnforcer({ skills: rt.skills, templates: () => null })();
+  assert.equal(fs.existsSync(dir), false);
+  assert.deepEqual(rt.state.read('installs', {}), {});
+  const [rid] = rt.state.outbox.list();
+  assert.deepEqual(rt.state.outbox.get(rid), { kind: 'uninstall', org_id: ORG, intent_id: null, skill_id: skillId, body: { request_id: rid, reason: 'revoked' } });
+  const rec = rt.state.read('activation', null).skills;
+  assert.deepEqual([rec.request_count, rec.requested_at], [0, null]);
+  // Applied again: nothing more.
+  await revocationEnforcer({ skills: rt.skills, templates: () => null })();
+  assert.deepEqual(rt.state.outbox.list(), [rid]);
+  assert.deepEqual(rt.state.read('activation', null).skills, rec);
+});
