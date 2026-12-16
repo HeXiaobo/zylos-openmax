@@ -1,21 +1,24 @@
-// Verifies the opt-in `quietOnSuccess` stdout-suppression added for the
+// Verifies the opt-in `quietOnSuccess` console-suppression added for the
 // high-frequency periodic reporters (runtime-metrics / online-report):
-//   - quietOnSuccess:true + 2xx  → NO console.log for the → / ← lines
+//   - quietOnSuccess:true + 2xx  → NO console.error for the → / ← lines
 //   - quietOnSuccess:true + >=400 → STILL logs (via console.warn)
-//   - default (no flag) + 2xx    → logs exactly as before
-// The file sink (COCO_RPC_LOG_FILE) is intentionally left unset so it stays
-// inert and only stdout behavior is exercised here.
+//   - default (no flag) + 2xx    → logs → and ← via console.error
+// [rpc] lines go to stderr only; console.log (stdout, the CLI result) never
+// gets one (#474). The file sink (COCO_RPC_LOG_FILE) is intentionally left
+// unset so it stays inert and only console behavior is exercised here.
 
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { getForOrg, putForOrg, postForOrg, setApiKey, setBaseUrl, setHeaders } from './client.js';
 
-// Isolate stdout logging: keep RPC stdout on, file sink off.
+// Isolate console logging: keep RPC console logging on, file sink off.
 const savedEnv = {};
 let logs;
 let warns;
+let stdout;
 let origLog;
 let origWarn;
+let origError;
 let origFetch;
 
 function fakeResponse(status, bodyObj) {
@@ -39,9 +42,12 @@ beforeEach(() => {
 
   logs = [];
   warns = [];
+  stdout = [];
   origLog = console.log;
   origWarn = console.warn;
-  console.log = (...a) => logs.push(a.join(' '));
+  origError = console.error;
+  console.log = (...a) => stdout.push(a.join(' '));
+  console.error = (...a) => logs.push(a.join(' '));
   console.warn = (...a) => warns.push(a.join(' '));
 
   origFetch = globalThis.fetch;
@@ -50,6 +56,7 @@ beforeEach(() => {
 afterEach(() => {
   console.log = origLog;
   console.warn = origWarn;
+  console.error = origError;
   globalThis.fetch = origFetch;
   setApiKey(null);
   setBaseUrl(null);
@@ -58,13 +65,14 @@ afterEach(() => {
   else process.env.COCO_RPC_LOG = savedEnv.RPC_LOG;
   if (savedEnv.RPC_LOG_FILE === undefined) delete process.env.COCO_RPC_LOG_FILE;
   else process.env.COCO_RPC_LOG_FILE = savedEnv.RPC_LOG_FILE;
+  assert.equal(stdout.filter((l) => l.includes('[rpc]')).length, 0, `no [rpc] line on stdout, got: ${JSON.stringify(stdout)}`);
 });
 
-test('quietOnSuccess + 2xx: no stdout for → / ← rpc lines', async () => {
+test('quietOnSuccess + 2xx: no console line for → / ← rpc lines', async () => {
   globalThis.fetch = async () => fakeResponse(200, { data: { ok: true }, request_id: 'r1' });
   await putForOrg('org-1', '/api/v1/agents/m-1/runtime-metrics', { v: 1 }, { quietOnSuccess: true });
   const rpcLogs = logs.filter((l) => l.includes('[rpc]'));
-  assert.equal(rpcLogs.length, 0, `expected no [rpc] stdout, got: ${JSON.stringify(rpcLogs)}`);
+  assert.equal(rpcLogs.length, 0, `expected no [rpc] console line, got: ${JSON.stringify(rpcLogs)}`);
   const rpcWarns = warns.filter((l) => l.includes('[rpc]'));
   assert.equal(rpcWarns.length, 0);
 });
@@ -78,17 +86,17 @@ test('quietOnSuccess + >=400: error STILL logs via console.warn', async () => {
   // The response line must surface as a warning even under quietOnSuccess.
   const respWarn = warns.filter((l) => l.includes('[rpc] ←') && l.includes('resp 500'));
   assert.equal(respWarn.length, 1, `expected the 500 response to warn, got: ${JSON.stringify(warns)}`);
-  // And it must NOT have been printed to console.log.
+  // And it must NOT have been printed to console.error as well.
   assert.equal(logs.filter((l) => l.includes('[rpc]')).length, 0);
 });
 
-test('default (no flag) + 2xx: logs → and ← as before', async () => {
+test('default (no flag) + 2xx: logs → and ← to stderr', async () => {
   globalThis.fetch = async () => fakeResponse(200, { data: { ok: true }, request_id: 'r1' });
   await postForOrg('org-1', '/api/v1/agents/m-1/online-report', undefined);
   const reqLog = logs.filter((l) => l.includes('[rpc] →'));
   const respLog = logs.filter((l) => l.includes('[rpc] ←') && l.includes('resp 200'));
-  assert.equal(reqLog.length, 1, `expected the request line on stdout, got: ${JSON.stringify(logs)}`);
-  assert.equal(respLog.length, 1, `expected the response line on stdout, got: ${JSON.stringify(logs)}`);
+  assert.equal(reqLog.length, 1, `expected the request line on stderr, got: ${JSON.stringify(logs)}`);
+  assert.equal(respLog.length, 1, `expected the response line on stderr, got: ${JSON.stringify(logs)}`);
 });
 
 test('postForOrg forwards quietOnSuccess: 2xx suppressed', async () => {
@@ -97,7 +105,7 @@ test('postForOrg forwards quietOnSuccess: 2xx suppressed', async () => {
   assert.equal(logs.filter((l) => l.includes('[rpc]')).length, 0);
 });
 
-test('quietStatuses: a listed error status is not printed to stdout; others still warn', async () => {
+test('quietStatuses: a listed error status is not printed; others still warn', async () => {
   globalThis.fetch = async () => fakeResponse(404, { error: { detail: 'not found' } });
   await assert.rejects(
     () => getForOrg('org-1', '/api/v1/agents/m-1/market-client', undefined, { quietOnSuccess: true, quietStatuses: [404] }),

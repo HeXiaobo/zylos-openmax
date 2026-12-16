@@ -13,11 +13,29 @@ import { verifiedLockHolder, writeJsonAtomic } from './state.js';
 //   standalone_pm2_process   pm2 knows the app zylos-om-marketplace-client (any status)
 //   standalone_lock_held     a live process holds the standalone client's state lock
 //   guard_check_failed       the check itself threw; treated as blocked (fail-closed), see guardFailure
+//
+// Two states of om-marketplace-client 0.13.1 are not the standalone client (cws-marketplace#166), as long as no pm2
+// process of it may be running (only stopped or errored, or none) and no live process holds its state lock:
+//   - a shell: its post-install refuses to install next to openmax's built-in Market client and exits before it writes
+//     <zylos>/components/om-marketplace-client/config.json, but zylos may still list the component;
+//   - yielded: an installed client that found the built-in module's lock held exits 78 and leaves YIELD_FILE
+//     ({"yielded_to": "openmax-builtin", version, at, reason}) next to its config.json; it removes it when it starts
+//     normally. An unreadable marker, or one naming anything else, does not count.
+// Then standalone_installed and a stopped pm2 process are not reasons. A running pm2 process or a held lock always
+// blocks, with every reason found.
 export const GUARD_FILE = 'guard.json';
 export const STANDALONE_DATA_REL = path.join('components', COMPONENT_NAME);
+export const YIELD_FILE = 'yielded.json';
+// pm2 statuses of an app that is not running.
+const PM2_NOT_RUNNING = new Set(['stopped', 'errored']);
 
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+function yieldedToBuiltin(dataDir) {
+  const data = readJson(path.join(dataDir, YIELD_FILE));
+  return Boolean(data && typeof data === 'object' && data.yielded_to === 'openmax-builtin');
 }
 
 function listedInComponents(zylosDir) {
@@ -36,16 +54,20 @@ export async function checkStandaloneGuard({
   const reasons = [];
   const skipped = [];
   if (listedInComponents(zylosDir)) reasons.push({ code: 'standalone_installed' });
+  let running = false;
   if (fs.existsSync(path.join(zylosDir, '.zylos'))) {
     try {
       const status = await pm2.status(SERVICE_NAME);
       if (status !== null) reasons.push({ code: 'standalone_pm2_process', detail: `pm2 status ${status}` });
+      running = status !== null && !PM2_NOT_RUNNING.has(status);
     } catch (err) {
       skipped.push({ check: 'standalone_pm2_process', error: String(err?.message || err) });
     }
   }
-  const pid = lockHolder(path.join(zylosDir, STANDALONE_DATA_REL));
+  const dataDir = path.join(zylosDir, STANDALONE_DATA_REL);
+  const pid = lockHolder(dataDir);
   if (pid) reasons.push({ code: 'standalone_lock_held', detail: `pid ${pid}` });
+  else if (!running && (!fs.existsSync(path.join(dataDir, 'config.json')) || yieldedToBuiltin(dataDir))) reasons.length = 0;
   return { blocked: reasons.length > 0, reasons, skipped };
 }
 

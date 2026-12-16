@@ -133,6 +133,19 @@ test('upgrade removes legacy shard declarations and completes deferred Marketpla
   assert.equal(readSetupPending(h.dataDir), null);
 });
 
+test('a Dashboard key the Core cannot issue (core_too_old, also an unreadable `zylos --version`) keeps the deferred setup pending (cws-marketplace #174)', async () => {
+  const h = zylosHome(null);
+  assert.equal(await setupMarket({ ...h, ...fakes({ blocked: true }).deps }), 'guarded');
+  const pending = readSetupPending(h.dataDir);
+  assert.equal(await setupMarket({ ...h, ...fakes().deps, dashboardKey: async () => 'core_too_old' }), 'incomplete');
+  assert.deepEqual(readSetupPending(h.dataDir), pending);
+  for (const result of ['legacy', 'mode_unreadable', 'sandbox_gateway', 'kept', 'generated', 'replaced']) {
+    assert.equal(await setupMarket({ ...h, ...fakes({ blocked: true }).deps }), 'guarded');
+    assert.equal(await setupMarket({ ...h, ...fakes().deps, dashboardKey: async () => result }), 'done', result);
+    assert.equal(readSetupPending(h.dataDir), null, result);
+  }
+});
+
 test('upgrade reports the Marketplace data override once when present', async () => {
   const h = zylosHome(null);
   const env = { ...h.env, OM_MARKETPLACE_CLIENT_HOME: path.join(h.zylosDir, 'custom') };

@@ -13,6 +13,7 @@ test('enrollment RPC sends the credential without logging request or arbitrary r
   const oldFetch = globalThis.fetch;
   const oldLog = console.log;
   const oldWarn = console.warn;
+  const oldError = console.error;
   t.after(() => {
     if (oldFile === undefined) delete process.env.COCO_RPC_LOG_FILE;
     else process.env.COCO_RPC_LOG_FILE = oldFile;
@@ -21,6 +22,7 @@ test('enrollment RPC sends the credential without logging request or arbitrary r
     globalThis.fetch = oldFetch;
     console.log = oldLog;
     console.warn = oldWarn;
+    console.error = oldError;
     setApiKey(null);
     setBaseUrl(null);
     setHeaders(null);
@@ -32,7 +34,7 @@ test('enrollment RPC sends the credential without logging request or arbitrary r
   setBaseUrl('https://core.example.test');
   setHeaders({});
   const logged = [];
-  console.log = console.warn = (line) => logged.push(line);
+  console.log = console.warn = console.error = (line) => logged.push(line);
   const ticket = 'plaintext_test_ticket';
   globalThis.fetch = async (_, init) => {
     assert.deepEqual(JSON.parse(init.body), { ticket });

@@ -17,7 +17,7 @@ import {
   sendCardMessage,
 } from './card-message.js';
 import { buildChoiceRequest } from './interaction-request.js';
-import { parseMediaPrefix } from './message.js';
+import { parseMediaMessage } from './media-message.js';
 import { findPendingQuestion, recordPendingQuestion } from './pending-question.js';
 import { createRunStore } from './activity/run-store.js';
 import { attachRunToCardRequest } from './activity/reply.js';
@@ -92,9 +92,9 @@ test('regression: [MEDIA:] is untouched by card recognition', () => {
   const media = '[MEDIA:image]/tmp/shot.png\n看这个';
   assert.equal(parseCardMessage(media), null);
   // and the media parser still reads it exactly as before
-  assert.deepEqual(parseMediaPrefix(media), { kind: 'image', localPath: '/tmp/shot.png', caption: '看这个' });
+  assert.deepEqual(parseMediaMessage(media), { kind: 'image', localPath: '/tmp/shot.png', caption: '看这个' });
   // conversely, a card is not mistaken for media
-  assert.equal(parseMediaPrefix(asMessage(card())), null);
+  assert.equal(parseMediaMessage(asMessage(card())), null);
 });
 
 // ----------------------------------------------------------------- refusals

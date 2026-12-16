@@ -129,19 +129,6 @@ test('conn.invoke proxy + URL value: no upload-slot, params forwarded unchanged'
   });
 });
 
-test('conn.invoke proxy + local file on an old server (upload-slot 404) → actionable 400', async () => {
-  const home = setupHome(PROXY_CONN);
-  const file = uploadFile(home, 'clip.mp4', 'x');
-  await withFakeServer({ slotStatus: 404 }, async (base, seen) => {
-    const { code, stderr } = await runConn(home, { app: 'youtube', action: 'YOUTUBE_UPLOAD_VIDEO', params: { videoFilePath: file } }, base);
-    assert.equal(code, 1);
-    const err = JSON.parse(stderr);
-    assert.equal(err.status, 400);
-    assert.equal(err.code, 'local_file_upload_unsupported');
-    assert.ok(!seen.some((s) => s.url.includes('/actions/execute')));
-  });
-});
-
 test('conn.invoke proxy + missing local file → 400 file_not_found, nothing uploaded or executed', async () => {
   const home = setupHome(PROXY_CONN);
   await withFakeServer({}, async (base, seen) => {

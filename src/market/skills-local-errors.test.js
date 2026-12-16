@@ -38,15 +38,16 @@ test('a refused success for a version that was already in place leaves it instal
   assert.deepEqual(await s.runRound(), []);
 });
 
-test('a refused success for an already-placed version revoked meanwhile quarantines it', async (t) => {
-  const { h } = await landedTwice(t, (x) => (req) => {
+test('a refused success for an already-placed version revoked meanwhile uninstalls it, reported with reason revoked', async (t) => {
+  const { h, s } = await landedTwice(t, (x) => (req) => {
     x.state.write('revoked', { skill_version_id: [VID(2)] });
     return closed('VERSION_REVOKED')(req);
   });
   assert.equal(fs.existsSync(h.target), false);
-  assert.equal(rec(h).state, 'revoked_disabled');
-  const q = path.join(h.dataDir, 'quarantine', 'market--demo-skill');
-  assert.deepEqual(fs.readdirSync(q), [`2-${VID(2)}`]);
+  assert.equal(rec(h), undefined);
+  assert.equal(fs.existsSync(path.join(h.dataDir, 'quarantine', 'market--demo-skill')), false);
+  assert.deepEqual(await s.runRound(), []);
+  assert.deepEqual(h.sent(':uninstall').map((r) => r.json.reason), ['revoked']);
 });
 
 test('a local error that keeps an intent from running raises an alert, cleared once it runs', async (t) => {

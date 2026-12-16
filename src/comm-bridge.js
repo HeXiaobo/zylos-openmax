@@ -115,8 +115,14 @@ import {
 } from './lib/diagnostics.js';
 import { isSelfAddressed, isSelfMentioned } from './lib/self-mention.js';
 import { createActivity, shouldRegisterRun } from './lib/activity/index.js';
+import { alignSkillManifest } from './market/skill-manifest.js';
 
 const LOG_PREFIX = '[comm-bridge]';
+
+// Once at start, before anything can fail: openmax's own auto-upgrade (--mode overwrite) brings the shipped
+// c4.session_start_shards back, and on Core 1.0.x / 1.1.0-beta that fails every C4 send until post-upgrade removes it
+// again; an upgrade killed before post-upgrade would leave it so (#433). See src/market/skill-manifest.js.
+alignSkillManifest({ log: (l) => console.log(`${LOG_PREFIX} ${l}`), error: (l) => console.error(`${LOG_PREFIX} ${l}`) });
 const CHANNEL = 'openmax';
 
 // Hardcoded message defaults (aligned with zylos-lark). `config.message.*`
@@ -359,7 +365,7 @@ async function fetchRecentMessages(orgId, conversationId, beforeSeq, limit) {
       before_seq: beforeSeq,
       limit:      limit || 10,
     });
-    return Array.isArray(r) ? r : (r?.data || r?.messages || r?.items || []);
+    return r?.data || [];
   } catch (e) {
     warn('fetchRecentMessages failed:', e.message);
     return [];
@@ -1648,17 +1654,9 @@ function handleConfigUpdate(orgConfig, frame) {
     case 'agent.config.group_allowlist_changed': {
       // Legacy per-field events. Under cws-comm dual-send each copy carries the
       // batch_id of the policy_updated event that already covers it → skipped
-      // (no write, no report). Untagged ones (older cws-comm) apply as before.
-      handleLegacyPolicyEvent({
-        slug,
-        event,
-        data,
-        update: updateConfig,
-        report: () => syncLiveAccessAndReport(orgConfig),
-        log,
-        warn,
-      });
-      return; // handleLegacyPolicyEvent already ran the sync/report epilogue
+      // (no write, no report). An untagged one is ignored with a warning.
+      handleLegacyPolicyEvent({ slug, event, data, log, warn });
+      return; // nothing written, nothing to report
     }
 
     case 'agent.config.group_mode_changed': {

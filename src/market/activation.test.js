@@ -175,6 +175,17 @@ test('a write, removal or starter message while the session mode cannot be read 
   assert.equal(await a.tick(), 'confirmed');
 });
 
+test('a removal the user ordered while the session mode cannot be read keeps the quick path once it is recorded', async (t) => {
+  const f = await harness(t);
+  let mode = null;
+  const a = f.make(undefined, { mode: () => mode });
+  assert.equal(a.recordRemove({ adoptionId: A1, at: new Date(f.clock.t).toISOString(), userInitiated: true }), 'deferred');
+  mode = 'legacy';
+  f.status({ idle_seconds: 30 });
+  assert.equal(await a.tick(), 'requested');
+  assert.equal(f.pending().user, true);
+});
+
 test('on zylos-core 1.x a check raises the Dashboard credential alert while the Dashboard cannot be used; never on the legacy path', async (t) => {
   const f = await harness(t);
   let mode = 'multi';
@@ -1392,8 +1403,10 @@ test('remove then hire: the change written after an unconfirmed request is asked
   f.marker([{ adoption_id: A1, rendered_sha256: S1 }]);
   f.advance(1000);
   f.adopt(A1, S1, 'removed');
-  a.recordRemove({ adoptionId: A1, at: new Date(f.clock.t).toISOString() });
-  assert.deepEqual(await f.twoTicks(a), ['sampled', 'requested']);
+  a.recordRemove({ adoptionId: A1, at: new Date(f.clock.t).toISOString(), userInitiated: true });
+  // The user's removal takes the quick path: asked for at once on an Agent idle 30 s.
+  f.status({ idle_seconds: 30 });
+  assert.equal(await a.tick(), 'requested');
   // Delivered at the next check; hired two minutes later, and no session follows the removal's request.
   f.advance(ACTIVATION_CHECK_MS);
   f.status();

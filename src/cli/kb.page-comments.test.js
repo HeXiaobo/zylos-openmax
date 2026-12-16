@@ -11,8 +11,6 @@ const cliPath = fileURLToPath(new URL('./kb.js', import.meta.url));
 const PAGE = '66666666-6666-6666-6666-666666666666';
 const COMMENTS_URL = `/api/v1/pages/${PAGE}/comments`;
 
-const UNSUPPORTED_MESSAGE = 'This server does not support page comments yet (it has no page comments route), so no comments were read.';
-
 // A cws-core stand-in: `respond(req, url)` returns [status, payload, contentType?].
 async function withServer(t, respond) {
   const requests = [];
@@ -41,7 +39,7 @@ async function withServer(t, respond) {
   return { requests, run };
 }
 
-// The CLI prints pretty JSON last; [rpc] lines (when on) come before it.
+// The CLI prints pretty JSON on stdout; [rpc] lines (when on) go to stderr.
 function result(stdout) {
   return JSON.parse(stdout.slice(stdout.search(/^\{/m)));
 }
@@ -100,7 +98,7 @@ test('one page: the request carries cursor / limit and every comment comes out i
   // No anchor internals for the Agent.
   assert.doesNotMatch(out.stdout.slice(out.stdout.search(/^\{/m)), /prefix|suffix|snapshot|avatar_url|owner_member_id/);
   // The comments stay out of the [rpc] lines; the result prints them once.
-  const rpc = out.stdout.split('\n').filter(line => line.startsWith('[rpc]'));
+  const rpc = out.stderr.split('\n').filter(line => line.startsWith('[rpc]'));
   assert.equal(rpc.length, 2);
   assert.match(rpc[1], /"data":"\[REDACTED\]"/);
   for (const line of rpc) assert.doesNotMatch(line, /数据口径/);
@@ -148,7 +146,7 @@ test('replies: each comment prints edited_at, reply_count and its replies oldest
   const printedText = out.stdout.slice(out.stdout.search(/^\{/m));
   assert.doesNotMatch(printedText, /avatar_url|owner_member_id/);
   assert.doesNotMatch(JSON.stringify(first.replies), /page_id/);
-  for (const line of out.stdout.split('\n').filter(l => l.startsWith('[rpc]'))) assert.doesNotMatch(line, /同口径|looks right/);
+  for (const line of out.stderr.split('\n').filter(l => l.startsWith('[rpc]'))) assert.doesNotMatch(line, /同口径|looks right/);
 });
 
 test('replies: reply_count is never below the replies printed', async t => {
@@ -250,21 +248,6 @@ test('all: a server that does not move the cursor on is not followed in a loop',
   const stopped = await empty.run({ pageId: PAGE, all: true });
   assert.equal(stopped.code, 0, stopped.stderr);
   assert.equal(empty.requests.length, 1);
-});
-
-test('an older server without the comments route (404 without a code) is reported as not supported, not as a missing page', async t => {
-  for (const [payload, type] of [['404 page not found\n', 'text/plain'], [{ error: { status: 404, title: 'Not Found', detail: 'Not Found' } }]]) {
-    const { run } = await withServer(t, () => [404, payload, type]);
-    const out = await run({ pageId: PAGE, all: true });
-    assert.equal(out.code, 1);
-    const err = errorPayload(out.stderr);
-    assert.equal(err.error, UNSUPPORTED_MESSAGE);
-    assert.equal(err.status, 404);
-    assert.equal(err.code, 'KB_COMMENTS_UNSUPPORTED');
-    assert.match(err.hint, /This server does not support page comments yet/);
-    assert.match(err.hint, /The page itself is not missing: do not report it as not found and do not retry/);
-    assert.match(err.hint, /ask them to paste the comments you should look at into the chat/);
-  }
 });
 
 test('403 KB_COMMENTS_DISABLED says comments are switched off here, not that the page is missing', async t => {

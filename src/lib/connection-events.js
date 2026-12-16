@@ -39,9 +39,14 @@ import { upsertMcpServer, removeMcpServer, isMcpConnection } from './mcp-config.
 // connection that requires server-side request signing is only handed to a
 // client that declares it. CONNECT_CLIENT_UPGRADE_REQUIRED (an older build, or
 // a server expecting a newer signing version) becomes an upgrade hint.
-export async function acquireCredential(orgId, connectionId, { post = postForOrg } = {}) {
+// sensitiveBody hides the [rpc] request / response bodies entirely (conn.shops:
+// the answer carries the token and, for other connection kinds, secrets that
+// key-name redaction does not catch).
+export async function acquireCredential(orgId, connectionId, { post = postForOrg, sensitiveBody = false } = {}) {
   try {
-    return await post(orgId, apiPath(`/connect/connections/${connectionId}/credential`), undefined, { extraHeaders: acquireCapabilityHeaders() });
+    const opts = { extraHeaders: acquireCapabilityHeaders() };
+    if (sensitiveBody) opts.sensitiveBody = true;
+    return await post(orgId, apiPath(`/connect/connections/${connectionId}/credential`), undefined, opts);
   } catch (err) {
     if (errorCodeOf(err) === SIGNING_ERROR_CODES.CLIENT_UPGRADE_REQUIRED) throw clientUpgradeError(err);
     throw err;
@@ -554,13 +559,11 @@ export function buildConnectionAuthorizedNotice(orgConfig, info = {}) {
 /**
  * The DM a POST /conversations/dm answered. cws-core answers
  * {conversation: {id, type, …}, created} (findOrCreateDMResult; the client only
- * strips the outer `data`), as comm.create_dm and auto-upgrade read it; a flat
- * {id} is still accepted.
+ * strips the outer `data`), as comm.create_dm and auto-upgrade read it.
  */
 function dmConversation(res) {
-  const conv = res?.conversation ?? res;
-  const id = conv?.id || conv?.conversation_id;
-  return { conv, id: id || undefined };
+  const conv = res?.conversation;
+  return { conv, id: conv?.id || undefined };
 }
 
 /**

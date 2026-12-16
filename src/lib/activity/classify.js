@@ -73,15 +73,6 @@ export function scanCommCli(text) {
   return scanShellSends(text).commSends;
 }
 
-/** Command text of a shell-like tool call (Claude Bash / Codex exec_command / shell). */
-export function commandText(input) {
-  if (!input || typeof input !== 'object') return typeof input === 'string' ? input : '';
-  const c = input.command ?? input.cmd;
-  if (typeof c === 'string') return c;
-  if (Array.isArray(c)) return c.filter((x) => typeof x === 'string').join(' ');
-  return '';
-}
-
 /**
  * The shell script a command tool runs, for send scanning: a string command as
  * is; an argv array as its `sh -c` script or its elements shell-quoted.

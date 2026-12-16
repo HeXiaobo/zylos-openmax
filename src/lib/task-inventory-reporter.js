@@ -427,6 +427,3 @@ export function createTaskInventoryReporter(activeOrgConfigs, {
     }
   };
 }
-
-// Exported for tests.
-export const _internal = { rowHash };

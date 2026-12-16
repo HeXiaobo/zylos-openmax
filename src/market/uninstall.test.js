@@ -199,6 +199,20 @@ test('Core refresh after OpenMax removal drops its session-start hooks', async (
   assert.deepEqual(refresh(), ['identity']);
 });
 
+test('Core before 1.1.0: pre-uninstall removes our declarations and runs the hook sync itself (#433)', async () => {
+  for (const [version, syncs] of [['0.9.6', 1], ['1.1.0', 0]]) {
+    const zylosDir = fakeZylos({ version });
+    seedLegacyDeclarations(zylosDir);
+    const calls = [];
+    assert.equal(await preUninstall({
+      env: { PATH: '' }, zylosDir, dataDir: path.join(zylosDir, 'components', 'openmax', 'market'),
+      sandboxed: false, stop: () => {}, log: () => {}, keepContent: true, sync: (z) => calls.push(z),
+    }), true);
+    assert.deepEqual(declarations(zylosDir), [], version);
+    assert.equal(calls.length, syncs, version);
+  }
+});
+
 test('without a config the data dir lock is still required', async (t) => {
   const s = await setup(t, recordAll);
   fs.rmSync(path.join(s.dataDir, 'config.json'));

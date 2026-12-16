@@ -67,6 +67,11 @@ import { DEFAULT_CONFIG } from '../src/lib/config.js';
 import { ensureOpenmaxKb } from './lib/ensure-openmax-kb.js';
 import { setupMarket } from './lib/market-setup.js';
 import { openmaxDataDir } from '../src/lib/sandbox.js';
+import { alignSkillManifest } from '../src/market/skill-manifest.js';
+
+// First, before anything can fail: on Core 1.0.0-1.0.5 / 1.1.0-beta the shipped c4.session_start_shards makes every
+// C4 send of openmax fail, so it is taken out of the installed SKILL.md there (see src/market/skill-manifest.js).
+alignSkillManifest();
 
 const DATA_DIR = openmaxDataDir();
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');

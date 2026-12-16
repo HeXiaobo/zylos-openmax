@@ -64,11 +64,13 @@ const compactBoundary = () => ({
 });
 const compactSummary = () => userRec('This session is being continued from a previous conversation that ran out of context. …', { isCompactSummary: true, isVisibleInTranscriptOnly: true });
 const line = (r) => `${typeof r === 'string' ? r : JSON.stringify(r)}\n`;
+// Claude Code records carry the shell's dir (`cwd`); a test record without the key starts in the zylos dir.
+const withHostCwd = (host, r) => (r && typeof r === 'object' && !('cwd' in r) ? { ...r, cwd: host.zylosDir } : r);
 const LOG = 'sess-ctx.jsonl';
 
 function appendLog(host, records, name = LOG) {
   const p = path.join(host.projDir, name);
-  fs.appendFileSync(p, records.flat().map(line).join(''));
+  fs.appendFileSync(p, records.flat().map((r) => line(withHostCwd(host, r))).join(''));
   return p;
 }
 
@@ -263,7 +265,7 @@ test('cost: the look-back reads only the anchored log up to the anchor, within t
   } while (!r.ended && ticks < 100);
   assert.equal(r.ended, true);
   assert.ok(ticks > 3, `${ticks} ticks`);
-  assert.equal(total, prefix + Buffer.byteLength(turn.map(line).join('')), 'each byte once: the prefix by the look-back, the turn by the scan');
+  assert.equal(total, prefix + Buffer.byteLength(turn.map((r) => line(withHostCwd(host, r))).join('')), 'each byte once: the prefix by the look-back, the turn by the scan');
   assert.deepEqual(outcomeOf(host, r.reg), IN_CONTEXT);
   // A turn with no pick never reads back.
   const host2 = makeHost();
@@ -272,7 +274,7 @@ test('cost: the look-back reads only the anchored log up to the anchor, within t
   appendLog(host2, turn);
   const r2 = advance(host2);
   assert.equal(r2.ended, true);
-  assert.equal(r2.bytes, Buffer.byteLength(turn.map(line).join('')), `the turn only, not the ${fs.statSync(p2).size}-byte log`);
+  assert.equal(r2.bytes, Buffer.byteLength(turn.map((r) => line(withHostCwd(host2, r))).join('')), `the turn only, not the ${fs.statSync(p2).size}-byte log`);
   assert.deepEqual(r2.reg.scan.ctx, { status: 'skipped' });
 });
 
@@ -394,4 +396,18 @@ test('decline in a merged turn: the head\'s mark goes to the lead with the turn\
   const lead = readSkillTurn(S2, { dir: host.stateDir });
   assert.deepEqual(resolveTurnOutcome(lead, { dir: host.stateDir, now: lead.scan.ended_at, runStore }).outcome,
     { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+});
+
+test('wsb#1053 merged turn: a cwd_unknown in msg1\'s part reaches the lead (msg2 leads, its pick not seen used) → 已指定', () => {
+  const host = makeHost();
+  appendLog(host, [userRec('older turn'), turnEnd()]);
+  for (const [id, selected] of [[S, []], [S2, [WEATHER]]]) assert.equal(register(host, { id, selected }), true);
+  appendLog(host, [userRec(inbound()), toolRec('Bash', { command: 'cd "$D"; python3 scripts/weather.py' }), queued(inbound(S2)), sendRec(S2), turnEnd()]);
+  for (const id of [S, S2]) assert.equal(advance(host, id).ended, true, id);
+  planFirstReply({ sourceMessageId: S2, convId: CONV, dir: host.stateDir }).settle('ok', '7913960000000000002');
+  const runStore = createRunStore({ dir: host.runsDir });
+  const head = readSkillTurn(S, { dir: host.stateDir });
+  assert.equal(resolveTurnOutcome(head, { dir: host.stateDir, now: head.scan.ended_at + 6 * 60 * 1000, runStore }).action, 'go');
+  const lead = readSkillTurn(S2, { dir: host.stateDir });
+  assert.deepEqual(resolveTurnOutcome(lead, { dir: host.stateDir, now: lead.scan.ended_at, runStore }).outcome, { complete: false, skillIds: [], reasons: ['cwd_unknown'] });
 });

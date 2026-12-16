@@ -53,7 +53,7 @@ async function withServer(t, respond) {
   return { requests, run, home };
 }
 
-// The CLI prints pretty JSON last; [rpc] lines (when on) come before it.
+// The CLI prints pretty JSON on stdout; [rpc] lines (when on) go to stderr.
 function result(stdout) {
   return JSON.parse(stdout.slice(stdout.search(/^\{/m)));
 }
@@ -90,13 +90,13 @@ test('a UTF-8 BOM at the start of bodyFile is dropped, the rest is sent unchange
   assert.equal(requests[0].body.body, HTML);
 });
 
-test('the page body stays out of the [rpc] log lines on stdout', async t => {
+test('the page body stays out of the [rpc] log lines on stderr', async t => {
   const { run, home } = await withServer(t, () => [200, envelope({ ...pageItem(), node_id: NODE, read_url: READ_URL })]);
   const file = path.join(home, 'report.html');
   fs.writeFileSync(file, HTML);
   const out = await run('kb.page_create', { kbId: KB, title: 'Q3 dashboard', format: 'html', bodyFile: file }, { rpcLog: true });
   assert.equal(out.code, 0, out.stderr);
-  const rpc = out.stdout.split('\n').filter(line => line.startsWith('[rpc]'));
+  const rpc = out.stderr.split('\n').filter(line => line.startsWith('[rpc]'));
   assert.equal(rpc.length, 2);
   assert.match(rpc[0], /"body":"\[REDACTED\]"/);
   assert.match(rpc[0], /"format":"html"/);
@@ -111,8 +111,8 @@ test('kb.page_content_write reads the body from stdin, prints read_url and body_
   assert.equal(out.code, 0, out.stderr);
   assert.deepEqual(requests, [{ method: 'PUT', url: `/api/v1/pages/${PAGE}/content`,
     body: { body: HTML, message: 'refresh', base_revision_id: 3, auto_save: false } }]);
-  assert.doesNotMatch(out.stdout, /季度报告/, 'neither the [rpc] lines nor the result carry the body');
-  assert.equal(out.stdout.split('\n').filter(line => line.startsWith('[rpc]')).length, 2);
+  assert.doesNotMatch(out.stdout + out.stderr, /季度报告/, 'neither the [rpc] lines nor the result carry the body');
+  assert.equal(out.stderr.split('\n').filter(line => line.startsWith('[rpc]')).length, 2);
   const printed = result(out.stdout);
   assert.equal(printed.read_url, READ_URL);
   assert.equal(printed.revision_id, 4);
@@ -325,7 +325,7 @@ test('kb.page_restore and kb.page_freeze hide the body in the [rpc] log and prin
     assert.equal(requests[requests.length - 1].method, 'POST');
     assert.equal(requests[requests.length - 1].url, url);
     assert.doesNotMatch(out.stdout, /季度报告/, `${command}: neither the [rpc] lines nor the result carry the body`);
-    assert.equal(out.stdout.split('\n').filter(line => line.startsWith('[rpc]')).length, 2);
+    assert.equal(out.stderr.split('\n').filter(line => line.startsWith('[rpc]')).length, 2);
     const printed = result(out.stdout);
     assert.equal(printed.revision_id, 6);
     assert.equal(printed.body_bytes, Buffer.byteLength(HTML));

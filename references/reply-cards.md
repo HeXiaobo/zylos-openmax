@@ -74,7 +74,7 @@ sentence you have to parse and can misread.
 
 - **A leading `[OM-RUN r_…]` on an inbound message is a transport marker** (it lets the bridge show your progress to the conversation). Ignore it, and do not include it in your reply.
 
-- **A card in a conversation nothing routed you to** (a question you open yourself) is the same `[CARD]` body, sent through `c4-send.js` to that conversation's endpoint — see "Session Groups and Sending" below for which thread sends it. `comm.ask` / `comm.ask_card` (and `comm.send` / `comm.send_card`) are **deprecated**: they still send in openmax 2.35.x with a warning, stop working in 2.36.0, and leave no row in the C4 conversation log, so a card asked that way is invisible to the history Memory Sync reads. Do not use them.
+- **A card in a conversation nothing routed you to** (a question you open yourself) is the same `[CARD]` body, sent through `c4-send.js` to that conversation's endpoint — see "Session Groups and Sending" below for which thread sends it. `comm.ask` / `comm.ask_card` (and `comm.send` / `comm.send_card`) are **deprecated**: they still send with a warning, will be removed in a later release, and leave no row in the C4 conversation log, so a card asked that way is invisible to the history Memory Sync reads. Do not use them.
 
 Plain text is still right when the answer is NOT a fixed choice: a single open-ended question with
 nothing to choose next to it, a long list, or anything needing a typed explanation. And other channels render no cards at all, so a

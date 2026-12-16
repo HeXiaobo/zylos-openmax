@@ -215,7 +215,7 @@ async function gateWorkspace(params, { get, orgId, now, requireAgentOwner = fals
     if (!isDefinitiveDenial(e)) return unavailable(e, { source: 'workspace' });
     return deny('source_message_unreadable', { source: 'workspace', status: e.status });
   }
-  const msg = res?.message ?? res;
+  const msg = res?.message;
   // cws-core reads the message by id only; the conversation is checked here.
   if (!msg || msg.conversation_id !== cid) return deny('source_message_not_in_conversation', { source: 'workspace' });
   if (orgId && msg.org_id && msg.org_id !== orgId) return deny('source_message_other_org', { source: 'workspace' });
@@ -286,11 +286,6 @@ export function channelOwnerDmVerdict(channel, endpoint, { componentsDir = DEFAU
   try {
     return larkLikeOwnerVerdict(channel, endpoint, cfg, { componentsDir, memo }) === 'unverifiable' ? 'unverifiable' : 'not_owner';
   } catch { return 'not_owner'; }
-}
-
-/** ownerdm.go ownerAttributed: positive evidence that the DM is the bound owner's. */
-export function isChannelOwnerDm(channel, endpoint, opts = {}) {
-  return channelOwnerDmVerdict(channel, endpoint, opts) === 'owner';
 }
 
 const defaultImOwner = () => ({

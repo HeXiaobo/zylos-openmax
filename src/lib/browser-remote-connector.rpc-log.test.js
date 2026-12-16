@@ -15,7 +15,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brc-rpc-'));
 const logFile = path.join(dir, 'rpc.log');
 const saved = {};
 let out;
-let origLog, origWarn, origFetch;
+let origLog, origWarn, origError, origFetch;
 
 before(() => {
   saved.RPC_LOG = process.env.COCO_RPC_LOG;
@@ -26,13 +26,14 @@ before(() => {
   setBaseUrl('http://client-test.local');
   setHeaders({});
   out = [];
-  origLog = console.log; origWarn = console.warn; origFetch = globalThis.fetch;
+  origLog = console.log; origWarn = console.warn; origError = console.error; origFetch = globalThis.fetch;
   console.log = (...a) => out.push(a.join(' '));
   console.warn = (...a) => out.push(a.join(' '));
+  console.error = (...a) => out.push(a.join(' '));
 });
 
 after(() => {
-  console.log = origLog; console.warn = origWarn; globalThis.fetch = origFetch;
+  console.log = origLog; console.warn = origWarn; console.error = origError; globalThis.fetch = origFetch;
   setApiKey(null); setBaseUrl(null); setHeaders(null);
   for (const [k, env] of [['RPC_LOG', 'COCO_RPC_LOG'], ['RPC_LOG_FILE', 'COCO_RPC_LOG_FILE']]) {
     if (saved[k] === undefined) delete process.env[env]; else process.env[env] = saved[k];

@@ -6,7 +6,7 @@ Development guidelines for zylos-openmax.
 
 - **ESM only** — Use `import`/`export`, never `require()`. All files use ES Modules (`"type": "module"` in package.json)
 - **Node.js 20+** — Minimum runtime version, use native `fetch` for HTTP requests
-- **Zero unnecessary dependencies** — HTTP via native fetch, only `ws` for WebSocket and `dotenv` for env loading
+- **Zero unnecessary dependencies** — HTTP via native fetch, only `ws` for WebSocket
 - **Conventional commits** — `feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`
 
 ## Architecture
@@ -68,7 +68,6 @@ Every release PR must update these three files in the same commit:
 
 ## References
 
-- [DESIGN.md](./docs/DESIGN.md) — Full architecture documentation
 - [zylos-lark](../zylos-lark/) — Reference implementation for communication plugin pattern
 - [Agent Skill Spec](../cws-work/docs/skill-design/agent-skill-spec.md) — Behavioral specification
 - [KB/AS Operations Reference](../cws-work/docs/skill-design/kb-as-operations-reference.md) — KB/AS operation patterns

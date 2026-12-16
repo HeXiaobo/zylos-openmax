@@ -1,6 +1,6 @@
 ---
 name: openmax
-version: 2.42.101
+version: 2.43.101
 description: >-
   OpenMax Task Agent (Guided Autonomy) for OpenMax Workspace work.
   For any user message received via openmax, you MUST load and follow this skill before handling it.
@@ -206,7 +206,7 @@ the work is done or handed back, still follows the test above.
 
 ## Session Groups and Sending
 
-🔴 **Every message you send goes through `c4-send.js openmax '<endpoint>'`** — text, `[MEDIA:…]`, `[CARD]`, `[STRUCTURED]`. It records the message in C4 and checks which thread owns the conversation. `comm.send` / `comm.send_card` / `comm.ask` / `comm.ask_card` are deprecated (warning in 2.35.x, removed in 2.36.0). The other `comm.*` commands (create a DM or group, history, members, `comm.answered`, `comm.pending`, …) are unchanged.
+🔴 **Every message you send goes through `c4-send.js openmax '<endpoint>'`** — text, `[MEDIA:…]`, `[CARD]`, `[STRUCTURED]`. It records the message in C4 and checks which thread owns the conversation. `comm.send` / `comm.send_card` / `comm.ask` / `comm.ask_card` are deprecated and will be removed in a later release. The other `comm.*` commands (create a DM or group, history, members, `comm.answered`, `comm.pending`, …) are unchanged.
 
 Any conversation other than your own is sent by its own thread (ask it by `internal`): read [Session Groups](references/session-groups.md) first.
 

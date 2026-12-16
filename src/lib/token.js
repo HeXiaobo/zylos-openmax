@@ -95,13 +95,14 @@ function tokenFile(orgIdOrEmpty) {
 }
 
 // ── raw HTTP helper (no auth dependency) ─────────────────────────────────────
-// RPC logging mirrors client.js: stdout controlled by COCO_RPC_LOG (default ON,
-// '0' = off), file sink controlled by COCO_RPC_LOG_FILE (independent of
-// stdout). Logged bodies are passed through redactSecrets() first — these are
-// the token-exchange endpoints, so the body itself IS the access/refresh
-// token; logging the raw body defeats the point of a log toggle.
+// RPC logging mirrors client.js: stderr controlled by COCO_RPC_LOG (default ON,
+// '0' = off; never stdout, which carries the CLI's JSON result), file sink
+// controlled by COCO_RPC_LOG_FILE (independent of the console). Logged bodies
+// are passed through redactSecrets() first — these are the token-exchange
+// endpoints, so the body itself IS the access/refresh token; logging the raw
+// body defeats the point of a log toggle.
 
-function rpcLogStdoutEnabled() {
+function rpcLogConsoleEnabled() {
   return process.env.COCO_RPC_LOG !== '0';
 }
 function rpcLogFilePath() {
@@ -133,7 +134,7 @@ async function corePost(endpoint, body, bearerToken) {
 
   {
     const line = `[rpc] → POST ${url} req: ${JSON.stringify(redactSecrets(body))}`;
-    if (rpcLogStdoutEnabled()) console.log(line);
+    if (rpcLogConsoleEnabled()) console.error(line);
     appendRpcLine(line);
   }
 
@@ -151,8 +152,8 @@ async function corePost(endpoint, body, bearerToken) {
     const redacted = typeof data === 'string' ? data : redactSecrets(data);
     const bodyStr = typeof redacted === 'string' ? redacted : JSON.stringify(redacted);
     const line = `[rpc] ← POST ${url} resp ${res.status}: ${bodyStr}`;
-    if (rpcLogStdoutEnabled()) {
-      const level = res.status >= 400 ? 'warn' : 'log';
+    if (rpcLogConsoleEnabled()) {
+      const level = res.status >= 400 ? 'warn' : 'error';
       console[level](line);
     }
     appendRpcLine(line);

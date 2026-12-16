@@ -12,7 +12,7 @@ import { createIntentPuller } from './intents.js';
 import { createTemplates } from './templates.js';
 import { createReconciler } from './reconcile.js';
 import {
-  ACTIVATION_CHECK_MS, DAILY_WELCOME_REQUESTS, NEW_SESSION_TEXT, WELCOME_MAX_HOLD_MS, WELCOME_REQUEST_INTERVAL_MS, createActivation,
+  ACTIVATION_CHECK_MS, DAILY_REQUESTS, DAILY_WELCOME_REQUESTS, NEW_SESSION_TEXT, WELCOME_MAX_HOLD_MS, WELCOME_REQUEST_INTERVAL_MS, createActivation,
 } from './activation.js';
 import { readSlots } from './shards.js';
 import { MARKER_FILE, emitSlot } from './shard-emitter.js';
@@ -140,6 +140,31 @@ test('a template write is activated: an Agent idle 30 s is asked at once through
   assert.equal(await f.activation.tick(), 'confirmed');
   assert.equal(f.state.read('activation', null).pending, null);
   assert.equal(f.reports().length, 1);
+});
+
+test('an uninstall the user ordered on zylos-core 0.9.x: an Agent idle 30 s is asked at once, also with the automatic budget used up', async (t) => {
+  const f = await flow(t);
+  await f.order('write_template');
+  assert.equal(await f.templates.runNext(), 'succeeded');
+  f.clock.t += 1000;
+  f.session();
+  f.fake.script('POST', C10, recordAll);
+  assert.equal(await f.activation.tick(), 'confirmed');
+  // The day's automatic requests are used up and the last one is a second old: only the quick path can ask.
+  f.state.update('activation', {}, (d) => ({
+    ...d, requests: Array.from({ length: DAILY_REQUESTS }, (_, i) => new Date(f.clock.t - (i + 1) * 1000).toISOString()),
+  }));
+  await f.order('uninstall');
+  assert.equal(await f.templates.runNext(), 'succeeded');
+  assert.equal(f.state.read('activation', null).pending.user, true);
+  f.status({ idle_seconds: 30 });
+  assert.equal(await f.activation.tick(), 'requested');
+  assert.equal(f.state.read('activation', null).update_requests.length, 1);
+  f.clock.t += 20_000;
+  assert.deepEqual(f.session(), ['', '', '', '']);
+  f.clock.t += ACTIVATION_CHECK_MS;
+  assert.equal(await f.activation.tick(), 'confirmed');
+  assert.equal(f.state.read('activation', null).pending, null);
 });
 
 test('starter message: an Agent idle 30 s is asked for a new session at once and the message is held until the session', async (t) => {

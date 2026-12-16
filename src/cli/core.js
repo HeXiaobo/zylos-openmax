@@ -19,9 +19,19 @@ import { get, post, patch, apiPath, frontendUrl, getForOrg, getForOrgWithHeaders
 import { enabledOrgs, updateConfig, resolveDefaultOrgId, getOrgByOrgId } from '../lib/config.js';
 import { resolveAgentBaseUrl } from '../lib/agent-domain.js';
 import { agentTimeZone, isValidTimeZone, canonicalTimeZone, nextWallClockTime, describeLocalMinute } from '../lib/local-time.js';
+import { exitAfterFlush } from '../lib/cli-exit.js';
 
 const [command, ...rest] = process.argv.slice(2);
 const params = rest.length ? JSON.parse(rest.join(' ')) : {};
+
+// A command's structured failure result: main() prints it on stdout and exits
+// 1 once stdout is flushed (exitAfterFlush — #475).
+class FailedResult extends Error {
+  constructor(result) {
+    super('command failed with a structured result');
+    this.result = result;
+  }
+}
 
 // Org resolution for the ORG-OWNED commands (mirrors conn.js PR#127). The backend
 // resolves the org from the JWT principal and 403s ("org membership required")
@@ -140,10 +150,7 @@ async function selfRename(newName) {
  */
 async function agentDomainCommand() {
   const result = await resolveAgentBaseUrl();
-  if (!result.ok) {
-    console.log(JSON.stringify(result, null, 2));
-    process.exit(1);
-  }
+  if (!result.ok) throw new FailedResult(result);
   return result;
 }
 
@@ -306,15 +313,14 @@ function selfPauseRefusal(err) {
   return null;
 }
 
-function printSelfPauseRefusal(dryRun, code) {
-  console.log(JSON.stringify({ ok: false, dry_run: dryRun, code, reason: SELF_PAUSE_REASONS[code], retryable: false }, null, 2));
-  process.exit(1);
+function selfPauseRefusalResult(dryRun, code) {
+  return new FailedResult({ ok: false, dry_run: dryRun, code, reason: SELF_PAUSE_REASONS[code], retryable: false });
 }
 
 async function pauseSelf() {
   const { issueId, dryRun, resumeAt, timeZone, tooClose } = selfPauseRequest();
   const orgId = requireOrgId();
-  if (tooClose) printSelfPauseRefusal(dryRun, 'SELF_PAUSE_TOO_CLOSE');
+  if (tooClose) throw selfPauseRefusalResult(dryRun, 'SELF_PAUSE_TOO_CLOSE');
   const memberId = await selfMemberIdForOrg(orgId);
   let data;
   try {
@@ -327,8 +333,7 @@ async function pauseSelf() {
   } catch (err) {
     const refusal = selfPauseRefusal(err);
     if (!refusal) throw err;
-    console.log(JSON.stringify({ ok: false, dry_run: dryRun, ...refusal, retryable: false }, null, 2));
-    process.exit(1);
+    throw new FailedResult({ ok: false, dry_run: dryRun, ...refusal, retryable: false });
   }
   if (!data || typeof data !== 'object' || typeof data.status !== 'string' || !data.status) {
     throw new Error('core.pause_self: unexpected response from the platform (no status)');
@@ -336,7 +341,7 @@ async function pauseSelf() {
   // This run's pause was not confirmed (refused, cancelled first, or still
   // unconfirmed close to the resume time): the platform keeps that answer for
   // the run, and the Agent is not paused.
-  if (data.status === 'not_paused') printSelfPauseRefusal(dryRun, 'SELF_PAUSE_NOT_PAUSED');
+  if (data.status === 'not_paused') throw selfPauseRefusalResult(dryRun, 'SELF_PAUSE_NOT_PAUSED');
   const zone = isValidTimeZone(data.time_zone) ? data.time_zone : timeZone;
   const at = typeof data.resume_at === 'string' && data.resume_at ? data.resume_at : resumeAt;
   const local = describeLocalMinute(at, zone);
@@ -623,24 +628,28 @@ Environment:
 async function main() {
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     printUsage();
-    process.exit(0);
+    return exitAfterFlush(0);
   }
   const handler = COMMANDS[command];
   if (!handler) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exit(1);
+    return exitAfterFlush(1);
   }
   try {
     const result = await handler();
     console.log(JSON.stringify(result, null, 2));
   } catch (err) {
+    if (err instanceof FailedResult) {
+      console.log(JSON.stringify(err.result, null, 2));
+      return exitAfterFlush(1);
+    }
     const payload = { error: err.message };
     if (err.status) payload.status = err.status;
     const fieldErrors = err.body?.error?.errors;
     if (Array.isArray(fieldErrors) && fieldErrors.length > 0) payload.errors = fieldErrors;
     console.error(JSON.stringify(payload));
-    process.exit(1);
+    return exitAfterFlush(1);
   }
 }
 

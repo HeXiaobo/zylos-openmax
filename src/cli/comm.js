@@ -66,6 +66,7 @@ import {
 } from '../lib/activity/reply.js';
 import { SOURCE_MESSAGE_ID_RE } from '../lib/activity/constants.js';
 import { planFirstReply, postRecordingFirstReply } from '../lib/activity/skills-used.js';
+import { exitAfterFlush } from '../lib/cli-exit.js';
 
 
 // Canonical 8-4-4-4-12 hex UUID (any version), as cws-core requires for path ids.
@@ -488,7 +489,7 @@ function withLocalMessageTimes(result) {
 }
 
 
-// The four send verbs are deprecated (2.35.x warns, 2.36.0 refuses): every
+// The four send verbs are deprecated (they warn; a later release removes them): every
 // send goes through c4-send, which records it in C4 and routes it to the
 // thread that owns the conversation. One line on stderr; stdout stays the
 // command's JSON.
@@ -499,7 +500,7 @@ const SEND_REPLACEMENT = {
   'comm.ask_card':  'c4-send.js openmax \'<endpoint>\' with [CARD]{…} (options, kind + askedOf)',
 };
 function warnDeprecatedSend(verb) {
-  console.error(`[comm] DEPRECATED: ${verb} is deprecated and will stop working in openmax 2.36.0 — `
+  console.error(`[comm] DEPRECATED: ${verb} is deprecated and will be removed in a later openmax release — `
     + `send with ${SEND_REPLACEMENT[verb]} (see SKILL.md "Session Groups and Sending")`);
 }
 
@@ -1137,7 +1138,7 @@ the conversation; see SKILL.md "Session Groups and Sending"):
   c4-send.js openmax '<endpoint>' '[STRUCTURED]{type?, content, mentions?, metadata?, fallback_text?}'
                                                                  # comm.send's body: explicit mentions, metadata,
                                                                  #   uploaded attachments; one message, never split
-  DEPRECATED (warning in 2.35.x, refused from 2.36.0): comm.send, comm.send_card, comm.ask, comm.ask_card
+  DEPRECATED (warns; will be removed in a later release): comm.send, comm.send_card, comm.ask, comm.ask_card
 
 Messages
   comm.send                 {conversationId, content, type?, attachments?, replyTo?, clientMsgId?, mentions?, metadata?, fallback_text?, noRun?, sourceMessageId?}
@@ -1333,13 +1334,13 @@ Environment:
 async function main() {
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     printUsage();
-    process.exit(0);
+    return exitAfterFlush(0);
   }
   const handler = COMMANDS[command];
   if (!handler) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exit(1);
+    return exitAfterFlush(1);
   }
   try {
     const result = await handler();
@@ -1351,7 +1352,7 @@ async function main() {
     const fieldErrors = err.body?.error?.errors;
     if (Array.isArray(fieldErrors) && fieldErrors.length > 0) payload.errors = fieldErrors;
     console.error(JSON.stringify(payload));
-    process.exit(1);
+    return exitAfterFlush(1);
   }
 }
 
