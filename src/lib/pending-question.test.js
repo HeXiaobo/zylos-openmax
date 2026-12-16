@@ -31,6 +31,20 @@ const upgrade = (over = {}) => ({
   ...over,
 });
 
+test('a member id written in uppercase still authorizes its owner\'s answer', () => {
+  const file = tmpFile();
+  try {
+    const upper = '019F0000-AAAA-7BBB-8CCC-0000000000A1';
+    recordPendingQuestion(upgrade({ askedOf: [upper, 'kevin'] }), { file });
+    const found = findPendingQuestion('7421', { file });
+    assert.deepEqual(found.askedOf, [upper.toLowerCase(), 'kevin']);
+    assert.equal(isAnswerAuthorized(found, upper.toLowerCase()), true);
+    assert.equal(isAnswerAuthorized(found, upper), true);
+  } finally {
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  }
+});
+
 test('a recorded question is found by the id the receipt will name', () => {
   const file = tmpFile();
   recordPendingQuestion(upgrade(), { file });

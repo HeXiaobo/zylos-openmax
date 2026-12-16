@@ -31,7 +31,7 @@ import { formatEndpoint } from '../lib/message.js';
 import { getForOrg, postForOrg, patchForOrg, delForOrg, apiPath, reacquireToken } from '../lib/client.js';
 import { withAuthRetry } from '../lib/auth-retry.js';
 import { assertAnswerable, buildChoiceRequest, resolveInteractionType } from '../lib/interaction-request.js';
-import { askForm, assertConfirmCardShape, hasAskedOf } from '../lib/card-message.js';
+import { askForm, assertConfirmCardShape, attachAskedOf, hasAskedOf, postDroppingAskedOf } from '../lib/card-message.js';
 import { assertAllImChannels } from '../lib/onboarding-channel-guard.js';
 import { formatLocalTime } from '../lib/local-time.js';
 import { SENT_DIR, writeSentMarker, sentMessageId } from '../lib/dm-seen-watch.js';
@@ -275,6 +275,13 @@ async function fetchSelfMember(org) {
   return getForOrg(org.org_id, apiPath(`/members/${selfId}`));
 }
 
+// The conversation's type for the DM checks on card sends, read through the
+// same org-scoped client as the card's POST.
+async function conversationTypeOf(id, timeoutMs) {
+  const conv = await get(apiPath(`/conversations/${id}`), undefined, { timeoutMs });
+  return conv?.type || conv?.data?.type;
+}
+
 // comm.ask_card, and comm.ask with interactionType "choice". `params` is the
 // verb's own object, shadowing the module-level one so both verbs read what
 // they were given. Messages name the verb that was called.
@@ -294,6 +301,7 @@ async function askChoice(params, verb) {
   assertConfirmCardShape({ kind, askedOf, meta, card: cardParams }, verb);
   const request = buildChoiceRequest(cardParams);
   assertAnswerable(request, verb);
+  await attachAskedOf(request, askedOf, params.conversationId, { conversationType: conversationTypeOf }, verb);
   // onboarding.channel: refuse a card whose options are not exactly
   // im_channels (first 15 over the cap) in order, re-read with the im_order
   // the Agent's TZ selects (visible:false is a display hint only). A failed fetch
@@ -312,7 +320,7 @@ async function askChoice(params, verb) {
   // Skills used this turn (OPENM-1396): a card can be the turn's first reply.
   const firstReply = planFirstReply({ sourceMessageId, convId: params.conversationId });
   const res = await postWithRunMetadata(
-    postRecordingFirstReply((p, b) => postWithAuthRetry(p, b, verb), firstReply),
+    postDroppingAskedOf(postRecordingFirstReply((p, b) => postWithAuthRetry(p, b, verb), firstReply)),
     apiPath(`/conversations/${params.conversationId}/interaction-requests`),
     request,
     plan,
@@ -901,10 +909,7 @@ const COMMANDS = {
       post: postRecordingFirstReply((path, body) => postWithAuthRetry(path, body, 'comm.ask'), firstReply),
       // Same org-scoped client as the POST above, so the lookup asks the org
       // the card goes to.
-      conversationType: async (id, timeoutMs) => {
-        const conv = await get(apiPath(`/conversations/${id}`), undefined, { timeoutMs });
-        return conv?.type || conv?.data?.type;
-      },
+      conversationType: conversationTypeOf,
       attachRun: noRun ? null : (request) => attachRunToCardRequest({
         convId: params.conversationId,
         sourceMessageId,
