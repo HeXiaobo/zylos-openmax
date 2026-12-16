@@ -91,7 +91,7 @@ test('restoring a page from the trash: 404 may mean its knowledge base was delet
 });
 
 test('other failures only gain the code; other commands keep their plain 404', () => {
-  assert.deepEqual(kbErrorDetails('kb.page_create', { kbId: KB }, httpError(409, { status: 409, code: 'KB_REVISION_CONFLICT', detail: 'x' })), { code: 'KB_REVISION_CONFLICT' });
+  assert.deepEqual(kbErrorDetails('kb.page_create', { kbId: KB }, httpError(409, { status: 409, code: 'KB_PAGE_TRASHED', detail: 'x' })), { code: 'KB_PAGE_TRASHED' });
   assert.deepEqual(kbErrorDetails('kb.page_create', { kbId: KB }, httpError(403, { status: 403, detail: 'forbidden' })), {});
   assert.deepEqual(kbErrorDetails('kb.page_get', { pageId: 'p1' }, httpError(404, { status: 404, code: 'KB_ERROR', detail: 'not found' })), { code: 'KB_ERROR' });
   assert.deepEqual(kbErrorDetails('kb.page_create', { kbId: KB }, new Error('kbId is required')), {});
@@ -209,4 +209,60 @@ test('deleteUnconfirmedError: a local 400 with the CLI code and the ask-first hi
   assert.equal(out.code, KB_COMMENT_DELETE_UNCONFIRMED);
   assert.match(out.hint, /^Ask the person who asked you first, even when they asked for the delete themselves/);
   assert.match(out.hint, /If they do not confirm, delete nothing/);
+});
+
+test('KB_REVISION_CONFLICT names the newer revision, who saved it, the base and how to recover, per command', () => {
+  const meta = { current_revision_id: '12', current_revision_author_id: 'm-1', current_revision_author_type: 'user', current_revision_created_at: '2026-12-17T02:00:00Z' };
+  const err = httpError(409, { status: 409, code: 'KB_REVISION_CONFLICT', detail: 'conflict', meta });
+  const write = kbErrorDetails('kb.page_content_write', { pageId: 'p1', baseRevisionId: 10 }, err);
+  assert.equal(write.code, 'KB_REVISION_CONFLICT');
+  assert.equal(write.currentRevisionId, 12);
+  assert.equal(write.currentRevisionAuthorId, 'm-1');
+  assert.equal(write.currentRevisionAuthorType, 'user');
+  assert.equal(write.currentRevisionCreatedAt, '2026-12-17T02:00:00Z');
+  assert.equal(write.baseRevisionId, 10);
+  assert.equal(write.baseSource, 'given');
+  assert.match(write.hint, /^The page changed after the revision your change was based on \(10\): revision 12 was saved by a person at 2026-12-17T02:00:00Z\. Nothing was written\./);
+  assert.match(write.hint, /make your change on the current text and keep the other change/);
+
+  // The base the CLI resolved itself (attached to the error) wins over params.
+  const resolved = Object.assign(httpError(409, { status: 409, code: 'KB_REVISION_CONFLICT', detail: 'conflict', meta }), { kbBase: { id: 8, source: 'last_read' } });
+  const fromRecord = kbErrorDetails('kb.page_content_write', { pageId: 'p1' }, resolved);
+  assert.equal(fromRecord.baseRevisionId, 8);
+  assert.equal(fromRecord.baseSource, 'last_read');
+  assert.match(fromRecord.hint, /\(8, taken from your last read of the page here\)/);
+
+  const edit = kbErrorDetails('kb.page_html_edit', { baseRevisionId: 10 }, err);
+  assert.match(edit.hint, /Nothing was saved\. Run kb\.page_html_blocks again/);
+  const other = kbErrorDetails('kb.page_restore', {}, httpError(409, { status: 409, code: 'KB_REVISION_CONFLICT', detail: 'x' }));
+  assert.deepEqual(Object.keys(other).sort(), ['code', 'hint']);
+  assert.match(other.hint, /someone saved a newer revision\. Nothing was changed/);
+});
+
+test('a conflict without usable meta still gets the hint; odd meta values are dropped', () => {
+  const err = httpError(409, { status: 409, code: 'KB_REVISION_CONFLICT', detail: 'x', meta: { current_revision_id: 'abc', current_revision_author_type: '' } });
+  const out = kbErrorDetails('kb.page_content_write', {}, err);
+  assert.equal('currentRevisionId' in out, false);
+  assert.equal('currentRevisionAuthorType' in out, false);
+  assert.match(out.hint, /someone saved a newer revision/);
+});
+
+test('html edit refusals: block and reason from meta, a hint per reason', () => {
+  const mismatch = reason => kbErrorDetails('kb.page_html_edit', {}, httpError(409, { status: 409, code: 'KB_PAGE_EDIT_BLOCK_MISMATCH', detail: 'x', meta: { block: '7', reason } }));
+  assert.deepEqual({ ...mismatch('unknown_block'), hint: undefined }, { code: 'KB_PAGE_EDIT_BLOCK_MISMATCH', block: 7, reason: 'unknown_block', hint: undefined });
+  assert.match(mismatch('unknown_block').hint, /Block 7 does not exist in the base revision you sent/);
+  assert.match(mismatch('block_changed').hint, /Block 7 of the base revision you sent has other text/);
+  assert.match(mismatch('block_locked').hint, /still be removed \(delete: true\) or restyled/);
+  assert.match(mismatch('something_new').hint, /An edit does not match the base revision/);
+  for (const [reason, pattern] of [['duplicate', /More than one edit names block 7/], ['empty', /changes nothing/],
+    ['delete_and_edit', /both removes the block and changes it/], ['invalid_style', /A style value for block 7 is not allowed/]]) {
+    const out = kbErrorDetails('kb.page_html_edit', {}, httpError(400, { status: 400, code: 'KB_PAGE_EDIT_INVALID', detail: 'x', meta: { block: '7', reason } }));
+    assert.equal(out.reason, reason);
+    assert.match(out.hint, pattern);
+  }
+  assert.match(kbErrorDetails('kb.page_html_edit', {}, httpError(403, { status: 403, code: 'KB_PAGE_EDIT_FORBIDDEN', detail: 'x' })).hint, /may read this page but not change its content/);
+  assert.match(kbErrorDetails('kb.page_html_edit', {}, httpError(409, { status: 409, code: 'KB_PAGE_NOT_HTML', detail: 'x' })).hint, /not an HTML page/);
+  assert.match(kbErrorDetails('kb.page_content_write', {}, httpError(412, { status: 412, code: 'KB_PAGE_FROZEN', detail: 'x' })).hint, /frozen \(read-only\)/);
+  // A 413 without the KB code on an html edit gets the transport hint like other page writes.
+  assert.match(kbErrorDetails('kb.page_html_edit', {}, httpError(413)).hint, /refused the request as too large/);
 });

@@ -33,11 +33,27 @@
  * before sending with the CLI's own code `KB_COMMENT_DELETE_UNCONFIRMED`
  * (deleteUnconfirmedError).
  *
+ * Page edits (wsb#1050): a content write whose base revision is no longer
+ * the page's current one answers 409 `KB_REVISION_CONFLICT` with
+ * `meta.current_revision_id` and, as far as known, who saved it and when
+ * (`meta.current_revision_author_id` / `_author_type` / `_created_at`). The
+ * hint says to re-read and redo the change on the current text, never to
+ * write the stale draft over it. A per-block HTML edit (`kb.page_html_edit`)
+ * adds 409 `KB_PAGE_EDIT_BLOCK_MISMATCH` (`meta.block`, `meta.reason`
+ * unknown_block / block_changed / block_locked), 400 `KB_PAGE_EDIT_INVALID`
+ * (`meta.reason` duplicate / empty / delete_and_edit / invalid_style /
+ * overwrite_not_newer), 403 `KB_PAGE_EDIT_FORBIDDEN` and 409
+ * `KB_PAGE_NOT_HTML`; a frozen page answers 412 `KB_PAGE_FROZEN`.
+ *
  * Returned fields (all optional, added next to `error` / `status`):
  *   code        — cws-core's stable error code, when the response carried one
  *   kbId        — the knowledge base the write was aimed at
  *   limitBytes  — the page body limit (413 KB_PAGE_CONTENT_TOO_LARGE)
  *   actualBytes — the refused body's size (413 KB_PAGE_CONTENT_TOO_LARGE)
+ *   currentRevisionId, currentRevisionAuthorId, currentRevisionAuthorType,
+ *   currentRevisionCreatedAt — the newer revision (409 KB_REVISION_CONFLICT)
+ *   baseRevisionId, baseSource — the base the refused write was sent with
+ *   block, reason — the refused edit (KB_PAGE_EDIT_BLOCK_MISMATCH / _INVALID)
  *   hint        — what the error means and what to do
  */
 
@@ -48,6 +64,12 @@ export const KB_COMMENTS_DISABLED = 'KB_COMMENTS_DISABLED';
 export const KB_COMMENT_NOT_FOUND = 'KB_COMMENT_NOT_FOUND';
 export const KB_COMMENT_NOT_AUTHOR = 'KB_COMMENT_NOT_AUTHOR';
 export const KB_COMMENT_AGENT_FORBIDDEN = 'KB_COMMENT_AGENT_FORBIDDEN';
+export const KB_REVISION_CONFLICT = 'KB_REVISION_CONFLICT';
+export const KB_PAGE_EDIT_BLOCK_MISMATCH = 'KB_PAGE_EDIT_BLOCK_MISMATCH';
+export const KB_PAGE_EDIT_INVALID = 'KB_PAGE_EDIT_INVALID';
+export const KB_PAGE_EDIT_FORBIDDEN = 'KB_PAGE_EDIT_FORBIDDEN';
+export const KB_PAGE_NOT_HTML = 'KB_PAGE_NOT_HTML';
+export const KB_PAGE_FROZEN = 'KB_PAGE_FROZEN';
 // Not a cws-core code: the CLI's name for a delete refused before sending
 // because it was not confirmed.
 export const KB_COMMENT_DELETE_UNCONFIRMED = 'KB_COMMENT_DELETE_UNCONFIRMED';
@@ -58,7 +80,7 @@ export const COMMENT_WRITES = new Set(['kb.page_comment_reply', 'kb.page_comment
 // Page body limit, every format: 10 MiB counted as UTF-8 bytes of the body.
 export const KB_PAGE_BODY_LIMIT_BYTES = 10 * 1024 * 1024;
 
-const PAGE_WRITES = new Set(['kb.page_create', 'kb.page_content_write']);
+const PAGE_WRITES = new Set(['kb.page_create', 'kb.page_content_write', 'kb.page_html_edit']);
 
 const OWNER_OPTIONS = 'ask them to restore your access to it, pick or re-create a knowledge base, or update the project\'s (or automation\'s) knowledge base';
 const RUN_RESULT = 'In an automation run, say this in the run result: the result is the notification, do not send a separate message.';
@@ -182,6 +204,119 @@ export function deleteUnconfirmedError() {
   return err;
 }
 
+// ---------------------------------------------------------------------------
+// Page edits
+// ---------------------------------------------------------------------------
+
+const AUTHOR_TYPES = { user: 'a person', agent: 'an Agent (it can be you, in another conversation)', system: 'the system' };
+
+function conflictHint(command, { current, authorType, createdAt, base }) {
+  const who = AUTHOR_TYPES[authorType] ?? 'someone';
+  const saved = current !== undefined
+    ? `revision ${current} was saved by ${who}${createdAt ? ` at ${createdAt}` : ''}`
+    : `${who} saved a newer revision`;
+  const from = base?.source === 'last_read' ? ', taken from your last read of the page here' : '';
+  const based = base?.id !== undefined ? `the revision your change was based on (${base.id}${from})` : 'the revision your change was based on';
+  const head = `The page changed after ${based}: ${saved}.`;
+  if (command === 'kb.page_content_write') {
+    return `${head} Nothing was written. Do not send the same body again and do not force it with overwrite: your draft would wipe out that newer change. `
+      + 'Read the page again (kb.page_get with saveTo or includeBody), make your change on the current text and keep the other change, '
+      + 'then write with baseRevisionId set to the revision_id you just read. If the two changes contradict each other, ask the person which to keep.';
+  }
+  if (command === 'kb.page_html_edit') {
+    return `${head} Nothing was saved. Run kb.page_html_blocks again (it reads the current revision), find your blocks there (numbers and hashes may have changed) `
+      + 'and send the edits again with its revision_id as baseRevisionId. Use overwriteRevisionId only when the person has told you to discard that newer change.';
+  }
+  return `${head} Nothing was changed. Read the page again and act on its current revision.`;
+}
+
+function conflictDetails(command, meta, base) {
+  const out = {};
+  const current = count(meta?.current_revision_id);
+  const authorId = str(meta?.current_revision_author_id);
+  const authorType = str(meta?.current_revision_author_type);
+  const createdAt = str(meta?.current_revision_created_at);
+  if (current) out.currentRevisionId = current;
+  if (authorId) out.currentRevisionAuthorId = authorId;
+  if (authorType) out.currentRevisionAuthorType = authorType;
+  if (createdAt) out.currentRevisionCreatedAt = createdAt;
+  if (base?.id !== undefined) {
+    out.baseRevisionId = base.id;
+    if (base.source) out.baseSource = base.source;
+  }
+  out.hint = conflictHint(command, { current: current || undefined, authorType, createdAt, base });
+  return out;
+}
+
+const REREAD_BLOCKS = 'Run kb.page_html_blocks again and use the block numbers, hashes and revision_id it prints now; never guess a number or a hash.';
+
+function blockMismatchHint(block, reason) {
+  const which = block !== undefined ? `Block ${block}` : 'A block';
+  switch (reason) {
+    case 'unknown_block':
+      return `${which} does not exist in the base revision you sent, so nothing was saved. ${REREAD_BLOCKS}`;
+    case 'block_changed':
+      return `${which} of the base revision you sent has other text than the hash says, so nothing was saved: the number or hash is not from that revision. ${REREAD_BLOCKS}`;
+    case 'block_locked':
+      return `${which} holds markup a saved edit would not keep (a comment, or an attribute or style outside the kept list), so its content cannot be replaced with html or text; nothing was saved. `
+        + 'It can still be removed (delete: true) or restyled (style). To change its text, edit the full body instead: kb.page_get with saveTo, change that block in the file, '
+        + 'then kb.page_content_write with baseRevisionId set to the revision_id you read.';
+    default:
+      return `An edit does not match the base revision, so nothing was saved. ${REREAD_BLOCKS}`;
+  }
+}
+
+const STYLE_RULES = 'fontSize: a length in px, pt, em, rem or % (up to 3 digits and 2 decimals) or a keyword (xx-small to xx-large, smaller, larger); '
+  + 'color: #rgb, #rgba, #rrggbb, #rrggbbaa, rgb() / rgba() or a color name; textAlign: left, right, center, justify, start or end; '
+  + 'an empty string removes the block\'s own value';
+
+function editInvalidHint(block, reason) {
+  const of = block !== undefined ? ` for block ${block}` : '';
+  const fix = 'Nothing was saved: fix the edits and send them again.';
+  switch (reason) {
+    case 'duplicate': return `More than one edit names block ${block ?? '?'}: put all changes of one block into one edit (html or text, and style). ${fix}`;
+    case 'empty': return `The edit${of} changes nothing: give html or text (new content), style, or delete: true. ${fix}`;
+    case 'delete_and_edit': return `The edit${of} both removes the block and changes it: send either delete: true or the change. ${fix}`;
+    case 'invalid_style': return `A style value${of} is not allowed (${STYLE_RULES}). ${fix}`;
+    case 'overwrite_not_newer': return `overwriteRevisionId must be the newer revision named in the conflict (above baseRevisionId). ${fix}`;
+    default: return `An edit is not valid. ${fix}`;
+  }
+}
+
+const EDIT_FORBIDDEN_HINT = 'You may read this page but not change its content, so nothing was saved. Do not try another way to write it '
+  + '(kb.page_content_write is refused the same way). Tell the person you cannot edit this page, and ask them to make the change or to give you edit access.';
+
+const NOT_HTML_HINT = 'This page is not an HTML page, so it has no blocks to edit one by one; nothing was changed. '
+  + 'Read it with kb.page_get (saveTo or includeBody), change the text, and write it with kb.page_content_write and baseRevisionId set to the revision_id you read.';
+
+const FROZEN_HINT = 'This page is frozen (read-only), so nothing was written. Do not retry and do not work around it (for example by copying it to a new page) unless the person asks for that: '
+  + 'tell them the page is read-only.';
+
+function pageEditDetails(command, code, envelope, err, params) {
+  const meta = envelope?.meta && typeof envelope.meta === 'object' ? envelope.meta : {};
+  switch (code) {
+    case KB_REVISION_CONFLICT: {
+      const given = count(params?.baseRevisionId ?? params?.base_revision_id);
+      const base = err?.kbBase ?? (given ? { id: given, source: 'given' } : undefined);
+      return conflictDetails(command, meta, base);
+    }
+    case KB_PAGE_EDIT_BLOCK_MISMATCH:
+    case KB_PAGE_EDIT_INVALID: {
+      const out = {};
+      const block = count(meta.block) || undefined;
+      const reason = str(meta.reason);
+      if (block !== undefined) out.block = block;
+      if (reason) out.reason = reason;
+      out.hint = code === KB_PAGE_EDIT_INVALID ? editInvalidHint(block, reason) : blockMismatchHint(block, reason);
+      return out;
+    }
+    case KB_PAGE_EDIT_FORBIDDEN: return { hint: EDIT_FORBIDDEN_HINT };
+    case KB_PAGE_NOT_HTML: return { hint: NOT_HTML_HINT };
+    case KB_PAGE_FROZEN: return { hint: FROZEN_HINT };
+    default: return null;
+  }
+}
+
 // The hint for a refused reply / edit / delete, by code (and 422 status).
 function commentWriteHint(command, code, status) {
   switch (code) {
@@ -227,6 +362,8 @@ export function kbErrorDetails(command, params, err) {
     out.hint = HTML_DISABLED_HINT;
     return out;
   }
+  const editDetails = pageEditDetails(command, code, envelope, err, params);
+  if (editDetails) return Object.assign(out, editDetails);
   if (err?.status === 413 && PAGE_WRITES.has(command)) {
     out.hint = TRANSPORT_TOO_LARGE_HINT;
     return out;
