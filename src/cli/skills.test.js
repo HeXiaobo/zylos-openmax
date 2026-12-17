@@ -37,6 +37,7 @@ function makeHome() {
   mk(skillsDir, 'openmax', 'openmax'); // a system skill
   mk(skillsDir, 'twin-a', 'twin'); // two skills claim the name "twin" with different ids
   mk(skillsDir, 'twin-b', 'twin');
+  mk(skillsDir, 'twin-a-copy', 'twin-a'); // its name is the dir twin-a: "twin-a" maps by directory only (resolveDir)
   mk(skillsDir, 'market--no-id', 'no-id'); // a market dir without a .market-managed: no skill_id
   mk(disabledDir, 'market--paused', 'paused', { '.market-managed': JSON.stringify({ skill_id: PAUSED_ID, version_no: 1 }) });
   const env = { ...process.env, HOME: home, OM_MARKETPLACE_CLIENT_HOME: dataDir };
