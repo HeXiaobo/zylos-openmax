@@ -171,9 +171,8 @@ import { parseClaudeRecord } from './adapters/claude-jsonl.js';
 import { encodeProjectDir, readRuntimeName } from './collector.js';
 import { endpointSourceMessageId, messageContextFromSpillHead, readSpillHead, sourceMessageIdFromSpillHead } from './marker.js';
 import { createRunStore } from './run-store.js';
-import { SOURCE_MESSAGE_ID_RE, MAX_TRACKED_LOGS, MAX_LINE_BYTES } from './constants.js';
+import { SOURCE_MESSAGE_ID_RE, MAX_TRACKED_LOGS, MAX_LINE_BYTES, SKILL_RE } from './constants.js';
 import { isSystemSkillDir } from './system-skills.js';
-import { SKILL_RE } from '../../cli/skills.js';
 
 export const SKILLS_USED_DIR = process.env.OPENMAX_SKILLS_USED_DIR || path.join(RUNTIME_DIR, 'skills-used');
 export const MAX_SKILLS_USED_IDS = 50;
@@ -1336,22 +1335,55 @@ function isHostSkillsDir(raw, { homeDir, zylosDir, skillsDir }, base = zylosDir)
   try { return fs.realpathSync(p) === fs.realpathSync(skillsDir); } catch { return false; }
 }
 
+// A redirect word (`> f`, `2>>f`, `&>f`, `2>&1`, `< f`, `0<f`, `<> f`, `<<< s`, `<<EOF`, `<<- EOF`):
+// group 1 is the target when attached to it; empty, the target is the next word.
+const REDIRECT_WORD_RE = /^(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)(.*)$/s;
+// Shell expansion in an unquoted / double-quoted word: `$x`, `${x}`, `$(…)`, backticks; globs and braces when unquoted.
+const EXPANDS_RE = /[$`]/;
+const GLOB_RE = /[*?[{]/;
+
 /**
  * The skills a Bash call declines (「不适用」): every operand of each
  * `node …/src/cli/skills.js decline <skill> [<skill> …]` in it, quotes
- * stripped (OPENM-1903). Only an operand written out (one shell-safe word,
- * the CLI's SKILL_RE) is a skill: `$s` of a loop, `$(…)`, a glob or a
- * redirect target is not, so `for s in a b; do … decline $s; done` declines
- * nothing (the picks stay as the rest of the turn decides: used, or 已指定 —
- * never a 没用到 the scan cannot see). A literal operand next to one that is
- * not still counts: the shell passes it to the CLI as written.
+ * removed (OPENM-1903). An operand the shell expands (`$s` of a loop, `"$x"`,
+ * `${x}`, `$(…)`, backticks, a glob) is unknown and skipped: `for s in a b;
+ * do … decline $s; done` declines nothing (the picks stay as the rest of the
+ * turn decides; the loop adds no 没用到), while a literal neighbour
+ * (`decline a $x`) still counts, as the shell passes it as written. A
+ * redirect word with its target (`> f`, `2>&1`, `< f`, `0<f`, `<<< s`,
+ * `<<EOF`, `<<- EOF`) is no operand; one inside a word (`a>f`) is not told
+ * apart, so that word is refused (below). An operand written out that is not one shell-safe
+ * word (SKILL_RE: `天气查询`, `''`, `skills/x`) makes the CLI refuse the
+ * whole call, so that command declines nothing.
  */
 function declinedArgs(ev) {
   if (ev.name !== 'Bash' || typeof ev.input?.command !== 'string') return [];
   const out = [];
   for (const simple of splitShellCommands(ev.input.command)) {
-    const w = commandWords(stripOutputRedirects(simple)).map((x) => x.replace(/^(["'])(.*)\1$/, '$2'));
-    if (w[0] === 'node' && DECLINE_CLI_RE.test(w[1] || '') && w[2] === 'decline') out.push(...w.slice(3).filter((x) => SKILL_RE.test(x)));
+    const w = commandWords(simple);
+    if (w[0] !== 'node' || !DECLINE_CLI_RE.test(w[1] || '') || w[2] !== 'decline') continue;
+    const skills = [];
+    let refused = false;
+    for (let k = 3; k < w.length; k++) {
+      const redirect = REDIRECT_WORD_RE.exec(w[k]);
+      if (redirect) { if (!redirect[1]) k++; continue; }
+      const skill = literalWord(w[k]);
+      if (skill === null) continue;
+      if (SKILL_RE.test(skill)) skills.push(skill);
+      else refused = true;
+    }
+    if (!refused) out.push(...skills);
+  }
+  return out;
+}
+
+/** A shell word as the command receives it, quotes removed; null when the shell expands it (unknown). */
+function literalWord(word) {
+  let out = '';
+  for (const [, single, double, bare] of word.matchAll(/'([^']*)'?|"([^"]*)"?|([^'"]+)/g)) {
+    if (single !== undefined) out += single;
+    else if (double !== undefined) { if (EXPANDS_RE.test(double)) return null; out += double; }
+    else { if (EXPANDS_RE.test(bare) || GLOB_RE.test(bare)) return null; out += bare; }
   }
   return out;
 }

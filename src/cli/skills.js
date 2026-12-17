@@ -17,8 +17,10 @@
  * command line from the session log and leaves the skills out of the turn's
  * list, so the page shows them as not used instead of used. Each skill is one
  * shell-safe word (unlike the other CLIs' JSON parameter) so the scan can
- * read it back from the command line as written; the scan ignores an operand
- * that is not (`$s` of a loop: which skill is unknown).
+ * read it back from the command line as written. The scan skips an operand
+ * the shell expands (`$s` of a loop: which skill is unknown) and, like this
+ * CLI, declines nothing for a call with an operand written out that is not
+ * such a word.
  *
  * Output: JSON on stdout, exit 0; a usage error (no skill, or any operand
  * that is not a shell-safe word: nothing is declined) is JSON on stderr, exit 1.
@@ -26,9 +28,7 @@
 
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-
-// One skill operand: a skill_id or skill dir as one shell-safe word (the scan uses it too).
-export const SKILL_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
+import { SKILL_RE } from '../lib/activity/constants.js';
 
 export function main(argv = process.argv.slice(2), { print = console.log, printErr = console.error } = {}) {
   const [cmd, ...skills] = argv;

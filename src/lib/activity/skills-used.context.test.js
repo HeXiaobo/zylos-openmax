@@ -440,18 +440,47 @@ test('decline in a loop (`for s in a b; do … decline $s; done`, wsb#1053) decl
   }
 });
 
-test('decline with literal and non-literal operands: each literal one counts, `$x` / `$(…)` / globs and redirect targets do not', () => {
+// Run `decline weekly-report <rest>` after reading weekly-report and faq (both picked); return the scan.
+function declineWithRest(rest) {
+  const host = makeHost();
+  const cmd = `node ${DECLINE_CLI} decline weekly-report ${rest}`;
+  return turnAfter(host, [userRec('hi'), turnEnd()],
+    [userRec(inbound()), readSkill(host, 'weekly-report'), readSkill(host, 'openmax-product-faq'), toolRec('Bash', { command: cmd }), sendRec(), turnEnd()],
+    { selected: PICKS.slice(0, 2) });
+}
+
+test('decline with a literal operand next to an expansion: the literal counts, `$x` / `$(…)` / globs do not', () => {
   for (const rest of ['$x', '"$y"', '${s}', '$(echo openmax-product-faq)', '`echo openmax-product-faq`', 'openmax-product-fa?', 'openmax-product-faq*',
-    '2>/dev/null', '> openmax-product-faq', '>>openmax-product-faq']) {
-    const host = makeHost();
-    const cmd = `node ${DECLINE_CLI} decline weekly-report ${rest}`;
-    const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()],
-      [userRec(inbound()), readSkill(host, 'weekly-report'), readSkill(host, 'openmax-product-faq'), toolRec('Bash', { command: cmd }), sendRec(), turnEnd()],
-      { selected: PICKS.slice(0, 2) });
-    // weekly-report written out → 没用到; faq is no operand written out (an expansion or a redirect target): still listed as used.
+    '"$y"openmax-product-faq', 'openmax-product-{faq,x}']) {
+    const { reg, out } = declineWithRest(rest);
+    // weekly-report written out → 没用到; faq may be what the expansion held: still listed as used.
     assert.deepEqual(out, { complete: true, skillIds: [FAQ], reasons: [] }, rest);
     assert.deepEqual(reg.scan.declined, ['local:weekly-report'], rest);
   }
+});
+
+test('decline with a redirect: the redirect and its target word are no operand (output, input, here-string, heredoc; fd-prefixed, attached)', () => {
+  for (const rest of ['2>/dev/null', '> openmax-product-faq', '>>openmax-product-faq', '2>&1', '&> openmax-product-faq',
+    '< openmax-product-faq', '<openmax-product-faq', '0< openmax-product-faq', '0<openmax-product-faq', '<> openmax-product-faq',
+    '<<< openmax-product-faq', '<<<openmax-product-faq', '0<<< openmax-product-faq', '<&0', '0<&-',
+    '<<openmax-product-faq\nx\nopenmax-product-faq', '<< openmax-product-faq\nx\nopenmax-product-faq',
+    '<<- openmax-product-faq\nx\nopenmax-product-faq', "<<'openmax-product-faq'\nx\nopenmax-product-faq", '<<-openmax-product-faq\nx\nopenmax-product-faq']) {
+    const { reg, out } = declineWithRest(rest);
+    // weekly-report written out → 没用到; faq is only a redirect target or heredoc delimiter: still listed as used.
+    assert.deepEqual(out, { complete: true, skillIds: [FAQ], reasons: [] }, rest);
+    assert.deepEqual(reg.scan.declined, ['local:weekly-report'], rest);
+  }
+});
+
+test('decline with an operand written out that the CLI refuses: the CLI declines nothing, so neither does the scan', () => {
+  for (const rest of ['天气查询', "''", '""', 'skills/x', "'$s'", '"openmax-product-faq*"', '~/x', 'a\\ b']) {
+    const { reg, out } = declineWithRest(`${rest} openmax-product-faq`);
+    assert.deepEqual(out, { complete: true, skillIds: PICKS.slice(0, 2), reasons: [] }, rest);
+    assert.deepEqual(reg.scan.declined || [], [], rest);
+  }
+  // Quotes around a valid word are removed as the shell does: still declined.
+  const { reg } = declineWithRest("'openmax-product-'faq");
+  assert.deepEqual(reg.scan.declined, PICKS.slice(0, 2));
 });
 
 test('decline in a merged turn: the head\'s mark goes to the lead with the turn\'s skills', () => {
