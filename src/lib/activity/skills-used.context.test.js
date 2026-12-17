@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 
 import {
   registerSkillTurn, readSkillTurn, writeSkillTurn, advanceScan, finalizeScan, resolveTurnOutcome, planFirstReply,
-  followable, CONTEXT_LOOKBACK_BYTES, cliDeclined,
+  followable, CONTEXT_LOOKBACK_BYTES, cliDeclined, MAX_SKILLS_USED_IDS,
 } from './skills-used.js';
 import { main as cliMain } from '../../cli/skills.js';
 import { createCodexState, parseCodexRecord } from './adapters/codex-rollout.js';
@@ -461,6 +461,48 @@ test('decline: the call\'s result may land on a later tick (the pending call is 
   assert.deepEqual(outcomeOf(host, reg), COMPLETE_NONE);
 });
 
+test('decline: a result read again (the same call id after a later Skill call) declines nothing more', () => {
+  const host = makeHost();
+  const [start, end] = decline(WEATHER);
+  const { out } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), readWeather(host), start, end, skillRec('天气查询'), { ...end, uuid: 'again' }, turnEnd()]);
+  assert.deepEqual(out, { complete: true, skillIds: [WEATHER], reasons: [] });
+});
+
+test('decline: only a Bash call with a call id is a marker call (another tool naming the CLI, an empty id)', () => {
+  const cmd = `node ${DECLINE_CLI} decline market--weather`;
+  const line = cliOutput(['decline', 'market--weather']);
+  const other = toolRec('mcp__shell__run', { command: cmd });
+  const noId = { ...toolRec('Bash', { command: cmd }), message: { content: [{ type: 'tool_use', id: '', name: 'Bash', input: { command: cmd } }] } };
+  for (const [label, start, id] of [['another tool', other, other.message.content[0].id], ['empty call id', noId, '']]) {
+    const host = makeHost();
+    const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), readWeather(host), start, resultRec(id, line), sendRec(), turnEnd()]);
+    assert.deepEqual(out, { complete: true, skillIds: [WEATHER], reasons: [] }, label);
+    assert.deepEqual(reg.scan.declined || [], [], label);
+  }
+});
+
+test('decline: a redelivery restarts the turn — the first delivery\'s pending marker call does not count', () => {
+  const host = makeHost();
+  const [start, end] = decline(WEATHER);
+  const { out } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), start, userRec(inbound()), skillRec('天气查询'), end, sendRec(), turnEnd()]);
+  assert.deepEqual(out, { complete: true, skillIds: [WEATHER], reasons: [] });
+});
+
+test('decline: one result declines at most MAX_SKILLS_USED_IDS skills, in linear time; the turn keeps at most that many', () => {
+  const ids = Array.from({ length: 100000 }, (_, i) => `s${i}`);
+  const start = { t: 'tool_start', callId: 'c', name: 'Bash', input: { command: `node ${DECLINE_CLI} decline $(cat ids)` } };
+  const t0 = Date.now();
+  const got = cliDeclined(start, { t: 'tool_end', callId: 'c', result: { text: `${JSON.stringify({ ok: true, declined: ids })}\n`.repeat(3) } });
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  assert.deepEqual(got, ids.slice(0, MAX_SKILLS_USED_IDS));
+  // Across results: the turn's declined list stops at the cap (beyond it nothing more is declined: never a wrong 没用到).
+  const host = makeHost();
+  const many = (from) => bashCall(`node ${DECLINE_CLI} decline x`, JSON.stringify({ ok: true, declined: ids.slice(from, from + 40) }));
+  const { reg } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), many(0), many(40), decline(WEATHER), skillRec('weekly-report'), sendRec(), turnEnd()]);
+  assert.equal(reg.scan.declined.length, MAX_SKILLS_USED_IDS);
+  assert.deepEqual(reg.scan.declined, ids.slice(0, MAX_SKILLS_USED_IDS));
+});
+
 test('decline: the CLI path and the subcommand may be quoted', () => {
   for (const cmd of [`node "$HOME/zylos/.claude/skills/openmax/src/cli/skills.js" decline weekly-report`,
     `node '/home/x/zylos/.claude/skills/openmax/src/cli/skills.js' "decline" weekly-report`, `node ${DECLINE_CLI} 'decline' weekly-report`]) {
@@ -472,7 +514,7 @@ test('decline: the CLI path and the subcommand may be quoted', () => {
   }
 });
 
-test('decline: a Codex-shaped result (codex-rollout.js: function_call_output {output, metadata.exit_code}) carries the CLI line in result.text', () => {
+test('decline: a Codex tool_end (codex-rollout.js function_call_output) carries the CLI line in result.text — only the result shape; Codex sessions are not scanned', () => {
   const state = createCodexState();
   const ok = cliOutput(['decline', 'weekly-report', 'openmax-product-faq']);
   const rec = { timestamp: '2026-12-17T08:00:00.000Z', type: 'response_item',

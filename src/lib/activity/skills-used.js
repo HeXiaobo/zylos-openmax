@@ -136,12 +136,13 @@
  * printed as declined leave the turn's list (cliDeclined: its own output, not
  * the command text, OPENM-1903): a read before it is not a use after all. It
  * only removes: a Skill call of the skill after that result lists it again
- * (later reads or runs do not), a decline of a skill the turn did not use
- * changes nothing, and an unknown name is ignored. A declined pick is a definite 没用到 even when it
- * was loaded in an earlier turn (no skill_in_context). Marks of earlier turns
- * do not count: the look-back records loads only and applies no decline, so
- * an earlier command that both reads a skill's file and declines it
- * (`cat …/SKILL.md && node …/skills.js decline x`) still leaves the skill
+ * (later reads or runs do not); a decline of a skill the turn did not use,
+ * or of a name that maps to no skill (kept in `declined` as written),
+ * removes nothing from the list. A declined pick is a definite 没用到 even
+ * when it was loaded in an earlier turn (no skill_in_context). Marks of
+ * earlier turns do not count: the look-back records loads only and applies no
+ * decline, so an earlier command that both reads a skill's file and declines
+ * it (`cat …/SKILL.md && node …/skills.js decline x`) still leaves the skill
  * loaded.
  *
  * skill_id: a market-installed skill lives in skills/market--<slug>/ with a
@@ -800,12 +801,16 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
     // 「不适用」: at the marker call's result, what the CLI printed leaves the turn's list.
     if ((acc.decline_calls || []).includes(ev.callId)) {
       acc.decline_calls = acc.decline_calls.filter((c) => c !== ev.callId);
+      // At most MAX_SKILLS_USED_IDS declined in the turn: beyond that nothing more
+      // leaves the list (a decline lost, never a wrong 没用到).
+      const declined = new Set(acc.declined ||= []);
       for (const arg of declinedLines(ev)) {
+        if (declined.size >= MAX_SKILLS_USED_IDS) break;
         // A skill dir or name maps to its id; anything else is taken as the id itself.
         const id = resolveDir(arg) || resolve(arg) || arg;
-        acc.ids = acc.ids.filter((x) => x !== id);
-        if (!(acc.declined ||= []).includes(id)) acc.declined.push(id);
+        if (!declined.has(id)) { declined.add(id); acc.declined.push(id); }
       }
+      if (acc.declined.length) acc.ids = acc.ids.filter((x) => !declined.has(x));
     }
     return;
   }
@@ -1373,20 +1378,25 @@ export const cliDeclined = (start, end) => (runsDeclineCli(start) ? declinedLine
  * without such a line (none at all, cut off, garbled, a usage error, output
  * redirected away) declines nothing; a failed call (isError: a later command
  * of it failed) still declines what its line says. A line the same call
- * prints some other way (`echo`) is not told apart.
+ * prints some other way (`echo`) is not told apart. At most
+ * MAX_SKILLS_USED_IDS skills are taken, in order; the rest declines nothing.
  */
 function declinedLines(end) {
   if (typeof end?.result?.text !== 'string') return [];
-  const out = [];
+  const out = new Set();
   for (const line of end.result.text.split('\n')) {
+    if (!line.startsWith('{')) continue;
     let v;
     try { v = JSON.parse(line); } catch { continue; }
     if (v?.ok !== true) continue;
     const skills = typeof v.declined === 'string' ? [v.declined] : v.declined;
     if (!Array.isArray(skills) || !skills.every((x) => typeof x === 'string' && SKILL_RE.test(x))) continue;
-    for (const x of skills) if (!out.includes(x)) out.push(x);
+    for (const x of skills) {
+      if (out.size >= MAX_SKILLS_USED_IDS) break;
+      out.add(x);
+    }
   }
-  return out;
+  return [...out];
 }
 
 /**
