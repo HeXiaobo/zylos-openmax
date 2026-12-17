@@ -499,6 +499,7 @@ test('decline: one result declines at most MAX_SKILLS_USED_IDS skills, in linear
   const t0 = Date.now();
   const got = cliDeclined(start, { t: 'tool_end', callId: 'c', result: { text: `${JSON.stringify({ ok: true, declined: ids })}\n`.repeat(3) } });
   assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  assert.equal(got.length, MAX_SKILLS_USED_IDS); // before the deep compare: a 100k-entry diff would stall the run
   assert.deepEqual(got, ids.slice(0, MAX_SKILLS_USED_IDS));
   // Across results: the turn's declined list stops at the cap (beyond it nothing more is declined: never a wrong 没用到).
   const host = makeHost();
