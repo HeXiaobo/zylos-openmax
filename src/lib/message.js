@@ -220,8 +220,10 @@ export const QUOTES_MAX_BYTES = 24 * 1024;
 
 /**
  * <quotes>: every quote attached to the message (quoteItemsOf), in order.
- * Text and notes are written by the quoting client: escaped, later lines
- * indented, and never framed as instructions. `from` (the quoted author) is
+ * Notes are the sender's own words about a quote, trusted the same as
+ * <current-message>; text (the excerpt) and titles are data from the
+ * quoting client, never framed as instructions. All are escaped, later
+ * lines indented. `from` (the quoted author) is
  * set only on the parent_id quote and only when its excerpt is found in the
  * fetched parent text — the same check <replying-to> applies; any other
  * name is the client's `title`. A tombstone shows only its number, id and
