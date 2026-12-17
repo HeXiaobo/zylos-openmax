@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,8 +24,14 @@ const ORG = 'org-1';
 const AGENT = 'agent-member-1';
 const EP = `${CONV}|type:dm|msg:${S}`;
 
+// Every temp dir this file makes, removed when it ends.
+const tmpDirs = [];
+after(() => { for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true }); });
+
 function tmp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'skills-used-'));
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-used-'));
+  tmpDirs.push(d);
+  return d;
 }
 
 /** A zylos home: skills dir with a market skill, a local skill, a kb skill. */

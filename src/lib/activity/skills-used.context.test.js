@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,8 +29,13 @@ const AGENT = 'agent-member-ctx';
 const WEATHER = 'sk_mkt_weather_7';
 const FAQ = 'local:openmax-product-faq';
 
+// Every host dir this file makes, removed when it ends.
+const hostDirs = [];
+after(() => { for (const d of hostDirs) fs.rmSync(d, { recursive: true, force: true }); });
+
 function makeHost() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-ctx-'));
+  hostDirs.push(home);
   const zylosDir = path.join(home, 'zylos');
   const skills = path.join(zylosDir, '.claude/skills');
   const mk = (dir, name, extra = {}) => {
