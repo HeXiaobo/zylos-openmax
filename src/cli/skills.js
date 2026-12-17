@@ -17,10 +17,9 @@
  * command line from the session log and leaves the skills out of the turn's
  * list, so the page shows them as not used instead of used. Each skill is one
  * shell-safe word (unlike the other CLIs' JSON parameter) so the scan can
- * read it back from the command line as written. The scan skips an operand
- * the shell expands (`$s` of a loop: which skill is unknown) and, like this
- * CLI, declines nothing for a call with an operand written out that is not
- * such a word.
+ * read it back from the command line as written. The scan declines them only
+ * when every operand is such a word written out (redirects aside); anything
+ * else in the call (`$s` of a loop, a glob, a word this CLI refuses) voids it.
  *
  * Output: JSON on stdout, exit 0; a usage error (no skill, or any operand
  * that is not a shell-safe word: nothing is declined) is JSON on stderr, exit 1.

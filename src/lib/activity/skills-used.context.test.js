@@ -3,10 +3,11 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 import {
   registerSkillTurn, readSkillTurn, writeSkillTurn, advanceScan, finalizeScan, resolveTurnOutcome, planFirstReply,
-  followable, CONTEXT_LOOKBACK_BYTES,
+  followable, CONTEXT_LOOKBACK_BYTES, declinedArgs,
 } from './skills-used.js';
 import { encodeProjectDir } from './collector.js';
 import { createRunStore } from './run-store.js';
@@ -449,20 +450,25 @@ function declineWithRest(rest) {
     { selected: PICKS.slice(0, 2) });
 }
 
-test('decline with a literal operand next to an expansion: the literal counts, `$x` / `$(…)` / globs do not', () => {
-  for (const rest of ['$x', '"$y"', '${s}', '$(echo openmax-product-faq)', '`echo openmax-product-faq`', 'openmax-product-fa?', 'openmax-product-faq*',
-    '"$y"openmax-product-faq', 'openmax-product-{faq,x}']) {
-    const { reg, out } = declineWithRest(rest);
-    // weekly-report written out → 没用到; faq may be what the expansion held: still listed as used.
-    assert.deepEqual(out, { complete: true, skillIds: [FAQ], reasons: [] }, rest);
-    assert.deepEqual(reg.scan.declined, ['local:weekly-report'], rest);
+test('decline: one operand that is not a skill word written out voids the whole command (expansion, glob, refused word, unknown redirect)', () => {
+  for (const rest of ['$x', '"$y"', '${s}', '"$UNSET"', "$'openmax-product-faq'", '$(echo openmax-product-faq)', '`echo openmax-product-faq`',
+    'price-watch$(echo -v2)', 'fa"$(echo q)"', '<(echo x)', 'openmax-product-fa?', 'openmax-product-faq*', 'fa[q]', 'openmax-product-{faq,x}',
+    '天气查询', "''", '""', 'skills/x', "'$s'", '"openmax-product-faq*"', '~/x', 'a\\ b', "'openmax-product-'faq", 'faq>/dev/null',
+    '<&0 天气查询', '0<&- 天气查询', '3<&0', '>|/dev/null 天气查询', '{fd}>openmax-product-faq']) {
+    const { reg, out } = declineWithRest(`${rest} openmax-product-faq`);
+    // Nothing declined: both reads stay uses.
+    assert.deepEqual(out, { complete: true, skillIds: PICKS.slice(0, 2), reasons: [] }, rest);
+    assert.deepEqual(reg.scan.declined || [], [], rest);
   }
+  // A redirect without its target.
+  assert.deepEqual(declineWithRest('openmax-product-faq >').reg.scan.declined || [], []);
 });
 
-test('decline with a redirect: the redirect and its target word are no operand (output, input, here-string, heredoc; fd-prefixed, attached)', () => {
-  for (const rest of ['2>/dev/null', '> openmax-product-faq', '>>openmax-product-faq', '2>&1', '&> openmax-product-faq',
-    '< openmax-product-faq', '<openmax-product-faq', '0< openmax-product-faq', '0<openmax-product-faq', '<> openmax-product-faq',
-    '<<< openmax-product-faq', '<<<openmax-product-faq', '0<<< openmax-product-faq', '<&0', '0<&-',
+test('decline with a redirect the scan knows: the redirect and its target word are no operand (output, input, here-string, heredoc; fd-prefixed, attached, spaced)', () => {
+  for (const rest of ['2>/dev/null', '> openmax-product-faq', '>>openmax-product-faq', '>> openmax-product-faq', '10> openmax-product-faq',
+    '2>&1', '>& openmax-product-faq', '>&openmax-product-faq', '2>&-', '&> openmax-product-faq', '&>> openmax-product-faq',
+    '< openmax-product-faq', '<openmax-product-faq', '0< openmax-product-faq', '0<openmax-product-faq', '<> openmax-product-faq', '3<>openmax-product-faq',
+    '<<< openmax-product-faq', '<<<openmax-product-faq', '0<<< openmax-product-faq',
     '<<openmax-product-faq\nx\nopenmax-product-faq', '<< openmax-product-faq\nx\nopenmax-product-faq',
     '<<- openmax-product-faq\nx\nopenmax-product-faq', "<<'openmax-product-faq'\nx\nopenmax-product-faq", '<<-openmax-product-faq\nx\nopenmax-product-faq']) {
     const { reg, out } = declineWithRest(rest);
@@ -470,17 +476,159 @@ test('decline with a redirect: the redirect and its target word are no operand (
     assert.deepEqual(out, { complete: true, skillIds: [FAQ], reasons: [] }, rest);
     assert.deepEqual(reg.scan.declined, ['local:weekly-report'], rest);
   }
+  // Quoted skill words are written out too.
+  const { reg } = declineWithRest(`'openmax-product-faq'`);
+  assert.deepEqual(reg.scan.declined, PICKS.slice(0, 2));
 });
 
-test('decline with an operand written out that the CLI refuses: the CLI declines nothing, so neither does the scan', () => {
-  for (const rest of ['天气查询', "''", '""', 'skills/x', "'$s'", '"openmax-product-faq*"', '~/x', 'a\\ b']) {
-    const { reg, out } = declineWithRest(`${rest} openmax-product-faq`);
-    assert.deepEqual(out, { complete: true, skillIds: PICKS.slice(0, 2), reasons: [] }, rest);
-    assert.deepEqual(reg.scan.declined || [], [], rest);
+test('decline: the CLI path and the subcommand may be quoted', () => {
+  for (const cmd of [`node "$HOME/zylos/.claude/skills/openmax/src/cli/skills.js" decline weekly-report`,
+    `node '/home/x/zylos/.claude/skills/openmax/src/cli/skills.js' "decline" weekly-report`, `node ${DECLINE_CLI} 'decline' weekly-report`]) {
+    const host = makeHost();
+    const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()],
+      [userRec(inbound()), readSkill(host, 'weekly-report'), toolRec('Bash', { command: cmd }), sendRec(), turnEnd()], { selected: PICKS.slice(0, 1) });
+    assert.deepEqual(out, COMPLETE_NONE, cmd);
+    assert.deepEqual(reg.scan.declined, ['local:weekly-report'], cmd);
   }
-  // Quotes around a valid word are removed as the shell does: still declined.
-  const { reg } = declineWithRest("'openmax-product-'faq");
-  assert.deepEqual(reg.scan.declined, PICKS.slice(0, 2));
+});
+
+// Real bash runs each command against a stand-in for the CLI at …/src/cli/skills.js that logs what the real CLI
+// declined (its main()); the scan must never decline a skill the CLI did not (a false 没用到), and for the
+// commands marked exact it must decline just what the CLI did. CLI = the stand-in's path; files a, b, weekly
+// and faq exist in the cwd (globs match), $s / $x hold faq.
+const BASH_CASES = [
+  ["node CLI decline weekly faq", true],
+  ["node CLI decline weekly \\faq", false],
+  ["node CLI decline weekly fa\\q", false],
+  ["node CLI decline weekly 'fa'\"q\"", false],
+  ["node CLI decline weekly $'faq'", false],
+  ["node CLI decline weekly $\"faq\"", false],
+  ["node CLI decline weekly \"fa\\q\"", false],
+  ["node CLI decline weekly \"fa\\\"q\"", false],
+  ["node CLI decline weekly faq\\\n more", false],
+  ["node CLI decline weekly >faq", true],
+  ["node CLI decline weekly 1>faq", true],
+  ["node CLI decline weekly 2> faq", true],
+  ["node CLI decline weekly 10> faq", true],
+  ["node CLI decline weekly {fd}> faq", false],
+  ["node CLI decline weekly >| faq", false],
+  ["node CLI decline weekly &>> faq", true],
+  ["node CLI decline weekly >& faq", true],
+  ["node CLI decline weekly 2>&- faq", true],
+  ["node CLI decline weekly <&- faq", false],
+  ["node CLI decline weekly <& 0 faq", false],
+  ["node CLI decline weekly >& 2 faq", true],
+  ["node CLI decline weekly < faq b", true],
+  ["node CLI decline weekly <<< 'faq x' b", true],
+  ["node CLI decline weekly <<<\"faq\" b", true],
+  ["node CLI decline weekly <(echo faq) b", false],
+  ["node CLI decline weekly >(cat) b", false],
+  ["node CLI decline weekly faq; echo b", true],
+  ["node CLI decline weekly && node CLI decline faq", true],
+  ["node CLI decline weekly | cat", true],
+  ["echo x | node CLI decline weekly faq", true],
+  ["env node CLI decline weekly faq", true],
+  ["command node CLI decline weekly faq", true],
+  ["FOO=1 node CLI decline weekly faq", true],
+  ["node --no-warnings CLI decline weekly faq", false],
+  ["node CLI decline weekly faq #comment", true],
+  ["node CLI decline weekly faq#x", true],
+  ["node CLI decline weekly 'faq b'", true],
+  ["node CLI decline weekly \"faq b\"", true],
+  ["node CLI decline weekly ''faq", false],
+  ["node CLI decline weekly ~faq", false],
+  ["node CLI decline weekly fa~q", false],
+  ["node CLI decline weekly faq=1", true],
+  ["node CLI decline weekly a,b", true],
+  ["node CLI decline weekly [faq]", false],
+  ["node CLI decline weekly fa[q]", false],
+  ["node CLI decline weekly \"fa[q]\"", true],
+  ["node CLI decline weekly fa{q}", false],
+  ["node CLI decline weekly fa!q", true],
+  ["node CLI decline weekly -- faq", true],
+  ["node CLI decline weekly -faq", true],
+  ["node CLI decline 'weekly faq'", true],
+  ["node CLI decline weekly 2>/dev/null faq", true],
+  ["node CLI decline <<EOF weekly faq\nbody\nEOF", true],
+  ["node CLI decline weekly <<EOF faq\nfaq\nEOF", true],
+  ["node CLI decline weekly <<\"EOF\" faq\nx\nEOF", true],
+  ["node CLI decline weekly <<\\EOF faq\nx\nEOF", true],
+  ["node CLI decline weekly <<EOF;node CLI decline faq\nx\nEOF", true],
+  ["node CLI decline weekly & node CLI decline faq; wait", true],
+  ["(node CLI decline weekly faq)", true],
+  ["{ node CLI decline weekly faq; }", true],
+  ["if true; then node CLI decline weekly faq; fi", true],
+  ["node CLI decline weekly faq || true", true],
+  ["x=$(node CLI decline weekly faq)", true],
+  ["echo \"$(node CLI decline weekly faq)\"", true],
+  ["node CLI decline weekly \"$(echo faq)\"", false],
+  ["node CLI decline weekly fa\"$(echo q)\"", false],
+  ["for s in weekly faq; do node CLI decline $s; done", false],
+  ["for s in weekly faq; do node CLI decline \"$s\"; done", false],
+  ["node CLI decline weekly faq $EMPTY", false],
+  ["node CLI decline weekly faq \"\"", true],
+  ["node CLI decline weekly $'\\x66aq'", false],
+  ["node CLI decline weekly fa\\\nq", false],
+  ["time node CLI decline weekly faq", true],
+  ["nice -n 5 node CLI decline weekly faq", true],
+  ["timeout 30 node CLI decline weekly faq", true],
+  ["exec node CLI decline weekly faq", true],
+  ["node \"CLI\" decline weekly faq", true],
+  ["node CLI \"decline\" weekly faq", true],
+  ["node CLI decline weekly faq 3<&0", false],
+  ["node CLI decline weekly faq 3<>faq", true],
+  ["node CLI decline weekly faq >/dev/null 2>&1", true],
+  ["node CLI decline weekly faq &>/dev/null", true],
+  ["node CLI decline weekly faq&>/dev/null", false],
+  ["node CLI decline weekly faq>/dev/null", false],
+  ["node CLI decline weekly faq<faq", false],
+  ["node CLI decline weekly a&&echo", false],
+  ["node CLI decline weekly a;b", false],
+  ["node CLI decline weekly a|cat", false],
+  ["node CLI decline weekly <&0 天气查询", true],
+  ["node CLI decline weekly 0<&- 天气查询", true],
+  ["node CLI decline weekly <&0 faq", false],
+  ["node CLI decline weekly \"$UNSET_Y\"", false],
+  ["node CLI decline weekly zz-nomatch*", false],
+  ["node CLI decline weekly zz-nomatch?", false],
+  ["node CLI decline weekly $'天气查询'", true],
+  ["node CLI decline weekly $(echo 天气查询)", true],
+  ["node CLI decline weekly {fd}>faq", false],
+  ["node CLI decline weekly price-watch$(echo -v2)", false],
+  ["node CLI decline weekly 2>&1 faq", true],
+  ["node CLI decline weekly |& cat", true],
+  ["node CLI decline weekly >|/dev/null 天气查询", true],
+  ["node CLI decline weekly 2>&1 天气查询", true],
+  ["node CLI decline weekly >> /dev/null 天气查询", true],
+  ["node CLI decline weekly 3>&- 天气查询", true],
+  ["node \"$HOME/src/cli/skills.js\" decline weekly faq", true],
+  ["node 'CLI' 'decline' weekly faq", true],
+  ["node CLI decline weekly faq(x)", true],
+  ["node CLI decline weekly (x)", true],
+];
+
+test('decline scan against real bash and the real CLI: never a skill the CLI did not decline; exact where every operand is written out', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decline-bash-'));
+  const cli = path.join(dir, 'src/cli/skills.js');
+  const log = path.join(dir, 'log');
+  const cwd = path.join(dir, 'work');
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.mkdirSync(cwd);
+  for (const f of ['a', 'b', 'weekly', 'faq']) fs.writeFileSync(path.join(cwd, f), '');
+  const real = new URL('../../cli/skills.js', import.meta.url).href;
+  fs.writeFileSync(cli, `import fs from 'node:fs';\nimport { main } from ${JSON.stringify(real)};\nlet out = null;\n`
+    + `const rc = main(process.argv.slice(2), { print: (l) => { out = JSON.parse(l); }, printErr: () => {} });\n`
+    + `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(rc === 0 ? [].concat(out.declined) : []) + '\\n');\n`);
+  for (const [raw, exact] of BASH_CASES) {
+    const command = raw.replaceAll('CLI', cli);
+    fs.rmSync(log, { force: true });
+    spawnSync('bash', ['-c', command], { cwd, input: '', env: { ...process.env, HOME: dir, s: 'faq', x: 'faq' }, timeout: 10000 });
+    const truth = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').flatMap((l) => JSON.parse(l)) : [];
+    const scan = declinedArgs({ name: 'Bash', input: { command } });
+    assert.deepEqual(scan.filter((x) => !truth.includes(x)), [], `false decline: ${raw} (CLI ${JSON.stringify(truth)})`);
+    // Sorted: a background `&` may log out of order.
+    if (exact) assert.deepEqual([...scan].sort(), [...truth].sort(), `exact: ${raw}`);
+  }
 });
 
 test('decline in a merged turn: the head\'s mark goes to the lead with the turn\'s skills', () => {

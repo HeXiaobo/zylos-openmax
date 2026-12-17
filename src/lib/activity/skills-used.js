@@ -132,9 +132,9 @@
  * 「不适用」 (d518, PRD v0.3.43 §6.5): having read a picked skill and found it
  * does not apply, the Agent runs `node …/src/cli/skills.js decline <skill_id
  * | dir> …` (a no-op CLI, one call for all such picks, ids written out;
- * references/message-context.md). That command in the turn takes each skill
- * written out in it out of the turn's list (a `$s` operand is none,
- * declinedArgs): a read before it is not a use after all. It only removes:
+ * references/message-context.md). That command in the turn takes its skills
+ * out of the turn's list when every operand is a skill written out (anything
+ * else voids it, declinedArgs): a read before it is not a use after all. It only removes:
  * a Skill call of the skill after it lists it again (later reads or runs do
  * not), a decline of a skill the turn did not use changes nothing, and an
  * unknown name is ignored. A declined pick is a definite 没用到 even when it
@@ -1335,55 +1335,53 @@ function isHostSkillsDir(raw, { homeDir, zylosDir, skillsDir }, base = zylosDir)
   try { return fs.realpathSync(p) === fs.realpathSync(skillsDir); } catch { return false; }
 }
 
-// A redirect word (`> f`, `2>>f`, `&>f`, `2>&1`, `< f`, `0<f`, `<> f`, `<<< s`, `<<EOF`, `<<- EOF`):
-// group 1 is the target when attached to it; empty, the target is the next word.
-const REDIRECT_WORD_RE = /^(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)(.*)$/s;
-// Shell expansion in an unquoted / double-quoted word: `$x`, `${x}`, `$(…)`, backticks; globs and braces when unquoted.
-const EXPANDS_RE = /[$`]/;
-const GLOB_RE = /[*?[{]/;
+// A redirect word the scan knows (`> f`, `2>>f`, `&>f`, `2>&1`, `>& f`, `< f`, `0<f`, `<> f`, `<<< s`,
+// `<<EOF`, `<<- EOF`): group 1 is the target when attached to it; empty, the target is the next word.
+// `<&` and `>|` never reach it: splitShellParts cuts the command at that `&` / `|`, which leaves a
+// redirect without its target, and that voids the command (declinedArgs).
+const REDIRECT_WORD_RE = /^(?:\d+|&)?(?:<<<|<<-?|<>|>&|>>|<|>)(.*)$/s;
+// A word that is a skill as written: bare, or wholly in single or double quotes (SKILL_RE has no
+// character the shell changes, so the CLI receives exactly the word inside).
+const WRITTEN_SKILL_RE = new RegExp(`^(['"]?)(${SKILL_RE.source.replace(/^\^|\$$/g, '')})\\1$`);
+// What may come right after a decline command's last word that hides what the CLI gets: a command
+// substitution (`a$(…)`, `fa"$(…)"`, `` a`…` ``) or a `(` (`faq(x)`: a syntax error, nothing runs).
+const CUT_WORD_SEPS = new Set(['$(', '`', '(']);
 
 /**
- * The skills a Bash call declines (「不适用」): every operand of each
- * `node …/src/cli/skills.js decline <skill> [<skill> …]` in it, quotes
- * removed (OPENM-1903). An operand the shell expands (`$s` of a loop, `"$x"`,
- * `${x}`, `$(…)`, backticks, a glob) is unknown and skipped: `for s in a b;
- * do … decline $s; done` declines nothing (the picks stay as the rest of the
- * turn decides; the loop adds no 没用到), while a literal neighbour
- * (`decline a $x`) still counts, as the shell passes it as written. A
- * redirect word with its target (`> f`, `2>&1`, `< f`, `0<f`, `<<< s`,
- * `<<EOF`, `<<- EOF`) is no operand; one inside a word (`a>f`) is not told
- * apart, so that word is refused (below). An operand written out that is not one shell-safe
- * word (SKILL_RE: `天气查询`, `''`, `skills/x`) makes the CLI refuse the
- * whole call, so that command declines nothing.
+ * The skills a Bash call declines (「不适用」): the operands of each
+ * `node …/src/cli/skills.js decline <skill> [<skill> …]` in it (OPENM-1903),
+ * only when the scan can tell exactly what the CLI received. Every operand,
+ * once the redirects it knows are dropped with their targets, must be a skill
+ * word written out (WRITTEN_SKILL_RE); anything else voids the whole command
+ * and it declines nothing: an expansion (`$s` of a loop, `"$x"`, `$(…)`,
+ * backticks), a glob or brace, a word the CLI refuses (`天气查询`, `''`,
+ * `skills/x` — the CLI then declines nothing either), a redirect it does not
+ * know (`{fd}>f`, `<&0`, `>|f`) or one without its target. So
+ * `for s in a b; do … decline $s; done` and `decline a $x` decline nothing
+ * (the picks stay as the rest of the turn decides; the command adds no
+ * 没用到). The CLI path and `decline` may be quoted.
  */
-function declinedArgs(ev) {
+export function declinedArgs(ev) {
   if (ev.name !== 'Bash' || typeof ev.input?.command !== 'string') return [];
+  const unquote = (x = '') => x.replace(/^(["'])(.*)\1$/, '$2');
   const out = [];
-  for (const simple of splitShellCommands(ev.input.command)) {
-    const w = commandWords(simple);
-    if (w[0] !== 'node' || !DECLINE_CLI_RE.test(w[1] || '') || w[2] !== 'decline') continue;
+  for (const part of splitShellParts(ev.input.command)) {
+    const w = commandWords(part.text);
+    if (w[0] !== 'node' || !DECLINE_CLI_RE.test(unquote(w[1])) || unquote(w[2]) !== 'decline') continue;
+    if (CUT_WORD_SEPS.has(part.after)) continue;
     const skills = [];
-    let refused = false;
-    for (let k = 3; k < w.length; k++) {
+    let proven = true;
+    for (let k = 3; k < w.length && proven; k++) {
       const redirect = REDIRECT_WORD_RE.exec(w[k]);
-      if (redirect) { if (!redirect[1]) k++; continue; }
-      const skill = literalWord(w[k]);
-      if (skill === null) continue;
-      if (SKILL_RE.test(skill)) skills.push(skill);
-      else refused = true;
+      if (redirect) {
+        if (!redirect[1] && ++k >= w.length) proven = false; // no target
+        continue;
+      }
+      const skill = WRITTEN_SKILL_RE.exec(w[k]);
+      if (skill) skills.push(skill[2]);
+      else proven = false;
     }
-    if (!refused) out.push(...skills);
-  }
-  return out;
-}
-
-/** A shell word as the command receives it, quotes removed; null when the shell expands it (unknown). */
-function literalWord(word) {
-  let out = '';
-  for (const [, single, double, bare] of word.matchAll(/'([^']*)'?|"([^"]*)"?|([^'"]+)/g)) {
-    if (single !== undefined) out += single;
-    else if (double !== undefined) { if (EXPANDS_RE.test(double)) return null; out += double; }
-    else { if (EXPANDS_RE.test(bare) || GLOB_RE.test(bare)) return null; out += bare; }
+    if (proven) out.push(...skills);
   }
   return out;
 }
