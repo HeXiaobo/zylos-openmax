@@ -1180,3 +1180,67 @@ test('1337: with two smart messages outstanding, a `|msg:` reply lifts only its 
   assert.equal(planReplyMetadata({ convId: CONV, kind: 'text', bodyHash: 'h2', newKey: () => 'c_2', now: clock.now(), store })?.runId, reg.runId);
   activity.stop();
 });
+
+// OPENM-1831: the platform stop sends Esc; Claude Code logs its interrupt
+// marker as a user record (no turn_duration). Codex ends with turn_end
+// interrupted (codex-rollout.js), covered by attribution.test.js.
+const interruptRec = (text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
+const lastFrame = (sent, runId) => sent.filter((f) => f.payload.run_id === runId).at(-1).payload;
+
+test('OPENM-1831 Claude Esc mid-tool: the interrupt marker ends the run failed / interrupted, with its terminal frame', async () => {
+  const h = setup();
+  const reg = await startedRun(h);
+  h.append({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'sleep 600' } }] } });
+  h.activity.pollNow();
+  h.clock.advance(1000);
+  h.append({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', is_error: true, content: '[Request interrupted by user for tool use]' }] } });
+  h.append(interruptRec('[Request interrupted by user for tool use]'));
+  h.activity.pollNow();
+  const last = lastFrame(h.sent, reg.runId);
+  assert.equal(last.state, 'failed');
+  assert.equal(last.end_reason, 'interrupted');
+  assert.deepEqual(validateFrameV3(last), []);
+  assert.equal(h.activity.attribution.openRuns().length, 0, 'closed at once, no 120 s no-reply wait');
+  assert.match(h.activity.statsLine(), /runs_closed=\{failed\/interrupted:1\}/);
+  h.activity.stop();
+});
+
+test('OPENM-1831 Claude Esc mid-thinking / text: "[Request interrupted by user]" ends the run failed / interrupted', async () => {
+  const h = setup();
+  const reg = await startedRun(h);
+  h.append({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'x', signature: 's' }, { type: 'text', text: '先查一下报价。' }] } });
+  h.activity.pollNow();
+  h.clock.advance(1000);
+  h.append(interruptRec('[Request interrupted by user]'));
+  h.activity.pollNow();
+  const last = lastFrame(h.sent, reg.runId);
+  assert.equal(last.state, 'failed');
+  assert.equal(last.end_reason, 'interrupted');
+  assert.deepEqual(validateFrameV3(last), []);
+  // Nothing later reopens or re-closes it (no no_reply after the grace).
+  const n = states(h.sent, reg.runId).length;
+  h.clock.advance(200_000);
+  h.activity.pollNow();
+  h.activity.emitter.tick();
+  assert.equal(states(h.sent, reg.runId).length, n, 'no frame after its terminal frame');
+  assert.match(h.activity.statsLine(), /runs_closed=\{failed\/interrupted:1\}/);
+  h.activity.stop();
+});
+
+test('OPENM-1831 a run whose reply was delivered stays done when the turn is then interrupted', async () => {
+  const h = setup();
+  const reg = await startedRun(h);
+  const store = createRunStore({ dir: h.runsDir });
+  const plan = planReplyMetadata({ convId: CONV, kind: 'text', bodyHash: 'h1', newKey: () => 'c_1', now: h.clock.now(), store });
+  plan.settle('ok');
+  h.clock.advance(700);
+  h.activity.pollNow();
+  assert.equal(lastFrame(h.sent, reg.runId).state, 'done');
+  const n = states(h.sent, reg.runId).length;
+  h.append(interruptRec('[Request interrupted by user]'));
+  h.activity.pollNow();
+  assert.equal(states(h.sent, reg.runId).length, n, 'no frame after its terminal done');
+  assert.equal(lastFrame(h.sent, reg.runId).end_reason, undefined);
+  assert.match(h.activity.statsLine(), /runs_closed=\{done:1\}/);
+  h.activity.stop();
+});
