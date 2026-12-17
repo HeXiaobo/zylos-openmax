@@ -389,7 +389,7 @@ test('decline: an earlier turn\'s single command that reads the skill and marks 
 const DECLINE_CLI = '~/zylos/.claude/skills/openmax/src/cli/skills.js';
 const declineMany = (...skills) => toolRec('Bash', { command: `node ${DECLINE_CLI} decline ${skills.join(' ')}` });
 const readSkill = (h, dir) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills', dir, 'SKILL.md') });
-// X1 / X2: four more local picks besides the host's own.
+// X1 / X2: three more local picks besides the host's own two (five in all).
 const PICK_DIRS = ['weekly-report', 'openmax-product-faq', 'price-watch', 'trip-plan', 'doc-lint'];
 const PICKS = PICK_DIRS.map((d) => `local:${d}`);
 function withPicks(host) {
@@ -448,7 +448,7 @@ test('decline with literal and non-literal operands: each literal one counts, `$
     const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()],
       [userRec(inbound()), readSkill(host, 'weekly-report'), readSkill(host, 'openmax-product-faq'), toolRec('Bash', { command: cmd }), sendRec(), turnEnd()],
       { selected: PICKS.slice(0, 2) });
-    // weekly-report written out → 没用到; faq may be what the rest held: still listed as used.
+    // weekly-report written out → 没用到; faq is no operand written out (an expansion or a redirect target): still listed as used.
     assert.deepEqual(out, { complete: true, skillIds: [FAQ], reasons: [] }, rest);
     assert.deepEqual(reg.scan.declined, ['local:weekly-report'], rest);
   }
