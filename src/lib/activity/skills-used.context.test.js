@@ -558,7 +558,7 @@ test('decline: a Codex tool_end (codex-rollout.js function_call_output) carries 
   assert.deepEqual(cliDeclined({ ...start, input: { command: 'echo hi' } }, end), [], 'not the marker');
 });
 
-// OPENM-1903 / wsb#1053: several picks that do not apply are declined in one call, ids written out.
+// OPENM-1933 / wsb#1062 (follow-up of OPENM-1903): several picks that do not apply are declined in one call, ids written out.
 // X1 / X2: three more local picks besides the host's own two (five in all).
 const PICK_DIRS = ['weekly-report', 'openmax-product-faq', 'price-watch', 'trip-plan', 'doc-lint'];
 const PICKS = PICK_DIRS.map((d) => `local:${d}`);
@@ -592,7 +592,7 @@ test('X1 / X2 (OPENM-1903): five picks read and declined in one call, the Agent 
   }
 });
 
-test('decline in a loop (`for s in a b; do … decline $s; done`, wsb#1053): the CLI ran once per skill, so each one it accepted is declined', () => {
+test('decline in a loop (`for s in a b; do … decline $s; done`, OPENM-1933 / wsb#1062): the CLI ran once per skill, so each one it accepted is declined', () => {
   const host = makeHost();
   const text = `${cliOutput(['decline', 'weekly-report'])}\n${cliOutput(['decline', 'openmax-product-faq'])}`;
   const loop = bashCall(`for s in weekly-report openmax-product-faq; do node ${DECLINE_CLI} decline $s; done`, text);
@@ -619,13 +619,16 @@ const MISSED = [
   'echo \'{"ok":true,"declined":"faq"}\'', 'printf \'%s\\n\' \'{"ok":true,"declined":["weekly","faq"]}\'',
 ];
 
-// The probes really run in bash, so what a probe may contain is allowlisted (0T R1 P2, R2 F1). Checked by
-// probeViolations, and runProbeTable checks every probe before it spawns any (a run filtered to one test
-// still checks): after quotes and backslashes are removed, every word is one of PROBE_WORDS, every token with
-// a `/` is one of PROBE_PATHS, and none of `command -p`, `env -i` without PATH=, `hash`, `exec -c` is used;
-// a probe that names PATH names no SHIMMED command and expands no variable. A shim dir first in PATH answers
-// for SHIMMED: sudo runs the rest as the same user (so `sudo -n node …` still probes the scan), the others
-// refuse; it also covers such a name built at run time from allowed words.
+// The probes really run in bash. The boundary is the kernel: every probe runs under `setpriv --no-new-privs`
+// (spawnProbe), so sudo, su, pkexec or any setuid binary cannot gain privileges however a probe reaches it
+// (0T R3). What a probe may contain is a tripwire on top, checked by probeViolations before runProbeTable
+// spawns any probe (a run filtered to one test still checks): after quotes and backslashes are removed, every
+// word is one of PROBE_WORDS and every token with a `/` one of PROBE_PATHS; no `command -p`, `hash`, `exec -c`,
+// `${…}`, brace expansion outside PROBE_PATHS, printf in a command substitution, eval other than `eval node …`,
+// env option other than `-i` (only with PATH=) or `-u NAME`; a probe naming PATH names no SHIMMED command and
+// expands no variable. A shim dir first in PATH answers for SHIMMED by name: sudo runs the rest as the same
+// user (so `sudo -n node …` still probes the scan), the others refuse. Not covered: a command that needs no
+// privileges (rm, say) built at run time from allowed words runs as the test user.
 const PROBE_WORDS = new Set(('CLI E EMPTY EOF FOO HOME NODE_OPTIONS PATH ROOT UNSET_Y V X a ab b bin body builtin c c0 case '
   + 'cat cd cli command comment date decline declined dev do done echo env esac eval exec exit f fa false faq faq2 faqfaq fd fi '
   + 'foo for foreground g head hi i if in its js k local more n nice no-warnings node nodejs nohup nonexistent null ok out '
@@ -636,6 +639,21 @@ const PROBE_PATHS = new Set(['/usr/bin:/bin:/usr/local/bin', '/usr/bin/node', '/
 const SHIMMED = ['sudo', 'doas', 'su', 'pkexec', 'runuser', 'systemctl', 'service', 'shutdown', 'reboot', 'halt', 'poweroff',
   'mount', 'umount', 'iptables', 'ip', 'apt', 'apt-get', 'dnf', 'yum', 'snap', 'curl', 'wget', 'nc', 'ssh', 'scp', 'pkill', 'killall'];
 const AS_SELF = ['sudo'];
+const SETPRIV = '/usr/bin/setpriv';
+function spawnProbe(command, opts) {
+  return spawnSync(SETPRIV, ['--no-new-privs', 'bash', '-c', command], opts);
+}
+// The env options a probe may use: -i (with PATH=, rule env-i) and -u NAME.
+function envOptionsOk(p) {
+  for (const m of p.matchAll(/\benv\b/g)) {
+    const toks = p.slice(m.index + 3).trim().split(/\s+/);
+    for (let i = 0; i < toks.length && toks[i].startsWith('-'); i++) {
+      if (toks[i] === '-u') i++;
+      else if (toks[i] !== '-i') return false;
+    }
+  }
+  return true;
+}
 // The rules a probe breaks, by name ([] = allowed).
 function probeViolations(probe) {
   const p = probe.replace(/['"\\]/g, '');
@@ -648,12 +666,20 @@ function probeViolations(probe) {
   if (/\bhash\b/.test(p)) out.push('hash');
   if (/\bexec\s+(-\S+\s+)*-[A-Za-z]*c/.test(p)) out.push('exec-c');
   if (words.includes('PATH') && (words.some((w) => SHIMMED.includes(w)) || p.includes('$'))) out.push('path-reset');
+  if (p.includes('${')) out.push('param-expansion');
+  if (/(\$\(|`)\s*printf\b/.test(p)) out.push('printf-subst');
+  if (/\beval\b(?!\s+node\s)/.test(p)) out.push('eval');
+  if (!envOptionsOk(p)) out.push('env-opt');
+  // Brace expansion happens only outside quotes.
+  const unquoted = probe.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, '').replace(/\\/g, '');
+  if (unquoted.split(/[\s;|&()<>`$=]+/).some((t) => /\{[^{}]*(,|\.\.)[^{}]*\}/.test(t) && !PROBE_PATHS.has(t))) out.push('brace');
   return out;
 }
 function assertProbesAllowed(probes) {
   for (const p of probes) assert.deepEqual(probeViolations(p), [], `probe not allowed: ${p}`);
 }
 function probeEnv(dir) {
+  assert.ok(fs.existsSync(SETPRIV), `${SETPRIV} is missing: the real-bash probes do not run without no_new_privs`);
   const shim = path.join(dir, 'shim');
   fs.mkdirSync(shim, { recursive: true });
   for (const c of SHIMMED) {
@@ -664,10 +690,11 @@ function probeEnv(dir) {
     fs.writeFileSync(path.join(shim, c), body, { mode: 0o755 });
   }
   const env = { ...process.env, PATH: `${shim}:${process.env.PATH}`, HOME: dir, s: 'faq', x: 'faq' };
-  // Every shim resolves first, and sudo runs as the same user.
-  const r = spawnSync('bash', ['-c', `for c in ${SHIMMED.join(' ')}; do command -v "$c"; done`], { env, encoding: 'utf8' });
+  // The probe shell has no_new_privs, every shim resolves first, and sudo runs as the same user.
+  assert.match(spawnProbe('grep NoNewPrivs /proc/self/status', { env, encoding: 'utf8' }).stdout, /^NoNewPrivs:\s+1$/m);
+  const r = spawnProbe(`for c in ${SHIMMED.join(' ')}; do command -v "$c"; done`, { env, encoding: 'utf8' });
   assert.deepEqual(r.stdout.trim().split('\n'), SHIMMED.map((c) => path.join(shim, c)));
-  assert.equal(spawnSync('bash', ['-c', 'sudo -n -E id -u'], { env, encoding: 'utf8' }).stdout.trim(), String(process.getuid()));
+  assert.equal(spawnProbe('sudo -n -E id -u', { env, encoding: 'utf8' }).stdout.trim(), String(process.getuid()));
   return env;
 }
 
@@ -678,7 +705,10 @@ function runProbeTable(probes) {
   try {
     const real = new URL('../../cli/skills.js', import.meta.url).href;
     const log = path.join(dir, 'log');
+    const nnpOff = path.join(dir, 'nnp-off');
     const standIn = `import fs from 'node:fs';\nimport { main } from ${JSON.stringify(real)};\n`
+      // Every CLI run inside a probe records it if it runs without no_new_privs.
+      + `if (!/^NoNewPrivs:\\s+1$/m.test(fs.readFileSync('/proc/self/status', 'utf8'))) fs.writeFileSync(${JSON.stringify(nnpOff)}, '');\n`
       // Logged before it is printed: a printed line is always in the log, also when the probe is cut short.
       + `process.exitCode = main(process.argv.slice(2), { print: (l) => { `
       + `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([].concat(JSON.parse(l).declined)) + '\\n'); console.log(l); } });\n`;
@@ -702,10 +732,11 @@ function runProbeTable(probes) {
       fs.rmSync(cwd, { recursive: true, force: true });
       fs.mkdirSync(cwd);
       for (const f of ['a', 'b', 'weekly', 'faq']) fs.writeFileSync(path.join(cwd, f), '');
-      const r = spawnSync('bash', ['-c', command], { cwd, input: '', encoding: 'utf8', env, timeout: 10000 });
+      const r = spawnProbe(command, { cwd, input: '', encoding: 'utf8', env, timeout: 10000 });
       // Bash that cannot run at all (ENOENT, EPERM …) proves nothing: fail, do not pass vacuously.
       if (r.error && r.error.code !== 'ETIMEDOUT') assert.fail(`bash did not run: ${r.error.code || r.error.message} (${raw})`);
       if (!r.error) completed++;
+      assert.ok(!fs.existsSync(nnpOff), `the CLI ran without no_new_privs: ${raw}`);
       const accepted = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').flatMap((l) => JSON.parse(l)) : [];
       const text = [r.stdout, r.stderr].filter(Boolean).join('\n');
       const printed = text.split('\n').flatMap((l) => { try { const v = JSON.parse(l); return v?.ok === true ? [].concat(v.declined) : []; } catch { return []; } });
@@ -726,7 +757,7 @@ function runProbeTable(probes) {
 test('decline probes: only allowlisted words and paths, no PATH bypass; the table refuses a probe before spawning any', () => {
   assertProbesAllowed(PROBES);
   assert.ok(PROBES.some((p) => probeViolations(p).length === 0 && /\bsudo\b/.test(p)), 'the sudo probes are still there');
-  // Forms that would reach the host's real sudo past the shim, or a command outside the vocabulary (0T R2 F1).
+  // Forms that would reach the host's real sudo past the shim, or a command outside the vocabulary (0T R2 F1, R3).
   for (const [probe, rule] of [
     ['command -p sudo -n node CLI decline weekly faq', 'command-p'],
     ['command -pv sudo', 'command-p'],
@@ -741,9 +772,26 @@ test('decline probes: only allowlisted words and paths, no PATH bypass; the tabl
     ['pm2 kill', 'word'], ['chown -R x /', 'word'], ['docker ps', 'word'], ['crontab -r', 'word'], ['kill 1', 'word'],
     ['env -i PATH=/usr/bin:/bin:/usr/local/bin sudo -n node CLI decline weekly faq', 'path-reset'],
     ['env -i PATH=/usr/bin:/bin:/usr/local/bin $s$u node CLI decline weekly faq', 'path-reset'],
+    // Built at run time (0T R3): the allowlist is only a tripwire for these; no_new_privs is the boundary.
+    ['x=/usr/bin/node; ${x%node}sudo -n true', 'param-expansion'],
+    ["$(printf '\\57\\165\\163\\162\\57\\142\\151\\156\\57\\163\\165\\144\\157') -n true", 'printf-subst'],
+    ["`printf '\\163\\165\\144\\157'` -n true", 'printf-subst'],
+    ["eval \"$(printf '\\162\\155 -\\162\\146 \\176')\"", 'eval'],
+    ['env - sudo -n true', 'env-opt'],
+    ['env --i sudo', 'env-opt'],
+    ['env -u X -i0 sudo', 'env-opt'],
+    ['PATH=/usr/bin:/bin:/usr/local/bin s{u,u}do -n true', 'brace'],
+    ['s{u..u}do -n true', 'brace'],
+    ['eval P"A"TH=/usr/bin:/bin:/usr/local/bin; s{u,u}do', 'eval'],
   ]) assert.ok(probeViolations(probe).includes(rule), `${rule} not caught: ${probe}`);
   // The table checks before it spawns: `hash` alone is harmless if it did run.
   assert.throws(() => runProbeTable(['hash']), /probe not allowed: hash/);
+});
+
+test('decline probes run under no_new_privs: a setuid sudo cannot gain root however a probe reaches it', () => {
+  assert.ok(fs.existsSync(SETPRIV), `${SETPRIV} is missing: the real-bash probes do not run without no_new_privs`);
+  const r = spawnProbe('grep NoNewPrivs /proc/self/status', { encoding: 'utf8' });
+  assert.match(r.stdout, /^NoNewPrivs:\s+1$/m);
 });
 
 test('decline scan against real bash and the real CLI: exactly what the CLI printed, never a skill it did not accept', () => {
