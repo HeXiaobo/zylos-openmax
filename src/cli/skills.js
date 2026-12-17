@@ -21,21 +21,22 @@
  * skill is one shell-safe word (unlike the other CLIs' JSON parameter).
  *
  * Only skills of this host are accepted (OPENM-1933 / wsb#1062): a misspelled
- * name used to answer ok and decline nothing, while the Agent told the user
- * the skill was not used. Each operand must be a word the scan maps to a
- * skill_id, read with the scan's own map (buildSkillIdMap) of the same skills
- * dir ($HOME/zylos/.claude/skills, advanceScan's default): a skill directory
- * name (market--weather-query, weekly-report), `local:<dir>` of a non-market
- * directory, a market skill_id from a market directory's `.market-managed`,
- * or a SKILL.md `name`. Every skill in that dir counts, system skills
- * (openmax, comm-bridge …) included; declining one the turn did not use is
- * harmless. Not accepted, as the scan maps them to no skill_id: a `name` two
- * skills claim with different ids (decline it by its directory name), a
- * market directory without a readable `.market-managed`, a directory with no
- * SKILL.md. A market skill that is installed but disabled (moved to the market
- * data dir's disabled/ area, src/market/skills.js) is accepted by its skill_id
- * only: the scan takes an unmapped word as the id itself, so the id still
- * matches the pick while its directory name would match nothing.
+ * name used to answer ok and decline nothing, while the Agent (asked to say so
+ * in its reply) would tell the user the skill was not used. Each operand must
+ * be a word the scan maps to a skill_id, read with the scan's own map
+ * (buildSkillIdMap) of the same skills dir ($HOME/zylos/.claude/skills,
+ * advanceScan's default): a skill directory name (market--weather-query,
+ * weekly-report), `local:<dir>` of a non-market directory, a market skill_id
+ * from a market directory's `.market-managed`, or a SKILL.md `name`. Every
+ * skill in that dir counts, system skills (openmax, comm-bridge …) included;
+ * declining one the turn did not use is harmless. Not accepted, as the scan
+ * maps them to no skill_id: a `name` two skills claim with different ids
+ * (decline it by its directory name), a market directory without a readable
+ * `.market-managed`, a directory with no SKILL.md. A market skill that is
+ * installed but disabled (moved to the market data dir's disabled/ area,
+ * src/market/skills.js) is accepted by its skill_id only: the scan takes an
+ * unmapped word as the id itself, so the id still matches the pick while its
+ * directory name would match nothing.
  *
  * Output: JSON on stdout, exit 0. Errors are JSON on stderr, exit 1, nothing
  * on stdout, nothing declined — checked in this order:

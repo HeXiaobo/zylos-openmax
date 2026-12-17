@@ -342,7 +342,8 @@ test('merged turn: the lead\'s own picks decide skill_in_context (msg2 leads, it
 // the call with what the real CLI prints for those operands (quotes removed as the shell would).
 const DECLINE_CLI = '~/zylos/.claude/skills/openmax/src/cli/skills.js';
 // The CLI accepts only skills of the host (OPENM-1933 / wsb#1062): it checks the names against a host with
-// every skill these tests decline (makeHost's three and the extra picks, withPicks), made on first use.
+// every skill these tests decline (makeHost's three and the extra picks, withPicks), made on first use, except
+// `no-such-skill`, which it refuses (unknown_skill), so that call prints no decline line.
 let cliHost = null;
 const cliOutput = (argv) => {
   const lines = [];
@@ -724,9 +725,10 @@ function runProbeTable(probes) {
     const log = path.join(dir, 'log');
     const nnpOff = path.join(dir, 'nnp-off');
     // A skill for every probe word and for the words the shell builds from them, so the CLI's name check
-    // (OPENM-1933) accepts what the probes decline; `.`, `..` and `a:b` cannot be skills, so those probes print nothing.
+    // (OPENM-1933) accepts what the probes decline; `.`, `..` and `a:b` name no skill directory the scan maps (dot
+    // dirs are skipped, `a:b` is no local id), so there is none for them and those three probes print nothing.
     const skillsDir = path.join(dir, 'skills');
-    for (const w of [...PROBE_WORDS, '0', '1', '2faq', 'faq2x', 'price-watch-v2', '-', '--', '-faq']) {
+    for (const w of [...PROBE_WORDS, '0', '1', '2faq', 'faq2x', 'price-watch-v2', '-', '--', '-faq', '99999999999']) {
       fs.mkdirSync(path.join(skillsDir, w), { recursive: true });
       fs.writeFileSync(path.join(skillsDir, w, 'SKILL.md'), `---\nname: ${w}\n---\n`);
     }
