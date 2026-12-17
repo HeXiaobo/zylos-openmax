@@ -137,8 +137,9 @@
  * the command text, OPENM-1903): a read before it is not a use after all. It
  * only removes: a Skill call of the skill after that result lists it again
  * (later reads or runs do not); a decline of a skill the turn did not use,
- * or of a name that maps to no skill (kept in `declined` as written),
- * removes nothing from the list. A declined pick is a definite 没用到 even
+ * or of a name that maps to no skill (kept in `declined` as written; the CLI
+ * refuses such a name since OPENM-1933, unknown_skill, all but a disabled
+ * market skill's id), removes nothing from the list. A declined pick is a definite 没用到 even
  * when it was loaded in an earlier turn (no skill_in_context). Marks of
  * earlier turns do not count: the look-back records loads only and applies no
  * decline, so an earlier command that both reads a skill's file and declines
@@ -594,9 +595,11 @@ function marketSkillId(dirPath) {
  * claims is not a skill of this host: a Claude Code built-in, a plugin's, a
  * user-level one).
  * `resolveDir` maps a skill directory name alone (a SKILL.md read names the
- * directory, not the skill).
+ * directory, not the skill). `isId` tells whether some skill directory here
+ * maps to that skill_id (a market id, `local:<dir>`); `readable` whether the
+ * directory could be listed at all (src/cli/skills.js decline, OPENM-1933).
  * @returns {{ resolve: (name: string) => string|null, resolveDir: (dir: string) => string|null,
- *   known: (name: string) => boolean }}
+ *   known: (name: string) => boolean, isId: (id: string) => boolean, readable: boolean }}
  */
 export function buildSkillIdMap({ skillsDir }) {
   const byKey = new Map();
@@ -607,7 +610,8 @@ export function buildSkillIdMap({ skillsDir }) {
     else byKey.set(key, id);
   };
   let names = [];
-  try { names = fs.readdirSync(skillsDir); } catch {}
+  let readable = false;
+  try { names = fs.readdirSync(skillsDir); readable = true; } catch {}
   for (const dir of names) {
     if (dir.startsWith('.')) continue;
     const p = path.join(skillsDir, dir);
@@ -625,6 +629,8 @@ export function buildSkillIdMap({ skillsDir }) {
     resolve: (name) => (typeof name === 'string' && byKey.get(name)) || null,
     resolveDir: (dir) => (typeof dir === 'string' && byDir.get(dir)) || null,
     known: (name) => typeof name === 'string' && byKey.has(name),
+    isId: (id) => typeof id === 'string' && [...byDir.values()].includes(id),
+    readable,
   };
 }
 
