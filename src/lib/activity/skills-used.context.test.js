@@ -784,7 +784,7 @@ test('decline probes: only allowlisted words and paths, no PATH bypass; the tabl
     ['pm2 kill', 'word'], ['chown -R x /', 'word'], ['docker ps', 'word'], ['crontab -r', 'word'], ['kill 1', 'word'],
     ['env -i PATH=/usr/bin:/bin:/usr/local/bin sudo -n node CLI decline weekly faq', 'path-reset'],
     ['env -i PATH=/usr/bin:/bin:/usr/local/bin $s$u node CLI decline weekly faq', 'path-reset'],
-    // Built at run time (0T R3): the allowlist is only a tripwire for these; no_new_privs is the boundary.
+    // Built at run time (0T R3): tripwire only; no_new_privs stops a setuid gain inside the probe tree, no more.
     ['x=/usr/bin/node; ${x%node}sudo -n true', 'param-expansion'],
     ["$(printf '\\57\\165\\163\\162\\57\\142\\151\\156\\57\\163\\165\\144\\157') -n true", 'printf-subst'],
     ["`printf '\\163\\165\\144\\157'` -n true", 'printf-subst'],
