@@ -620,7 +620,7 @@ const MISSED = [
 ];
 
 // The probes really run in bash. Every probe runs under `setpriv --no-new-privs` (spawnProbe), so a setuid
-// binary (sudo, su, pkexec …) exec'd inside the probe's process tree cannot gain privileges (0T R3). That is
+// binary (sudo, su, pkexec …) exec'd inside the probe's process tree cannot gain privileges. That is
 // all no_new_privs gives: a probe keeps the test user's rights. A command built at run time can use them, and
 // on a typical dev host they include group sockets (docker, lxd: `docker run -v /:/h` is root-equivalent with
 // no setuid) and asking a daemon already running outside the tree (pm2, systemd --user, tmux, at / cron) to
@@ -769,7 +769,7 @@ function runProbeTable(probes) {
 test('decline probes: only allowlisted words and paths, no PATH bypass; the table refuses a probe before spawning any', () => {
   assertProbesAllowed(PROBES);
   assert.ok(PROBES.some((p) => probeViolations(p).length === 0 && /\bsudo\b/.test(p)), 'the sudo probes are still there');
-  // Forms that would reach the host's real sudo past the shim, or a command outside the vocabulary (0T R2 F1, R3).
+  // Forms that would reach the host's real sudo past the shim, or a command outside the vocabulary.
   for (const [probe, rule] of [
     ['command -p sudo -n node CLI decline weekly faq', 'command-p'],
     ['command -pv sudo', 'command-p'],
@@ -784,7 +784,7 @@ test('decline probes: only allowlisted words and paths, no PATH bypass; the tabl
     ['pm2 kill', 'word'], ['chown -R x /', 'word'], ['docker ps', 'word'], ['crontab -r', 'word'], ['kill 1', 'word'],
     ['env -i PATH=/usr/bin:/bin:/usr/local/bin sudo -n node CLI decline weekly faq', 'path-reset'],
     ['env -i PATH=/usr/bin:/bin:/usr/local/bin $s$u node CLI decline weekly faq', 'path-reset'],
-    // Built at run time (0T R3): tripwire only; no_new_privs stops a setuid gain inside the probe tree, no more.
+    // Built at run time: tripwire only; no_new_privs stops a setuid gain inside the probe tree, no more.
     ['x=/usr/bin/node; ${x%node}sudo -n true', 'param-expansion'],
     ["$(printf '\\57\\165\\163\\162\\57\\142\\151\\156\\57\\163\\165\\144\\157') -n true", 'printf-subst'],
     ["`printf '\\163\\165\\144\\157'` -n true", 'printf-subst'],
@@ -795,7 +795,7 @@ test('decline probes: only allowlisted words and paths, no PATH bypass; the tabl
     ['PATH=/usr/bin:/bin:/usr/local/bin s{u,u}do -n true', 'brace'],
     ['s{u..u}do -n true', 'brace'],
     ['eval P"A"TH=/usr/bin:/bin:/usr/local/bin; s{u,u}do', 'eval'],
-    // Commands built at run time that keep the test user's rights (0T R4): tripwire only.
+    // Commands built at run time that keep the test user's rights: tripwire only.
     ["printf '\\144\\157\\143\\153\\145\\162\\40\\160\\163' | xargs env", 'xargs'],
     ["printf -v X '\\144\\157\\143\\153\\145\\162'; $X $V", 'printf-v'],
     ["$(builtin printf '\\163\\165\\144\\157') -n true", 'subst-wrapper'],
