@@ -85,6 +85,16 @@ function cleanText(v) {
 
 const escapeAmp = (s) => s.replace(/&/g, '&amp;');
 
+/**
+ * A sender-written value for a quoted attribute of a bridge element: the same
+ * rule as <agent-context> attributes (NFKC first, so a full-width ＂ or ＜ is
+ * folded and then dropped; no control, format or default-ignorable
+ * characters; `&` escaped). '' when nothing is left.
+ */
+export function contextAttrText(v) {
+  return escapeAmp(cleanText(v));
+}
+
 /** Whether `type` may be rendered as an <agent-context> line. */
 export function isRenderableType(type) {
   return typeof type === 'string' && NAME_RE.test(type)

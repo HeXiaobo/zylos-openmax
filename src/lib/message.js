@@ -41,7 +41,7 @@ import { extractWorkReferences, formatWorkReferenceContext } from './work-refere
 import { formatConnectorPreference } from './connector-preference.js';
 import { formatSkillPreference } from './skill-preference.js';
 import { formatWfContext } from './wf-context.js';
-import { formatAgentContext } from './generic-context.js';
+import { formatAgentContext, contextAttrText } from './generic-context.js';
 import { formatAnswerDepth } from './answer-depth.js';
 import { verifiedExcerptText } from './quote-excerpt.js';
 import { formatForwardedChatHistory, chatHistoryBudget, indentBreaks } from './forwarded.js';
@@ -207,11 +207,10 @@ function senderAttr(v) {
   return escapeXml(senderText(v));
 }
 
-// A quote attribute value: one line, no quotes or angle brackets, no
-// control / format characters, so it stays inside its own quotes.
-function quoteAttr(v) {
-  return String(v).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>"]/gu, '').trim();
-}
+// A quote attribute value: the <agent-context> attribute rule (NFKC, then no
+// quotes, angle brackets, control / format / ignorable characters; `&`
+// escaped), so a full-width ＂ cannot end the value for the reader.
+const quoteAttr = contextAttrText;
 
 // Byte cap of the <quotes> block (10 quotes of 1,000 + 500 code points fit
 // well below it); quotes that do not fit are left out and counted.
