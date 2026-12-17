@@ -612,6 +612,24 @@ test('a host skill whose name maps to no skill_id → unrecognized_skill; a name
   assert.deepEqual(out.skillIds, ['local:weekly-report']);
 });
 
+test('buildSkillIdMap.isId — a skill_id some skill dir maps to (market id, local:<dir>); readable — the dir was listed (OPENM-1933 / wsb#1062)', () => {
+  const host = makeHost();
+  const map = buildSkillIdMap({ skillsDir: path.join(host.zylosDir, '.claude/skills') });
+  assert.equal(map.readable, true);
+  assert.equal(map.isId('sk_mkt_1'), true);
+  assert.equal(map.isId('local:weekly-report'), true);
+  assert.equal(map.isId('local:openmax'), true);
+  // A dir name or skill name is not an id; nor is an id no dir maps to.
+  assert.equal(map.isId('market--price-grab'), false);
+  assert.equal(map.isId('weekly-report'), false);
+  assert.equal(map.isId('local:market--price-grab'), false);
+  assert.equal(map.isId('sk_mkt_2'), false);
+  assert.equal(map.isId(null), false);
+  const gone = buildSkillIdMap({ skillsDir: path.join(host.zylosDir, 'no-such-dir') });
+  assert.equal(gone.readable, false);
+  assert.equal(gone.isId('sk_mkt_1'), false);
+});
+
 test('buildSkillIdMap.known — any name a skill dir claims, mapped or not', () => {
   const host = makeHost({ marketFile: null });
   const map = buildSkillIdMap({ skillsDir: path.join(host.zylosDir, '.claude/skills') });
