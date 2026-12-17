@@ -619,16 +619,21 @@ const MISSED = [
   'echo \'{"ok":true,"declined":"faq"}\'', 'printf \'%s\\n\' \'{"ok":true,"declined":["weekly","faq"]}\'',
 ];
 
-// The probes really run in bash. The boundary is the kernel: every probe runs under `setpriv --no-new-privs`
-// (spawnProbe), so sudo, su, pkexec or any setuid binary cannot gain privileges however a probe reaches it
-// (0T R3). What a probe may contain is a tripwire on top, checked by probeViolations before runProbeTable
-// spawns any probe (a run filtered to one test still checks): after quotes and backslashes are removed, every
-// word is one of PROBE_WORDS and every token with a `/` one of PROBE_PATHS; no `command -p`, `hash`, `exec -c`,
-// `${…}`, brace expansion outside PROBE_PATHS, printf in a command substitution, eval other than `eval node …`,
-// env option other than `-i` (only with PATH=) or `-u NAME`; a probe naming PATH names no SHIMMED command and
-// expands no variable. A shim dir first in PATH answers for SHIMMED by name: sudo runs the rest as the same
-// user (so `sudo -n node …` still probes the scan), the others refuse. Not covered: a command that needs no
-// privileges (rm, say) built at run time from allowed words runs as the test user.
+// The probes really run in bash. Every probe runs under `setpriv --no-new-privs` (spawnProbe), so a setuid
+// binary (sudo, su, pkexec …) exec'd inside the probe's process tree cannot gain privileges (0T R3). That is
+// all no_new_privs gives: a probe keeps the test user's rights. A command built at run time can use them, and
+// on a typical dev host they include group sockets (docker, lxd: `docker run -v /:/h` is root-equivalent with
+// no setuid) and asking a daemon already running outside the tree (pm2, systemd --user, tmux, at / cron) to
+// run something, which can then use a passwordless sudo. Against that the protection is that the probes in
+// testdata/decline-bash-probes.json are reviewed data, and what a probe may contain is a tripwire, checked by
+// probeViolations before runProbeTable spawns any probe (a run filtered to one test still checks): after
+// quotes and backslashes are removed, every word is one of PROBE_WORDS and every token with a `/` one of
+// PROBE_PATHS; no `command -p`, `hash`, `exec -c`, `${…}`, brace expansion outside PROBE_PATHS, `printf -v`,
+// printf or a wrapper (builtin, time, command, exec, env, eval, nice, nohup, timeout, xargs) first in a
+// command substitution, eval other than `eval node …`, xargs other than `xargs node …`, env option other than
+// `-i` (only with PATH=) or `-u NAME`; a probe naming PATH names no SHIMMED command and expands no variable.
+// The tripwire does not stop every command built at run time. A shim dir first in PATH answers for SHIMMED
+// by name: sudo runs the rest as the same user (so `sudo -n node …` still probes the scan), the others refuse.
 const PROBE_WORDS = new Set(('CLI E EMPTY EOF FOO HOME NODE_OPTIONS PATH ROOT UNSET_Y V X a ab b bin body builtin c c0 case '
   + 'cat cd cli command comment date decline declined dev do done echo env esac eval exec exit f fa false faq faq2 faqfaq fd fi '
   + 'foo for foreground g head hi i if in its js k local more n nice no-warnings node nodejs nohup nonexistent null ok out '
@@ -674,6 +679,9 @@ function probeViolations(probe) {
   if (/(\$\(|`)\s*printf\b/.test(p)) out.push('printf-subst');
   if (/\beval\b(?!\s+node\s)/.test(p)) out.push('eval');
   if (!envOptionsOk(p)) out.push('env-opt');
+  if (/\bxargs\b(?!\s+node\s)/.test(p)) out.push('xargs');
+  if (/\bprintf\s+(-\S+\s+)*-[A-Za-z]*v/.test(p)) out.push('printf-v');
+  if (/(\$\(|`)\s*(builtin|time|command|exec|env|eval|nice|nohup|timeout|xargs)\b/.test(p)) out.push('subst-wrapper');
   // Brace expansion happens only outside quotes.
   const unquoted = probe.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, '').replace(/\\/g, '');
   if (unquoted.split(/[\s;|&()<>`$=]+/).some((t) => /\{[^{}]*(,|\.\.)[^{}]*\}/.test(t) && !PROBE_PATHS.has(t))) out.push('brace');
@@ -787,6 +795,12 @@ test('decline probes: only allowlisted words and paths, no PATH bypass; the tabl
     ['PATH=/usr/bin:/bin:/usr/local/bin s{u,u}do -n true', 'brace'],
     ['s{u..u}do -n true', 'brace'],
     ['eval P"A"TH=/usr/bin:/bin:/usr/local/bin; s{u,u}do', 'eval'],
+    // Commands built at run time that keep the test user's rights (0T R4): tripwire only.
+    ["printf '\\144\\157\\143\\153\\145\\162\\40\\160\\163' | xargs env", 'xargs'],
+    ["printf -v X '\\144\\157\\143\\153\\145\\162'; $X $V", 'printf-v'],
+    ["$(builtin printf '\\163\\165\\144\\157') -n true", 'subst-wrapper'],
+    ["$(time printf '\\163\\165\\144\\157') -n true", 'subst-wrapper'],
+    ["`command printf x` -n true", 'subst-wrapper'],
   ]) assert.ok(probeViolations(probe).includes(rule), `${rule} not caught: ${probe}`);
   // The table checks before it spawns: `hash` alone is harmless if it did run.
   assert.throws(() => runProbeTable(['hash']), /probe not allowed: hash/);
@@ -798,7 +812,7 @@ test('decline probes: skipped (with the reason shown) only off Linux; on Linux t
   if (process.platform === 'linux') assert.equal(PROBE_SKIP, false);
 });
 
-test('decline probes run under no_new_privs: a setuid sudo cannot gain root however a probe reaches it', { skip: PROBE_SKIP }, () => {
+test('decline probes run under no_new_privs: a setuid binary exec\'d inside the probe tree cannot gain privileges', { skip: PROBE_SKIP }, () => {
   assert.ok(fs.existsSync(SETPRIV), `${SETPRIV} is missing: the real-bash probes do not run without no_new_privs`);
   const r = spawnProbe('grep NoNewPrivs /proc/self/status', { encoding: 'utf8' });
   assert.match(r.stdout, /^NoNewPrivs:\s+1$/m);
