@@ -42,7 +42,20 @@ import { askedOfList, findPendingQuestion, memberIdKey, storeConfirmParamsForCar
 import { readConfirmParams } from '../lib/confirm-params.js';
 import { capabilityHeaders, CAPABILITIES_HEADER_VALUE } from '../lib/request-spec/capabilities.js';
 import { exitAfterFlush } from '../lib/cli-exit.js';
-import { parseJsonLossless } from '../lib/lossless-json.js';
+import { containsUnsafeInteger, parseJsonLossless, rawifyUnsafeIntegers } from '../lib/lossless-json.js';
+
+// Proxy execute: an integer param beyond 2^53 is held as its exact digits (a
+// string, parseJsonLossless). Where the action's input_schema says integer /
+// number it is sent to cws-connect as an exact JSON number again, as before
+// the lossless parse (only without the rounding). The schema is fetched only
+// when such a value is present; without one the digits go as a string.
+async function exactProxyIntegers(execParams, getSchema) {
+  if (!containsUnsafeInteger(execParams)) return execParams;
+  let schema = null;
+  try { schema = await getSchema(); } catch { schema = null; }
+  if (typeof schema === 'string') { try { schema = JSON.parse(schema); } catch { schema = null; } }
+  return rawifyUnsafeIntegers(execParams, schema);
+}
 
 const [command, ...rest] = process.argv.slice(2);
 // Lossless: an integer param beyond 2^53 (e.g. a Shopee task_id) keeps its
@@ -2475,10 +2488,10 @@ async function runInvoke(trace) {
         open: (p, opts) => openLocalFile(p, opts),
         requestSlot: (body) => postForOrg(orgId, apiPath(uploadSlotPath(entry.id)), body),
         putFile: (url, opts) => putFileToPresignedUrl(url, opts),
-        execute: (execParams) => postForOrg(
+        execute: async (execParams) => postForOrg(
           orgId,
           apiPath(`/connect/connections/${entry.id}/actions/execute`),
-          { action: params.action, params: execParams },
+          { action: params.action, params: await exactProxyIntegers(execParams, () => getActionInputSchema(orgId, entry.applicationId, params.action)) },
         ),
       },
     );

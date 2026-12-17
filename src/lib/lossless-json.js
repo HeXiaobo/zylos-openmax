@@ -77,6 +77,14 @@ export function parseJsonLossless(text) {
 
 const HAS_RAW_JSON = typeof JSON.rawJSON === 'function';
 
+/** Whether `value` (any depth) holds an unsafe-integer digit string. */
+export function containsUnsafeInteger(value) {
+  if (typeof value === 'string') return isUnsafeIntegerLiteral(value);
+  if (Array.isArray(value)) return value.some(containsUnsafeInteger);
+  if (value && typeof value === 'object') return Object.values(value).some(containsUnsafeInteger);
+  return false;
+}
+
 function schemaTypes(schema) {
   if (!schema || typeof schema !== 'object') return [];
   return Array.isArray(schema.type) ? schema.type : [schema.type];

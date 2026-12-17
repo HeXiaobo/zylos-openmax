@@ -1123,7 +1123,6 @@ function isTextualContentType(contentType) {
   // "content-type: CONTENT_TYPE_JSON", INT 2026-12-17): malformed, so treat
   // it like an absent content-type (textual) instead of base64-ing JSON.
   if (!mime.includes('/')) return true;
-  if (mime.includes('json')) return true;                 // any */json, *+json, json-ish vendor type
   if (mime.startsWith('text/')) return true;              // text/*
   if (mime === 'application/json') return true;
   if (mime.endsWith('+json')) return true;                // *+json (e.g. application/ld+json)

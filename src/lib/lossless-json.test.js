@@ -9,10 +9,6 @@ import { assembleRequest, sendDirect, validateParams } from './direct-exec.js';
 const TASK_ID = '202612170000131371';
 const RAW = `{"error":"","message":"","warning":"","request_id":"e3e3e7f362d0efc0e91eda14922f3500","response":{"task_id":${TASK_ID}}}`;
 
-test('the bug: plain JSON.parse rounds the task_id to a different ID', () => {
-  assert.equal(String(JSON.parse(RAW).response.task_id), '202612170000131360');
-});
-
 test('parseJsonLossless keeps an unsafe integer as its exact digits', () => {
   const v = parseJsonLossless(RAW);
   assert.equal(v.response.task_id, TASK_ID);
@@ -135,6 +131,12 @@ test('sendDirect: Shopee "content-type: CONTENT_TYPE_JSON" is decoded as JSON, n
 
 test('sendDirect: a real binary content-type still goes base64', async () => {
   const impl = async () => new Response(Buffer.from([0xff, 0xfe, 0x00]), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+  const out = await sendDirect(assembleRequest(SHOPEE_GET, { task_id: '1' }, 'TOK'), { fetchImpl: impl });
+  assert.equal(out.body_encoding, 'base64');
+});
+
+test('sendDirect: a binary type that merely contains "json" stays base64 (e.g. application/x-ubjson)', async () => {
+  const impl = async () => new Response(Buffer.from([0x7b, 0xff, 0x00]), { status: 200, headers: { 'content-type': 'application/x-ubjson' } });
   const out = await sendDirect(assembleRequest(SHOPEE_GET, { task_id: '1' }, 'TOK'), { fetchImpl: impl });
   assert.equal(out.body_encoding, 'base64');
 });
