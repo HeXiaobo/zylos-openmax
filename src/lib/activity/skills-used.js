@@ -174,6 +174,7 @@ import { endpointSourceMessageId, messageContextFromSpillHead, readSpillHead, so
 import { createRunStore } from './run-store.js';
 import { SOURCE_MESSAGE_ID_RE, MAX_TRACKED_LOGS, MAX_LINE_BYTES, SKILL_RE } from './constants.js';
 import { isSystemSkillDir } from './system-skills.js';
+import { MAX_PREFERRED_SKILLS } from '../skill-preference.js';
 
 export const SKILLS_USED_DIR = process.env.OPENMAX_SKILLS_USED_DIR || path.join(RUNTIME_DIR, 'skills-used');
 export const MAX_SKILLS_USED_IDS = 50;
@@ -801,16 +802,20 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
     // 「不适用」: at the marker call's result, what the CLI printed leaves the turn's list.
     if ((acc.decline_calls || []).includes(ev.callId)) {
       acc.decline_calls = acc.decline_calls.filter((c) => c !== ev.callId);
-      // At most MAX_SKILLS_USED_IDS declined in the turn: beyond that nothing more
-      // leaves the list (a decline lost, never a wrong 没用到).
+      // At most MAX_PREFERRED_SKILLS (the most a user can pick) declined in the
+      // turn: beyond that nothing more leaves the list (a decline lost, never a
+      // wrong 没用到). Only what this result declines leaves the list: a skill a
+      // Skill call listed again after an earlier decline stays.
       const declined = new Set(acc.declined ||= []);
+      const now = new Set();
       for (const arg of declinedLines(ev)) {
-        if (declined.size >= MAX_SKILLS_USED_IDS) break;
+        if (declined.size >= MAX_PREFERRED_SKILLS) break;
         // A skill dir or name maps to its id; anything else is taken as the id itself.
         const id = resolveDir(arg) || resolve(arg) || arg;
+        now.add(id);
         if (!declined.has(id)) { declined.add(id); acc.declined.push(id); }
       }
-      if (acc.declined.length) acc.ids = acc.ids.filter((x) => !declined.has(x));
+      if (now.size) acc.ids = acc.ids.filter((x) => !now.has(x));
     }
     return;
   }
@@ -1379,7 +1384,7 @@ export const cliDeclined = (start, end) => (runsDeclineCli(start) ? declinedLine
  * redirected away) declines nothing; a failed call (isError: a later command
  * of it failed) still declines what its line says. A line the same call
  * prints some other way (`echo`) is not told apart. At most
- * MAX_SKILLS_USED_IDS skills are taken, in order; the rest declines nothing.
+ * MAX_PREFERRED_SKILLS skills are taken, in order; the rest declines nothing.
  */
 function declinedLines(end) {
   if (typeof end?.result?.text !== 'string') return [];
@@ -1392,7 +1397,7 @@ function declinedLines(end) {
     const skills = typeof v.declined === 'string' ? [v.declined] : v.declined;
     if (!Array.isArray(skills) || !skills.every((x) => typeof x === 'string' && SKILL_RE.test(x))) continue;
     for (const x of skills) {
-      if (out.size >= MAX_SKILLS_USED_IDS) break;
+      if (out.size >= MAX_PREFERRED_SKILLS) break;
       out.add(x);
     }
   }

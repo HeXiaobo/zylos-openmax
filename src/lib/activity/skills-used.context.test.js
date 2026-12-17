@@ -7,8 +7,9 @@ import { spawnSync } from 'node:child_process';
 
 import {
   registerSkillTurn, readSkillTurn, writeSkillTurn, advanceScan, finalizeScan, resolveTurnOutcome, planFirstReply,
-  followable, CONTEXT_LOOKBACK_BYTES, cliDeclined, MAX_SKILLS_USED_IDS,
+  followable, CONTEXT_LOOKBACK_BYTES, cliDeclined,
 } from './skills-used.js';
+import { MAX_PREFERRED_SKILLS } from '../skill-preference.js';
 import { main as cliMain } from '../../cli/skills.js';
 import { createCodexState, parseCodexRecord } from './adapters/codex-rollout.js';
 import { encodeProjectDir } from './collector.js';
@@ -466,6 +467,26 @@ test('decline: the call\'s result may land on a later tick (the pending call is 
   assert.deepEqual(outcomeOf(host, reg), COMPLETE_NONE);
 });
 
+test('decline then Skill then decline (0T R1 P3a): a result takes out only what it declines; a Skill call in between keeps its skill', () => {
+  const W = 'market--weather';
+  const host = withPicks(makeHost());
+  // Skill between two results: decline weather → Skill weather → decline weekly-report: weather stays listed.
+  let r = turnAfter(host, [userRec('hi'), turnEnd()],
+    [userRec(inbound()), readWeather(host), readSkill(host, 'weekly-report'), decline(W), skillRec('天气查询'), decline('weekly-report'), sendRec(), turnEnd()],
+    { selected: [WEATHER, 'local:weekly-report'] });
+  assert.deepEqual(r.out, { complete: true, skillIds: [WEATHER], reasons: [] }, 'Skill between two results');
+  assert.deepEqual(r.reg.scan.declined, ['local:weekly-report']);
+  // Re-declined after Skill: decline weather → Skill weather → decline weather: not listed.
+  r = turnAfter(makeHost(), [userRec('hi'), turnEnd()], [userRec(inbound()), decline(W), skillRec('天气查询'), decline(W), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, COMPLETE_NONE, 're-declined after Skill');
+  assert.deepEqual(r.reg.scan.declined, [WEATHER]);
+  // The same id in two results: declined once, not listed.
+  const h3 = makeHost();
+  r = turnAfter(h3, [userRec('hi'), turnEnd()], [userRec(inbound()), readWeather(h3), decline(W), decline(WEATHER), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, COMPLETE_NONE, 'same id in two results');
+  assert.deepEqual(r.reg.scan.declined, [WEATHER]);
+});
+
 test('decline: a result read again (the same call id after a later Skill call) declines nothing more', () => {
   const host = makeHost();
   const [start, end] = decline(WEATHER);
@@ -493,20 +514,20 @@ test('decline: a redelivery restarts the turn — the first delivery\'s pending 
   assert.deepEqual(out, { complete: true, skillIds: [WEATHER], reasons: [] });
 });
 
-test('decline: one result declines at most MAX_SKILLS_USED_IDS skills, in linear time; the turn keeps at most that many', () => {
+test('decline: one result declines at most MAX_PREFERRED_SKILLS skills, in linear time; the turn keeps at most that many', () => {
   const ids = Array.from({ length: 100000 }, (_, i) => `s${i}`);
   const start = { t: 'tool_start', callId: 'c', name: 'Bash', input: { command: `node ${DECLINE_CLI} decline $(cat ids)` } };
   const t0 = Date.now();
   const got = cliDeclined(start, { t: 'tool_end', callId: 'c', result: { text: `${JSON.stringify({ ok: true, declined: ids })}\n`.repeat(3) } });
   assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
-  assert.equal(got.length, MAX_SKILLS_USED_IDS); // before the deep compare: a 100k-entry diff would stall the run
-  assert.deepEqual(got, ids.slice(0, MAX_SKILLS_USED_IDS));
+  assert.equal(got.length, MAX_PREFERRED_SKILLS); // before the deep compare: a 100k-entry diff would stall the run
+  assert.deepEqual(got, ids.slice(0, MAX_PREFERRED_SKILLS));
   // Across results: the turn's declined list stops at the cap (beyond it nothing more is declined: never a wrong 没用到).
   const host = makeHost();
   const many = (from) => bashCall(`node ${DECLINE_CLI} decline x`, JSON.stringify({ ok: true, declined: ids.slice(from, from + 40) }));
   const { reg } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), many(0), many(40), decline(WEATHER), skillRec('weekly-report'), sendRec(), turnEnd()]);
-  assert.equal(reg.scan.declined.length, MAX_SKILLS_USED_IDS);
-  assert.deepEqual(reg.scan.declined, ids.slice(0, MAX_SKILLS_USED_IDS));
+  assert.equal(reg.scan.declined.length, MAX_PREFERRED_SKILLS);
+  assert.deepEqual(reg.scan.declined, ids.slice(0, MAX_PREFERRED_SKILLS));
 });
 
 test('decline: the CLI path and the subcommand may be quoted', () => {
@@ -593,6 +614,49 @@ const MISSED = [
   'echo \'{"ok":true,"declined":"faq"}\'', 'printf \'%s\\n\' \'{"ok":true,"declined":["weekly","faq"]}\'',
 ];
 
+// The probes really run in bash: no probe may reach a privileged or system-affecting command (0T R1 P2).
+// A shim dir first in PATH answers for each: sudo / doas run the rest as the same user (so `sudo -n node …`
+// still probes the scan), the others refuse. PRIVILEGED is what the guard test checks the probes against.
+const PRIVILEGED = ['sudo', 'doas', 'su', 'pkexec', 'runuser', 'systemctl', 'service', 'shutdown', 'reboot', 'halt', 'poweroff',
+  'mount', 'umount', 'iptables', 'ip', 'apt', 'apt-get', 'dnf', 'yum', 'snap', 'curl', 'wget', 'nc', 'ssh', 'scp', 'pkill', 'killall'];
+// Bash builtins a PATH shim cannot answer for: no probe may name them.
+const DENIED_BUILTINS = ['kill', 'enable', 'ulimit'];
+const AS_SELF = ['sudo', 'doas'];
+function probeEnv(dir) {
+  const shim = path.join(dir, 'shim');
+  fs.mkdirSync(shim, { recursive: true });
+  for (const c of PRIVILEGED) {
+    const body = AS_SELF.includes(c)
+      // Options (and the ones taking a value) dropped, the rest run unprivileged.
+      ? '#!/bin/bash\nwhile [[ "$1" == -* ]]; do case "$1" in -u|-g|-C|-D|-h|-p|-r|-t|-T|-U) shift;; esac; shift; done\nexec "$@"\n'
+      : `#!/bin/bash\necho "${c}: blocked in the decline probe test" >&2\nexit 126\n`;
+    fs.writeFileSync(path.join(shim, c), body, { mode: 0o755 });
+  }
+  return { ...process.env, PATH: `${shim}:${process.env.PATH}`, HOME: dir, s: 'faq', x: 'faq' };
+}
+
+test('decline probes: every privileged command a probe names is shimmed, none by absolute path or past a reset PATH', () => {
+  const words = (p) => p.match(/[A-Za-z_][\w-]*/g) || [];
+  const named = new Set(PROBES.flatMap(words).filter((w) => PRIVILEGED.includes(w)));
+  assert.ok(named.has('sudo'), 'the sudo probes are still there');
+  for (const p of PROBES) assert.deepEqual(words(p).filter((w) => DENIED_BUILTINS.includes(w)), [], `a builtin no shim covers: ${p}`);
+  const abs = new RegExp(`(^|[^\\w-])/[\\w./-]*/(${PRIVILEGED.join('|')})\\b`);
+  for (const p of PROBES) {
+    assert.ok(!abs.test(p), `absolute path to a privileged command: ${p}`);
+    if (/\bPATH=/.test(p)) assert.deepEqual(words(p).filter((w) => PRIVILEGED.includes(w)), [], `PATH reset before a privileged command: ${p}`);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decline-bash-'));
+  try {
+    const env = probeEnv(dir);
+    const r = spawnSync('bash', ['-c', `for c in ${PRIVILEGED.join(' ')}; do command -v "$c"; done`], { env, encoding: 'utf8' });
+    assert.deepEqual(r.stdout.trim().split('\n'), PRIVILEGED.map((c) => path.join(dir, 'shim', c)));
+    // sudo runs the rest as the same user.
+    assert.equal(spawnSync('bash', ['-c', 'sudo -n -E id -u'], { env, encoding: 'utf8' }).stdout.trim(), String(process.getuid()));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('decline scan against real bash and the real CLI: exactly what the CLI printed, never a skill it did not accept', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decline-bash-'));
   try {
@@ -606,6 +670,9 @@ test('decline scan against real bash and the real CLI: exactly what the CLI prin
       fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
       fs.writeFileSync(path.join(dir, p), standIn);
     }
+    const env = probeEnv(dir);
+    // Nothing privileged runs: the probes' sudo is the shim (guard test above).
+    assert.equal(spawnSync('bash', ['-c', 'command -v sudo'], { env, encoding: 'utf8' }).stdout.trim(), path.join(dir, 'shim', 'sudo'));
     const cwd = path.join(dir, 'work');
     const missed = [];
     // Bounded: 10 s a probe, 5 min in all (a normal run takes under a minute). A probe cut short
@@ -621,7 +688,7 @@ test('decline scan against real bash and the real CLI: exactly what the CLI prin
       fs.rmSync(cwd, { recursive: true, force: true });
       fs.mkdirSync(cwd);
       for (const f of ['a', 'b', 'weekly', 'faq']) fs.writeFileSync(path.join(cwd, f), '');
-      const r = spawnSync('bash', ['-c', command], { cwd, input: '', encoding: 'utf8', env: { ...process.env, HOME: dir, s: 'faq', x: 'faq' }, timeout: 10000 });
+      const r = spawnSync('bash', ['-c', command], { cwd, input: '', encoding: 'utf8', env, timeout: 10000 });
       // Bash that cannot run at all (ENOENT, EPERM …) proves nothing: fail, do not pass vacuously.
       if (r.error && r.error.code !== 'ETIMEDOUT') assert.fail(`bash did not run: ${r.error.code || r.error.message} (${raw})`);
       if (!r.error) completed++;
