@@ -168,7 +168,7 @@
 import fs from 'fs';
 import path from 'path';
 import { RUNTIME_DIR } from '../session.js';
-import { parseClaudeRecord } from './adapters/claude-jsonl.js';
+import { parseClaudeRecord, CLAUDE_INTERRUPT_RE as INTERRUPT_RE } from './adapters/claude-jsonl.js';
 import { encodeProjectDir, readRuntimeName } from './collector.js';
 import { endpointSourceMessageId, messageContextFromSpillHead, readSpillHead, sourceMessageIdFromSpillHead } from './marker.js';
 import { createRunStore } from './run-store.js';
@@ -307,8 +307,6 @@ export const runnerValueOpts = (verb) => RUNNER_VALUE_OPTS[/^python/.test(verb) 
 const RUNNER_FLAG_RE = /^(-[uBOsSqbvdiEItwW]+|-OO|--[\w-]+=.*|--(no-warnings|trace-warnings|enable-source-maps|inspect|inspect-brk|watch|experimental-[\w-]+|no-deprecation|trace-uncaught|preserve-symlinks|abort-on-uncaught-exception|unbuffered|verbose|quiet)|-x|-e|-v|--)$/;
 // Inputs that start or enter a turn (an `enqueue` only queues a message).
 const TURN_INPUT_FORMS = new Set(['user', 'queued_command', 'absorbed']);
-// Claude Code's own input after an interrupt (Esc / interrupted tool use).
-const INTERRUPT_RE = /^\[Request interrupted by user/;
 
 const validMessageId = (id) => typeof id === 'string' && SOURCE_MESSAGE_ID_RE.test(id);
 // zylos-core session group (c4-session-group.js parseSessionGroup): namespace[:name].

@@ -21,6 +21,9 @@ import { INPUT_HEAD_CHARS } from '../constants.js';
 import { parseInputCtx, splitInputSegments } from '../marker.js';
 
 const IGNORED_BLOCKS = new Set(['thinking', 'redacted_thinking']);
+// Claude Code's own input after an interrupt (Esc / interrupted tool use):
+// "[Request interrupted by user]" / "[Request interrupted by user for tool use]".
+export const CLAUDE_INTERRUPT_RE = /^\[Request interrupted by user/;
 
 function makeInput(form, content, at, key) {
   const text = typeof content === 'string' ? content : '';
