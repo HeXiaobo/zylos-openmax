@@ -467,23 +467,28 @@ test('decline: the call\'s result may land on a later tick (the pending call is 
   assert.deepEqual(outcomeOf(host, reg), COMPLETE_NONE);
 });
 
-test('decline then Skill then decline (0T R1 P3a): a result takes out only what it declines; a Skill call in between keeps its skill', () => {
-  const W = 'market--weather';
+// 0T R1 P3a: a decline result takes out only what it declines.
+test('decline X, Skill X, decline Y (0T R1 P3a): X stays listed', () => {
   const host = withPicks(makeHost());
-  // Skill between two results: decline weather → Skill weather → decline weekly-report: weather stays listed.
-  let r = turnAfter(host, [userRec('hi'), turnEnd()],
-    [userRec(inbound()), readWeather(host), readSkill(host, 'weekly-report'), decline(W), skillRec('天气查询'), decline('weekly-report'), sendRec(), turnEnd()],
+  const r = turnAfter(host, [userRec('hi'), turnEnd()],
+    [userRec(inbound()), readWeather(host), readSkill(host, 'weekly-report'), decline('market--weather'), skillRec('天气查询'), decline('weekly-report'), sendRec(), turnEnd()],
     { selected: [WEATHER, 'local:weekly-report'] });
-  assert.deepEqual(r.out, { complete: true, skillIds: [WEATHER], reasons: [] }, 'Skill between two results');
+  assert.deepEqual(r.out, { complete: true, skillIds: [WEATHER], reasons: [] });
   assert.deepEqual(r.reg.scan.declined, ['local:weekly-report']);
-  // Re-declined after Skill: decline weather → Skill weather → decline weather: not listed.
-  r = turnAfter(makeHost(), [userRec('hi'), turnEnd()], [userRec(inbound()), decline(W), skillRec('天气查询'), decline(W), sendRec(), turnEnd()]);
-  assert.deepEqual(r.out, COMPLETE_NONE, 're-declined after Skill');
+});
+
+test('decline X, Skill X, decline X (0T R1 P3a): X is not listed', () => {
+  const r = turnAfter(makeHost(), [userRec('hi'), turnEnd()],
+    [userRec(inbound()), decline('market--weather'), skillRec('天气查询'), decline('market--weather'), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, COMPLETE_NONE);
   assert.deepEqual(r.reg.scan.declined, [WEATHER]);
-  // The same id in two results: declined once, not listed.
-  const h3 = makeHost();
-  r = turnAfter(h3, [userRec('hi'), turnEnd()], [userRec(inbound()), readWeather(h3), decline(W), decline(WEATHER), sendRec(), turnEnd()]);
-  assert.deepEqual(r.out, COMPLETE_NONE, 'same id in two results');
+});
+
+test('the same id declined in two results (0T R1 P3a): declined once, not listed', () => {
+  const host = makeHost();
+  const r = turnAfter(host, [userRec('hi'), turnEnd()],
+    [userRec(inbound()), readWeather(host), decline('market--weather'), decline(WEATHER), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, COMPLETE_NONE);
   assert.deepEqual(r.reg.scan.declined, [WEATHER]);
 });
 
@@ -614,50 +619,61 @@ const MISSED = [
   'echo \'{"ok":true,"declined":"faq"}\'', 'printf \'%s\\n\' \'{"ok":true,"declined":["weekly","faq"]}\'',
 ];
 
-// The probes really run in bash: no probe may reach a privileged or system-affecting command (0T R1 P2).
-// A shim dir first in PATH answers for each: sudo / doas run the rest as the same user (so `sudo -n node …`
-// still probes the scan), the others refuse. PRIVILEGED is what the guard test checks the probes against.
-const PRIVILEGED = ['sudo', 'doas', 'su', 'pkexec', 'runuser', 'systemctl', 'service', 'shutdown', 'reboot', 'halt', 'poweroff',
+// The probes really run in bash, so what a probe may contain is allowlisted (0T R1 P2, R2 F1). Checked by
+// probeViolations, and runProbeTable checks every probe before it spawns any (a run filtered to one test
+// still checks): after quotes and backslashes are removed, every word is one of PROBE_WORDS, every token with
+// a `/` is one of PROBE_PATHS, and none of `command -p`, `env -i` without PATH=, `hash`, `exec -c` is used;
+// a probe that names PATH names no SHIMMED command and expands no variable. A shim dir first in PATH answers
+// for SHIMMED: sudo runs the rest as the same user (so `sudo -n node …` still probes the scan), the others
+// refuse; it also covers such a name built at run time from allowed words.
+const PROBE_WORDS = new Set(('CLI E EMPTY EOF FOO HOME NODE_OPTIONS PATH ROOT UNSET_Y V X a ab b bin body builtin c c0 case '
+  + 'cat cd cli command comment date decline declined dev do done echo env esac eval exec exit f fa false faq faq2 faqfaq fd fi '
+  + 'foo for foreground g head hi i if in its js k local more n nice no-warnings node nodejs nohup nonexistent null ok out '
+  + 'price-watch printf q s skills sn src sudo then time timeout true u usr v v2 wait weekly weekly2 x x66aq xargs y zz '
+  + 'zz-nomatch').split(' '));
+const PROBE_PATHS = new Set(['/usr/bin:/bin:/usr/local/bin', '/usr/bin/node', '/dev/null', '/nonexistent', '/nonexistent/x',
+  'HOME/src/cli/skills.js', 'ROOT/g/*/src/cli/skills.js', 'ROOT/g/{a,b}/src/cli/skills.js', 'ROOT/g/[ab]/src/cli/skills.js']);
+const SHIMMED = ['sudo', 'doas', 'su', 'pkexec', 'runuser', 'systemctl', 'service', 'shutdown', 'reboot', 'halt', 'poweroff',
   'mount', 'umount', 'iptables', 'ip', 'apt', 'apt-get', 'dnf', 'yum', 'snap', 'curl', 'wget', 'nc', 'ssh', 'scp', 'pkill', 'killall'];
-// Bash builtins a PATH shim cannot answer for: no probe may name them.
-const DENIED_BUILTINS = ['kill', 'enable', 'ulimit'];
-const AS_SELF = ['sudo', 'doas'];
+const AS_SELF = ['sudo'];
+// The rules a probe breaks, by name ([] = allowed).
+function probeViolations(probe) {
+  const p = probe.replace(/['"\\]/g, '');
+  const out = [];
+  const words = p.match(/[A-Za-z_][\w-]*/g) || [];
+  if (words.some((w) => !PROBE_WORDS.has(w))) out.push('word');
+  if (p.split(/[\s;|&()<>`$=]+/).some((t) => t.includes('/') && !PROBE_PATHS.has(t))) out.push('path');
+  if (/\bcommand\s+(-\S+\s+)*-[A-Za-z]*p/.test(p)) out.push('command-p');
+  if (/\benv\s+(-\S+\s+)*(-[A-Za-z]*i\b|--ignore-environment)/.test(p) && !/\bPATH=/.test(p)) out.push('env-i');
+  if (/\bhash\b/.test(p)) out.push('hash');
+  if (/\bexec\s+(-\S+\s+)*-[A-Za-z]*c/.test(p)) out.push('exec-c');
+  if (words.includes('PATH') && (words.some((w) => SHIMMED.includes(w)) || p.includes('$'))) out.push('path-reset');
+  return out;
+}
+function assertProbesAllowed(probes) {
+  for (const p of probes) assert.deepEqual(probeViolations(p), [], `probe not allowed: ${p}`);
+}
 function probeEnv(dir) {
   const shim = path.join(dir, 'shim');
   fs.mkdirSync(shim, { recursive: true });
-  for (const c of PRIVILEGED) {
+  for (const c of SHIMMED) {
     const body = AS_SELF.includes(c)
       // Options (and the ones taking a value) dropped, the rest run unprivileged.
       ? '#!/bin/bash\nwhile [[ "$1" == -* ]]; do case "$1" in -u|-g|-C|-D|-h|-p|-r|-t|-T|-U) shift;; esac; shift; done\nexec "$@"\n'
       : `#!/bin/bash\necho "${c}: blocked in the decline probe test" >&2\nexit 126\n`;
     fs.writeFileSync(path.join(shim, c), body, { mode: 0o755 });
   }
-  return { ...process.env, PATH: `${shim}:${process.env.PATH}`, HOME: dir, s: 'faq', x: 'faq' };
+  const env = { ...process.env, PATH: `${shim}:${process.env.PATH}`, HOME: dir, s: 'faq', x: 'faq' };
+  // Every shim resolves first, and sudo runs as the same user.
+  const r = spawnSync('bash', ['-c', `for c in ${SHIMMED.join(' ')}; do command -v "$c"; done`], { env, encoding: 'utf8' });
+  assert.deepEqual(r.stdout.trim().split('\n'), SHIMMED.map((c) => path.join(shim, c)));
+  assert.equal(spawnSync('bash', ['-c', 'sudo -n -E id -u'], { env, encoding: 'utf8' }).stdout.trim(), String(process.getuid()));
+  return env;
 }
 
-test('decline probes: every privileged command a probe names is shimmed, none by absolute path or past a reset PATH', () => {
-  const words = (p) => p.match(/[A-Za-z_][\w-]*/g) || [];
-  const named = new Set(PROBES.flatMap(words).filter((w) => PRIVILEGED.includes(w)));
-  assert.ok(named.has('sudo'), 'the sudo probes are still there');
-  for (const p of PROBES) assert.deepEqual(words(p).filter((w) => DENIED_BUILTINS.includes(w)), [], `a builtin no shim covers: ${p}`);
-  const abs = new RegExp(`(^|[^\\w-])/[\\w./-]*/(${PRIVILEGED.join('|')})\\b`);
-  for (const p of PROBES) {
-    assert.ok(!abs.test(p), `absolute path to a privileged command: ${p}`);
-    if (/\bPATH=/.test(p)) assert.deepEqual(words(p).filter((w) => PRIVILEGED.includes(w)), [], `PATH reset before a privileged command: ${p}`);
-  }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decline-bash-'));
-  try {
-    const env = probeEnv(dir);
-    const r = spawnSync('bash', ['-c', `for c in ${PRIVILEGED.join(' ')}; do command -v "$c"; done`], { env, encoding: 'utf8' });
-    assert.deepEqual(r.stdout.trim().split('\n'), PRIVILEGED.map((c) => path.join(dir, 'shim', c)));
-    // sudo runs the rest as the same user.
-    assert.equal(spawnSync('bash', ['-c', 'sudo -n -E id -u'], { env, encoding: 'utf8' }).stdout.trim(), String(process.getuid()));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('decline scan against real bash and the real CLI: exactly what the CLI printed, never a skill it did not accept', () => {
+// Runs the probes as below; returns the misses and how many ran / completed.
+function runProbeTable(probes) {
+  assertProbesAllowed(probes); // before any probe is spawned
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decline-bash-'));
   try {
     const real = new URL('../../cli/skills.js', import.meta.url).href;
@@ -671,16 +687,14 @@ test('decline scan against real bash and the real CLI: exactly what the CLI prin
       fs.writeFileSync(path.join(dir, p), standIn);
     }
     const env = probeEnv(dir);
-    // Nothing privileged runs: the probes' sudo is the shim (guard test above).
-    assert.equal(spawnSync('bash', ['-c', 'command -v sudo'], { env, encoding: 'utf8' }).stdout.trim(), path.join(dir, 'shim', 'sudo'));
     const cwd = path.join(dir, 'work');
     const missed = [];
     // Bounded: 10 s a probe, 5 min in all (a normal run takes under a minute). A probe cut short
-    // (ETIMEDOUT) or never run (budget spent) is not completed; at least 90% must complete.
+    // (ETIMEDOUT) or never run (budget spent) is not completed.
     const deadline = Date.now() + 5 * 60 * 1000;
     let completed = 0;
     const ran = new Set();
-    for (const raw of PROBES) {
+    for (const raw of probes) {
       if (Date.now() > deadline) break;
       ran.add(raw);
       const command = raw.replaceAll('CLI', path.join(dir, 'src/cli/skills.js')).replaceAll('ROOT', dir);
@@ -703,12 +717,42 @@ test('decline scan against real bash and the real CLI: exactly what the CLI prin
       // A probe cut short (ETIMEDOUT on a loaded host) proves only the line above.
       else if (r.error && MISSED.includes(raw)) missed.push(raw);
     }
-    assert.ok(completed >= Math.ceil(PROBES.length * 0.9), `only ${completed} of ${PROBES.length} probes ran to completion (timeouts or the 5 min budget)`);
-    // Probes never reached (budget spent) cannot be among the misses; the floor above bounds how many.
-    assert.deepEqual([...missed].sort(), MISSED.filter((p) => ran.has(p)).sort());
+    return { missed, ran, completed };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+test('decline probes: only allowlisted words and paths, no PATH bypass; the table refuses a probe before spawning any', () => {
+  assertProbesAllowed(PROBES);
+  assert.ok(PROBES.some((p) => probeViolations(p).length === 0 && /\bsudo\b/.test(p)), 'the sudo probes are still there');
+  // Forms that would reach the host's real sudo past the shim, or a command outside the vocabulary (0T R2 F1).
+  for (const [probe, rule] of [
+    ['command -p sudo -n node CLI decline weekly faq', 'command-p'],
+    ['command -pv sudo', 'command-p'],
+    ['env -i sudo -n node CLI decline weekly faq', 'env-i'],
+    ['env --ignore-environment sudo -n node CLI decline weekly faq', 'env-i'],
+    ['hash -p /usr/bin/sudo sudo; sudo -n node CLI decline weekly faq', 'hash'],
+    ['hash -p /usr/bin/sudo sudo; sudo -n node CLI decline weekly faq', 'path'],
+    ["/usr/bin/s''udo -n node CLI decline weekly faq", 'path'],
+    ['"/usr/bin/sudo" -n node CLI decline weekly faq', 'path'],
+    ['/usr/bin/su\\do -n node CLI decline weekly faq', 'path'],
+    ['exec -c sudo -n node CLI decline weekly faq', 'exec-c'],
+    ['pm2 kill', 'word'], ['chown -R x /', 'word'], ['docker ps', 'word'], ['crontab -r', 'word'], ['kill 1', 'word'],
+    ['env -i PATH=/usr/bin:/bin:/usr/local/bin sudo -n node CLI decline weekly faq', 'path-reset'],
+    ['env -i PATH=/usr/bin:/bin:/usr/local/bin $s$u node CLI decline weekly faq', 'path-reset'],
+  ]) assert.ok(probeViolations(probe).includes(rule), `${rule} not caught: ${probe}`);
+  // The table checks before it spawns: `hash` alone is harmless if it did run.
+  assert.throws(() => runProbeTable(['hash']), /probe not allowed: hash/);
+});
+
+test('decline scan against real bash and the real CLI: exactly what the CLI printed, never a skill it did not accept', () => {
+  assert.ok(PROBES.length >= 200, `the probe file lost its probes (${PROBES.length})`); // an empty table proves nothing
+  const { missed, ran, completed } = runProbeTable(PROBES);
+  // At least 90% must complete (timeouts or the 5 min budget).
+  assert.ok(completed >= Math.ceil(PROBES.length * 0.9), `only ${completed} of ${PROBES.length} probes ran to completion (timeouts or the 5 min budget)`);
+  // Probes never reached (budget spent) cannot be among the misses; the floor above bounds how many.
+  assert.deepEqual([...missed].sort(), MISSED.filter((p) => ran.has(p)).sort());
 });
 
 test('decline in a merged turn: the head\'s mark goes to the lead with the turn\'s skills', () => {

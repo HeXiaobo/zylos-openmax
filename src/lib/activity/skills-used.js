@@ -802,9 +802,9 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
     // 「不适用」: at the marker call's result, what the CLI printed leaves the turn's list.
     if ((acc.decline_calls || []).includes(ev.callId)) {
       acc.decline_calls = acc.decline_calls.filter((c) => c !== ev.callId);
-      // At most MAX_PREFERRED_SKILLS (the most a user can pick) declined in the
-      // turn: beyond that nothing more leaves the list (a decline lost, never a
-      // wrong 没用到). Only what this result declines leaves the list: a skill a
+      // At most MAX_PREFERRED_SKILLS (cws-comm's cap on one message's picks)
+      // declined in the turn: beyond that nothing more leaves the list (a
+      // decline lost, never a wrong 没用到). Only what this result declines leaves the list: a skill a
       // Skill call listed again after an earlier decline stays.
       const declined = new Set(acc.declined ||= []);
       const now = new Set();

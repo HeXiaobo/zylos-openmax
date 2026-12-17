@@ -10,8 +10,8 @@
  *
  * When a skill the user picked (<skill-preference>) turns out not to apply
  * after the Agent read it, the Agent says so in the reply and runs this, once
- * for all such skills (OPENM-1903). It does nothing but answer
- * {"ok":true,"declined":"<skill>"} — for several skills
+ * for all such skills (OPENM-1933 / wsb#1062, follow-up of OPENM-1903). It
+ * does nothing but answer {"ok":true,"declined":"<skill>"} — for several skills
  * {"ok":true,"declined":["<skill>", ...]}, in the order given, on one line.
  * The "skills used this turn" scan (src/lib/activity/skills-used.js) reads
  * that line from the call's result in the session log and leaves those
