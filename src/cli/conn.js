@@ -42,9 +42,12 @@ import { askedOfList, findPendingQuestion, memberIdKey, storeConfirmParamsForCar
 import { readConfirmParams } from '../lib/confirm-params.js';
 import { capabilityHeaders, CAPABILITIES_HEADER_VALUE } from '../lib/request-spec/capabilities.js';
 import { exitAfterFlush } from '../lib/cli-exit.js';
+import { parseJsonLossless } from '../lib/lossless-json.js';
 
 const [command, ...rest] = process.argv.slice(2);
-const params = rest.length ? JSON.parse(rest.join(' ')) : {};
+// Lossless: an integer param beyond 2^53 (e.g. a Shopee task_id) keeps its
+// exact digits instead of being rounded before the request is sent.
+const params = rest.length ? parseJsonLossless(rest.join(' ')) : {};
 
 // Operating org for the capability-cache verbs: explicit {org} wins, else the
 // default/single enabled org. The index is org-scoped, so every lookup + the
