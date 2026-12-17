@@ -12,14 +12,12 @@
  * after the Agent read it, the Agent says so in the reply and runs this, once
  * for all such skills (OPENM-1903). It does nothing but answer
  * {"ok":true,"declined":"<skill>"} — for several skills
- * {"ok":true,"declined":["<skill>", ...]}, in the order given: the
- * "skills used this turn" scan (src/lib/activity/skills-used.js) reads the
- * command line from the session log and leaves the skills out of the turn's
- * list, so the page shows them as not used instead of used. Each skill is one
- * shell-safe word (unlike the other CLIs' JSON parameter) so the scan can
- * read it back from the command line as written. The scan declines them only
- * when every operand is such a word written out (redirects aside); anything
- * else in the call (`$s` of a loop, a glob, a word this CLI refuses) voids it.
+ * {"ok":true,"declined":["<skill>", ...]}, in the order given, on one line.
+ * The "skills used this turn" scan (src/lib/activity/skills-used.js) reads
+ * that line from the call's result in the session log and leaves those
+ * skills out of the turn's list, so the page shows them as not used instead
+ * of used; a refused call prints no such line and declines nothing. Each
+ * skill is one shell-safe word (unlike the other CLIs' JSON parameter).
  *
  * Output: JSON on stdout, exit 0; a usage error (no skill, or any operand
  * that is not a shell-safe word: nothing is declined) is JSON on stderr, exit 1.

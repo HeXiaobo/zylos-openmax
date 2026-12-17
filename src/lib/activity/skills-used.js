@@ -132,12 +132,12 @@
  * 「不适用」 (d518, PRD v0.3.43 §6.5): having read a picked skill and found it
  * does not apply, the Agent runs `node …/src/cli/skills.js decline <skill_id
  * | dir> …` (a no-op CLI, one call for all such picks, ids written out;
- * references/message-context.md). That command in the turn takes its skills
- * out of the turn's list when every operand is a skill written out (anything
- * else voids it, declinedArgs): a read before it is not a use after all. It only removes:
- * a Skill call of the skill after it lists it again (later reads or runs do
- * not), a decline of a skill the turn did not use changes nothing, and an
- * unknown name is ignored. A declined pick is a definite 没用到 even when it
+ * references/message-context.md). At that call's result, the skills the CLI
+ * printed as declined leave the turn's list (cliDeclined: its own output, not
+ * the command text, OPENM-1903): a read before it is not a use after all. It
+ * only removes: a Skill call of the skill after that result lists it again
+ * (later reads or runs do not), a decline of a skill the turn did not use
+ * changes nothing, and an unknown name is ignored. A declined pick is a definite 没用到 even when it
  * was loaded in an earlier turn (no skill_in_context). Marks of earlier turns
  * do not count: the look-back records loads only and applies no decline, so
  * an earlier command that both reads a skill's file and declines it
@@ -674,7 +674,7 @@ const inputSegments = (ev) => (Array.isArray(ev.segments) && ev.segments.length 
 function freshTurnFields() {
   return {
     bg_calls: [], bg_done: [], bg_tasks: {}, bg_agents: [], bg_untracked: false, bg_failed: false, whole_turn: false,
-    members: [], merged: false, declined: [], cwd_unknown: false,
+    members: [], merged: false, declined: [], decline_calls: [], cwd_unknown: false,
   };
 }
 
@@ -797,6 +797,16 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
     // A subagent result (agentId) of a background call: an Agent call.
     if (typeof ev.result?.meta?.agentId === 'string' && ev.result.meta.agentId && acc.bg_agents
       && acc.bg_calls.includes(ev.callId) && !acc.bg_agents.includes(ev.callId)) acc.bg_agents.push(ev.callId);
+    // 「不适用」: at the marker call's result, what the CLI printed leaves the turn's list.
+    if ((acc.decline_calls || []).includes(ev.callId)) {
+      acc.decline_calls = acc.decline_calls.filter((c) => c !== ev.callId);
+      for (const arg of declinedLines(ev)) {
+        // A skill dir or name maps to its id; anything else is taken as the id itself.
+        const id = resolveDir(arg) || resolve(arg) || arg;
+        acc.ids = acc.ids.filter((x) => x !== id);
+        if (!(acc.declined ||= []).includes(id)) acc.declined.push(id);
+      }
+    }
     return;
   }
   if (ev.t !== 'tool_start') return;
@@ -841,15 +851,13 @@ function applyWorkEvent(acc, ev, { resolve, resolveDir = resolve, known = () => 
     if (!id) { why('unrecognized_skill'); continue; }
     if (!acc.ids.includes(id) && !(acc.declined || []).includes(id)) acc.ids.push(id);
   }
-  // 「不适用」: the skill leaves the turn's list. Not in the look-back
-  // (loadsOnly): marks of earlier turns do not count, and a read is a load
-  // even when the same command declines the skill.
-  if (loadsOnly) return;
-  for (const arg of declinedArgs(ev)) {
-    // A skill dir or name maps to its id; anything else is taken as the id itself.
-    const id = resolveDir(arg) || resolve(arg) || arg;
-    acc.ids = acc.ids.filter((x) => x !== id);
-    if (!(acc.declined ||= []).includes(id)) acc.declined.push(id);
+  // 「不适用」: a marker call is kept until its result (tool_end above), where
+  // the skills its CLI printed leave the turn's list. The look-back (loadsOnly)
+  // feeds tool_starts only, each into a fresh probe, so no result there applies
+  // a mark: marks of earlier turns do not count, and a read is a load even
+  // when the same command declines the skill.
+  if (typeof ev.callId === 'string' && ev.callId && runsDeclineCli(ev)) {
+    (acc.decline_calls ||= []).push(ev.callId);
   }
 }
 
@@ -1335,52 +1343,48 @@ function isHostSkillsDir(raw, { homeDir, zylosDir, skillsDir }, base = zylosDir)
   try { return fs.realpathSync(p) === fs.realpathSync(skillsDir); } catch { return false; }
 }
 
-// A redirect word the scan knows (`> f`, `2>>f`, `&>f`, `2>&1`, `>& f`, `< f`, `0<f`, `<> f`, `<<< s`,
-// `<<EOF`, `<<- EOF`): group 1 is the target when attached to it; empty, the target is the next word.
-// `<&` and `>|` never reach it: splitShellParts cuts the command at that `&` / `|`, which leaves a
-// redirect without its target, and that voids the command (declinedArgs).
-const REDIRECT_WORD_RE = /^(?:\d+|&)?(?:<<<|<<-?|<>|>&|>>|<|>)(.*)$/s;
-// A word that is a skill as written: bare, or wholly in single or double quotes (SKILL_RE has no
-// character the shell changes, so the CLI receives exactly the word inside).
-const WRITTEN_SKILL_RE = new RegExp(`^(['"]?)(${SKILL_RE.source.replace(/^\^|\$$/g, '')})\\1$`);
-// What may come right after a decline command's last word that hides what the CLI gets: a command
-// substitution (`a$(…)`, `fa"$(…)"`, `` a`…` ``) or a `(` (`faq(x)`: a syntax error, nothing runs).
-const CUT_WORD_SEPS = new Set(['$(', '`', '(']);
+/**
+ * Whether a Bash call runs the 「不适用」 marker CLI: a simple command
+ * `node …/src/cli/skills.js decline …` (the path and `decline` may be quoted).
+ * Its operands are not read: what the CLI accepted is in its output
+ * (cliDeclined).
+ */
+function runsDeclineCli(ev) {
+  if (ev?.name !== 'Bash' || typeof ev.input?.command !== 'string') return false;
+  return splitShellCommands(ev.input.command).some((simple) => {
+    const w = commandWords(simple);
+    return w[0] === 'node' && DECLINE_CLI_RE.test(unquote(w[1] || '')) && unquote(w[2] || '') === 'decline';
+  });
+}
 
 /**
- * The skills a Bash call declines (「不适用」): the operands of each
- * `node …/src/cli/skills.js decline <skill> [<skill> …]` in it (OPENM-1903),
- * only when the scan can tell exactly what the CLI received. Every operand,
- * once the redirects it knows are dropped with their targets, must be a skill
- * word written out (WRITTEN_SKILL_RE); anything else voids the whole command
- * and it declines nothing: an expansion (`$s` of a loop, `"$x"`, `$(…)`,
- * backticks), a glob or brace, a word the CLI refuses (`天气查询`, `''`,
- * `skills/x` — the CLI then declines nothing either), a redirect it does not
- * know (`{fd}>f`, `<&0`, `>|f`) or one without its target. So
- * `for s in a b; do … decline $s; done` and `decline a $x` decline nothing
- * (the picks stay as the rest of the turn decides; the command adds no
- * 没用到). The CLI path and `decline` may be quoted.
+ * The skills the marker CLI declined in a Bash call (OPENM-1903): `start` (its
+ * tool_start) runs the CLI (runsDeclineCli) and `end` (its tool_end) carries
+ * the CLI's output line (declinedLines).
  */
-export function declinedArgs(ev) {
-  if (ev.name !== 'Bash' || typeof ev.input?.command !== 'string') return [];
+export const cliDeclined = (start, end) => (runsDeclineCli(start) ? declinedLines(end) : []);
+
+/**
+ * The skills in the whole lines {"ok":true,"declined":"<skill>" | ["<skill>",
+ * …]} of a tool_end's result, each a SKILL_RE word; several lines are a union.
+ * The CLI prints such a line only for what it accepted and nothing when it
+ * refuses or does not run, so the command text is never parsed for operands:
+ * a loop or a variable declines exactly what the CLI accepted. A result
+ * without such a line (none at all, cut off, garbled, a usage error, output
+ * redirected away) declines nothing; a failed call (isError: a later command
+ * of it failed) still declines what its line says. A line the same call
+ * prints some other way (`echo`) is not told apart.
+ */
+function declinedLines(end) {
+  if (typeof end?.result?.text !== 'string') return [];
   const out = [];
-  for (const part of splitShellParts(ev.input.command)) {
-    const w = commandWords(part.text);
-    if (w[0] !== 'node' || !DECLINE_CLI_RE.test(unquote(w[1] || '')) || unquote(w[2] || '') !== 'decline') continue;
-    if (CUT_WORD_SEPS.has(part.after)) continue;
-    const skills = [];
-    let proven = true;
-    for (let k = 3; k < w.length && proven; k++) {
-      const redirect = REDIRECT_WORD_RE.exec(w[k]);
-      if (redirect) {
-        if (!redirect[1] && ++k >= w.length) proven = false; // no target
-        continue;
-      }
-      const skill = WRITTEN_SKILL_RE.exec(w[k]);
-      if (skill) skills.push(skill[2]);
-      else proven = false;
-    }
-    if (proven) out.push(...skills);
+  for (const line of end.result.text.split('\n')) {
+    let v;
+    try { v = JSON.parse(line); } catch { continue; }
+    if (v?.ok !== true) continue;
+    const skills = typeof v.declined === 'string' ? [v.declined] : v.declined;
+    if (!Array.isArray(skills) || !skills.every((x) => typeof x === 'string' && SKILL_RE.test(x))) continue;
+    for (const x of skills) if (!out.includes(x)) out.push(x);
   }
   return out;
 }
@@ -1841,7 +1845,7 @@ function advanceLookback(reg, { budget, ctx }) {
 // The turn state advanceScan carries between ticks (feedTurnEvents works on a copy).
 const SCAN_FIELDS = [
   'ids', 'reasons', 'delegated', 'bg_calls', 'bg_done', 'bg_tasks', 'bg_agents', 'bg_untracked', 'bg_failed', 'whole_turn',
-  'members', 'merged', 'declined', 'cwd_unknown',
+  'members', 'merged', 'declined', 'decline_calls', 'cwd_unknown',
 ];
 function pickScanFields(o) {
   const out = {};

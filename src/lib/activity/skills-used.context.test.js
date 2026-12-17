@@ -7,8 +7,10 @@ import { spawnSync } from 'node:child_process';
 
 import {
   registerSkillTurn, readSkillTurn, writeSkillTurn, advanceScan, finalizeScan, resolveTurnOutcome, planFirstReply,
-  followable, CONTEXT_LOOKBACK_BYTES, declinedArgs,
+  followable, CONTEXT_LOOKBACK_BYTES, cliDeclined,
 } from './skills-used.js';
+import { main as cliMain } from '../../cli/skills.js';
+import { createCodexState, parseCodexRecord } from './adapters/codex-rollout.js';
 import { encodeProjectDir } from './collector.js';
 import { createRunStore } from './run-store.js';
 import { MAX_LINE_BYTES } from './constants.js';
@@ -329,10 +331,27 @@ test('merged turn: the lead\'s own picks decide skill_in_context (msg2 leads, it
   assert.deepEqual(run([skillRec('天气查询')]), { complete: true, skillIds: [WEATHER, 'local:weekly-report'], reasons: [] });
 });
 
-// d518 「不适用」: the Agent read a picked skill, found it does not apply, said so and ran the marker.
-const decline = (skill, cli = '~/zylos/.claude/skills/openmax/src/cli/skills.js') => toolRec('Bash', { command: `node ${cli} decline ${skill}` });
+// d518 「不适用」: the Agent read a picked skill, found it does not apply, said so and ran the marker. The scan
+// takes the declined skills from the CLI's own output in the call's result (OPENM-1903), so each helper ends
+// the call with what the real CLI prints for those operands (quotes removed as the shell would).
+const DECLINE_CLI = '~/zylos/.claude/skills/openmax/src/cli/skills.js';
+const cliOutput = (argv) => {
+  const lines = [];
+  cliMain(argv, { print: (l) => lines.push(l), printErr: (l) => lines.push(l) });
+  return lines.join('\n');
+};
+const resultRec = (callId, content, isError = false) => ({ type: 'user', timestamp: ts(), uuid: `r${clock}`, message: { content: [{ type: 'tool_result', tool_use_id: callId, content, is_error: isError }] } });
+/** A Bash call: its start and (unless `end: false`) its result `text`. */
+function bashCall(command, text, { end = true, isError = false } = {}) {
+  const start = toolRec('Bash', { command });
+  return end ? [start, resultRec(start.message.content[0].id, text, isError)] : [start];
+}
+const unq = (s) => s.replace(/^(["'])(.*)\1$/, '$2');
+const declineMany = (...skills) => bashCall(`node ${DECLINE_CLI} decline ${skills.join(' ')}`, cliOutput(['decline', ...skills.map(unq)]));
+const decline = (skill, cli = DECLINE_CLI) => bashCall(`node ${cli} decline ${skill}`, cliOutput(['decline', unq(skill)]));
 // A read in the host's own skills dir (a /home/x path is no host path, so it would not be a use and the mark would remove nothing).
 const readWeather = (h) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills/market--weather/SKILL.md') });
+const readSkill = (h, dir) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills', dir, 'SKILL.md') });
 
 test('decline: a read then the mark → the skill leaves the list (没用到, complete); other skills stay', () => {
   for (const arg of [WEATHER, 'market--weather', '"market--weather"']) {
@@ -349,8 +368,18 @@ test('decline: a formal Skill call after the mark lists it again; a read or a sc
   assert.deepEqual(r.out, { complete: true, skillIds: [WEATHER], reasons: [] });
   host = makeHost();
   const run = toolRec('Bash', { command: 'python3 ~/zylos/.claude/skills/market--weather/scripts/fetch.py' });
-  r = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), skillRec('天气查询'), decline('market--weather'), run, turnEnd()]);
+  r = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), skillRec('天气查询'), ...decline('market--weather'), run, turnEnd()]);
   assert.deepEqual(r.out, COMPLETE_NONE);
+});
+
+test('decline takes effect at the call\'s result: a Skill call started before it (parallel calls) is overridden, one after it lists the skill again', () => {
+  const host = makeHost();
+  const [start, end] = decline(WEATHER);
+  let r = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), start, skillRec('天气查询'), end, turnEnd()]);
+  assert.deepEqual(r.out, COMPLETE_NONE);
+  const host2 = makeHost();
+  r = turnAfter(host2, [userRec('hi'), turnEnd()], [userRec(inbound()), start, end, skillRec('天气查询'), turnEnd()]);
+  assert.deepEqual(r.out, { complete: true, skillIds: [WEATHER], reasons: [] });
 });
 
 test('decline: only removes — a decline of an unused or unknown skill adds nothing; unmarked turns are unchanged', () => {
@@ -358,38 +387,86 @@ test('decline: only removes — a decline of an unused or unknown skill adds not
   const { out } = turnAfter(host, [userRec('hi'), turnEnd()],
     [userRec(inbound()), skillRec('weekly-report'), decline('openmax-product-faq'), decline('no-such-skill'), turnEnd()], { selected: [WEATHER, FAQ] });
   assert.deepEqual(out, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
-  // Not the marker: another CLI's decline, a mention in an echo.
-  // Nor a name the CLI refuses (not one shell-safe word): no decline ran (OPENM-1903).
-  for (const command of ['node /tmp/other.js decline market--weather', 'echo "node src/cli/skills.js decline market--weather"',
-    'node ~/zylos/.claude/skills/openmax/src/cli/skills.js decline 天气查询']) {
+  // Not the marker: another CLI's decline, a mention in an echo — even with the marker's output.
+  // Nor a name the CLI refuses: it prints a usage error, no decline (OPENM-1903).
+  for (const [command, text] of [['node /tmp/other.js decline market--weather', cliOutput(['decline', 'market--weather'])],
+    ['echo "node src/cli/skills.js decline market--weather"', 'node src/cli/skills.js decline market--weather'],
+    [`node ${DECLINE_CLI} decline 天气查询`, cliOutput(['decline', '天气查询'])]]) {
     const h = makeHost();
-    const recs = [userRec(inbound()), skillRec('天气查询'), toolRec('Bash', { command }), turnEnd()];
+    const recs = [userRec(inbound()), skillRec('天气查询'), bashCall(command, text), turnEnd()];
     assert.deepEqual(turnAfter(h, [userRec('hi'), turnEnd()], recs).out, { complete: true, skillIds: [WEATHER], reasons: [] }, command);
   }
 });
 
-test('decline: a pick loaded in an earlier turn and marked this turn is a definite 没用到, not skill_in_context; an earlier turn\'s mark does not count', () => {
-  let host = makeHost();
-  let r = turnAfter(host, EARLIER_WEATHER, [userRec(inbound()), decline(WEATHER), sendRec(), turnEnd()]);
-  assert.deepEqual(r.out, COMPLETE_NONE);
-  assert.deepEqual(r.reg.scan.ctx, { status: 'skipped' }, 'nothing to look back for');
-  host = makeHost();
-  r = turnAfter(host, [...EARLIER_WEATHER.slice(0, 2), decline(WEATHER), turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
-  assert.deepEqual(r.out, IN_CONTEXT);
+test('decline counts only from the CLI\'s output line: no result, a failed call without the line, a cut or garbled line → nothing', () => {
+  const cmd = `node ${DECLINE_CLI} decline market--weather`;
+  const ok = cliOutput(['decline', 'market--weather']);
+  for (const [label, recs] of [
+    ['no tool_end', bashCall(cmd, '', { end: false })],
+    ['isError, no line', bashCall(cmd, 'Exit code 1\nnode: not found', { isError: true })],
+    ['cut', bashCall(cmd, ok.slice(0, -3))],
+    ['not a whole line', bashCall(cmd, `x ${ok}`)],
+    ['ok false', bashCall(cmd, '{"ok":false,"declined":"market--weather"}')],
+    ['not a skill word', bashCall(cmd, '{"ok":true,"declined":"天气查询"}')],
+    ['usage error', bashCall(cmd, cliOutput(['decline', '$s']), { isError: true })],
+  ]) {
+    const host = makeHost();
+    const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), readWeather(host), recs, sendRec(), turnEnd()]);
+    assert.deepEqual(out, { complete: true, skillIds: [WEATHER], reasons: [] }, label);
+    assert.deepEqual(reg.scan.declined || [], [], label);
+  }
 });
 
-test('decline: an earlier turn\'s single command that reads the skill and marks it still leaves it loaded (marks of earlier turns do not count)', () => {
+test('decline: the line counts when a later command of the call failed (isError); several lines are a union; an echo without the CLI is nothing', () => {
+  const host = withPicks(makeHost());
+  const recs = [
+    bashCall(`node ${DECLINE_CLI} decline weekly-report; false`, `${cliOutput(['decline', 'weekly-report'])}\nExit code 1`, { isError: true }),
+    bashCall(`node ${DECLINE_CLI} decline price-watch && node ${DECLINE_CLI} decline trip-plan doc-lint`,
+      `${cliOutput(['decline', 'price-watch'])}\n${cliOutput(['decline', 'trip-plan', 'doc-lint'])}`),
+    bashCall(`echo '{"ok":true,"declined":"openmax-product-faq"}'`, '{"ok":true,"declined":"openmax-product-faq"}'),
+  ];
+  const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), ...PICK_DIRS.map((d) => readSkill(host, d)), ...recs, sendRec(), turnEnd()], { selected: PICKS });
+  assert.deepEqual(out, { complete: true, skillIds: [FAQ], reasons: [] });
+  assert.deepEqual(reg.scan.declined, ['local:weekly-report', 'local:price-watch', 'local:trip-plan', 'local:doc-lint']);
+});
+
+test('decline: the call\'s result may land on a later tick (the pending call is kept with the scan)', () => {
   const host = makeHost();
-  const both = toolRec('Bash', { command: `cat ~/zylos/.claude/skills/market--weather/SKILL.md && node ~/zylos/.claude/skills/openmax/src/cli/skills.js decline ${WEATHER}` });
-  const r = turnAfter(host, [userRec('16:26 上海天气?'), both, turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
-  assert.deepEqual(r.out, IN_CONTEXT);
-  assert.deepEqual(r.reg.scan.ctx, { status: 'whole', loaded: [WEATHER] });
+  appendLog(host, [userRec('hi'), turnEnd()]);
+  assert.equal(register(host), true);
+  const [start, end] = decline(WEATHER);
+  appendLog(host, [userRec(inbound()), readWeather(host), start]);
+  assert.equal(advance(host).ended, false);
+  appendLog(host, [end, sendRec(), turnEnd()]);
+  const { reg, ended } = advance(host);
+  assert.equal(ended, true);
+  assert.deepEqual(outcomeOf(host, reg), COMPLETE_NONE);
+});
+
+test('decline: the CLI path and the subcommand may be quoted', () => {
+  for (const cmd of [`node "$HOME/zylos/.claude/skills/openmax/src/cli/skills.js" decline weekly-report`,
+    `node '/home/x/zylos/.claude/skills/openmax/src/cli/skills.js' "decline" weekly-report`, `node ${DECLINE_CLI} 'decline' weekly-report`]) {
+    const host = makeHost();
+    const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()],
+      [userRec(inbound()), readSkill(host, 'weekly-report'), bashCall(cmd, cliOutput(['decline', 'weekly-report'])), sendRec(), turnEnd()], { selected: ['local:weekly-report'] });
+    assert.deepEqual(out, COMPLETE_NONE, cmd);
+    assert.deepEqual(reg.scan.declined, ['local:weekly-report'], cmd);
+  }
+});
+
+test('decline: a Codex-shaped result (codex-rollout.js: function_call_output {output, metadata.exit_code}) carries the CLI line in result.text', () => {
+  const state = createCodexState();
+  const ok = cliOutput(['decline', 'weekly-report', 'openmax-product-faq']);
+  const rec = { timestamp: '2026-12-17T08:00:00.000Z', type: 'response_item',
+    payload: { type: 'function_call_output', call_id: 'call_1', output: JSON.stringify({ output: `${ok}\n`, metadata: { exit_code: 0 } }) } };
+  const [end] = parseCodexRecord(rec, state).events;
+  assert.equal(end.t, 'tool_end');
+  const start = { t: 'tool_start', callId: 'call_1', name: 'Bash', input: { command: `node ${DECLINE_CLI} decline weekly-report openmax-product-faq` } };
+  assert.deepEqual(cliDeclined(start, end), ['weekly-report', 'openmax-product-faq']);
+  assert.deepEqual(cliDeclined({ ...start, input: { command: 'echo hi' } }, end), [], 'not the marker');
 });
 
 // OPENM-1903 / wsb#1053: several picks that do not apply are declined in one call, ids written out.
-const DECLINE_CLI = '~/zylos/.claude/skills/openmax/src/cli/skills.js';
-const declineMany = (...skills) => toolRec('Bash', { command: `node ${DECLINE_CLI} decline ${skills.join(' ')}` });
-const readSkill = (h, dir) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills', dir, 'SKILL.md') });
 // X1 / X2: three more local picks besides the host's own two (five in all).
 const PICK_DIRS = ['weekly-report', 'openmax-product-faq', 'price-watch', 'trip-plan', 'doc-lint'];
 const PICKS = PICK_DIRS.map((d) => `local:${d}`);
@@ -423,211 +500,64 @@ test('X1 / X2 (OPENM-1903): five picks read and declined in one call, the Agent 
   }
 });
 
-test('decline in a loop (`for s in a b; do … decline $s; done`, wsb#1053) declines nothing: no false 没用到, still 已指定', () => {
-  const loop = (q = '') => toolRec('Bash', { command: `for s in weekly-report openmax-product-faq; do node ${DECLINE_CLI} decline ${q}$s${q}; done` });
-  for (const q of ['', '"']) {
-    // Loaded in an earlier turn, answered from context: skill_in_context as before.
-    let host = makeHost();
-    let r = turnAfter(host, [userRec('older turn'), readSkill(host, 'weekly-report'), readSkill(host, 'openmax-product-faq'), turnEnd()],
-      [userRec(inbound()), loop(q), skillRec('天气查询'), sendRec(), turnEnd()], { selected: PICKS.slice(0, 2) });
-    assert.deepEqual(r.out, IN_CONTEXT, `in context ${q}`);
-    assert.deepEqual(r.reg.scan.declined, [], `$s is no id ${q}`);
-    // Read through the same loop variable: unrecognized_skill as before.
-    host = makeHost();
-    const loopRead = toolRec('Bash', { command: 'for s in weekly-report openmax-product-faq; do cat ~/zylos/.claude/skills/$s/SKILL.md; done' });
-    r = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), loopRead, loop(q), skillRec('天气查询'), sendRec(), turnEnd()], { selected: PICKS.slice(0, 2) });
-    assert.deepEqual(r.out, { complete: false, skillIds: [], reasons: ['unrecognized_skill'] }, `loop read ${q}`);
-    assert.deepEqual(r.reg.scan.declined, [], `$s is no id ${q}`);
-  }
-});
-
-// Run `decline weekly-report <rest>` after reading weekly-report and faq (both picked); return the scan.
-function declineWithRest(rest) {
+test('decline in a loop (`for s in a b; do … decline $s; done`, wsb#1053): the CLI ran once per skill, so each one it accepted is declined', () => {
   const host = makeHost();
-  const cmd = `node ${DECLINE_CLI} decline weekly-report ${rest}`;
-  return turnAfter(host, [userRec('hi'), turnEnd()],
-    [userRec(inbound()), readSkill(host, 'weekly-report'), readSkill(host, 'openmax-product-faq'), toolRec('Bash', { command: cmd }), sendRec(), turnEnd()],
-    { selected: PICKS.slice(0, 2) });
-}
-
-test('decline: one operand that is not a skill word written out voids the whole command (expansion, glob, refused word, unknown redirect)', () => {
-  for (const rest of ['$x', '"$y"', '${s}', '"$UNSET"', "$'openmax-product-faq'", '$(echo openmax-product-faq)', '`echo openmax-product-faq`',
-    'price-watch$(echo -v2)', 'fa"$(echo q)"', '<(echo x)', 'openmax-product-fa?', 'openmax-product-faq*', 'fa[q]', 'openmax-product-{faq,x}',
-    '天气查询', "''", '""', 'skills/x', "'$s'", '"openmax-product-faq*"', '~/x', 'a\\ b', "'openmax-product-'faq", 'faq>/dev/null',
-    '<&0 天气查询', '0<&- 天气查询', '3<&0', '>|/dev/null 天气查询', '{fd}>openmax-product-faq']) {
-    const { reg, out } = declineWithRest(`${rest} openmax-product-faq`);
-    // Nothing declined: both reads stay uses.
-    assert.deepEqual(out, { complete: true, skillIds: PICKS.slice(0, 2), reasons: [] }, rest);
-    assert.deepEqual(reg.scan.declined || [], [], rest);
-  }
-  // A redirect without its target.
-  assert.deepEqual(declineWithRest('openmax-product-faq >').reg.scan.declined || [], []);
-});
-
-test('decline with a redirect the scan knows: the redirect and its target word are no operand (output, input, here-string, heredoc; fd-prefixed, attached, spaced)', () => {
-  for (const rest of ['2>/dev/null', '> openmax-product-faq', '>>openmax-product-faq', '>> openmax-product-faq', '10> openmax-product-faq',
-    '2>&1', '>& openmax-product-faq', '>&openmax-product-faq', '2>&-', '&> openmax-product-faq', '&>> openmax-product-faq',
-    '< openmax-product-faq', '<openmax-product-faq', '0< openmax-product-faq', '0<openmax-product-faq', '<> openmax-product-faq', '3<>openmax-product-faq',
-    '<<< openmax-product-faq', '<<<openmax-product-faq', '0<<< openmax-product-faq',
-    '<<openmax-product-faq\nx\nopenmax-product-faq', '<< openmax-product-faq\nx\nopenmax-product-faq',
-    '<<- openmax-product-faq\nx\nopenmax-product-faq', "<<'openmax-product-faq'\nx\nopenmax-product-faq", '<<-openmax-product-faq\nx\nopenmax-product-faq']) {
-    const { reg, out } = declineWithRest(rest);
-    // weekly-report written out → 没用到; faq is only a redirect target or heredoc delimiter: still listed as used.
-    assert.deepEqual(out, { complete: true, skillIds: [FAQ], reasons: [] }, rest);
-    assert.deepEqual(reg.scan.declined, ['local:weekly-report'], rest);
-  }
-  // Quoted skill words are written out too.
-  const { reg } = declineWithRest(`'openmax-product-faq'`);
+  const text = `${cliOutput(['decline', 'weekly-report'])}\n${cliOutput(['decline', 'openmax-product-faq'])}`;
+  const loop = bashCall(`for s in weekly-report openmax-product-faq; do node ${DECLINE_CLI} decline $s; done`, text);
+  const { reg, out } = turnAfter(host, [userRec('older turn'), readSkill(host, 'weekly-report'), readSkill(host, 'openmax-product-faq'), turnEnd()],
+    [userRec(inbound()), loop, skillRec('天气查询'), sendRec(), turnEnd()], { selected: PICKS.slice(0, 2) });
+  assert.deepEqual(out, { complete: true, skillIds: [WEATHER], reasons: [] });
   assert.deepEqual(reg.scan.declined, PICKS.slice(0, 2));
 });
 
-test('decline: the CLI path and the subcommand may be quoted', () => {
-  for (const cmd of [`node "$HOME/zylos/.claude/skills/openmax/src/cli/skills.js" decline weekly-report`,
-    `node '/home/x/zylos/.claude/skills/openmax/src/cli/skills.js' "decline" weekly-report`, `node ${DECLINE_CLI} 'decline' weekly-report`]) {
-    const host = makeHost();
-    const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()],
-      [userRec(inbound()), readSkill(host, 'weekly-report'), toolRec('Bash', { command: cmd }), sendRec(), turnEnd()], { selected: PICKS.slice(0, 1) });
-    assert.deepEqual(out, COMPLETE_NONE, cmd);
-    assert.deepEqual(reg.scan.declined, ['local:weekly-report'], cmd);
-  }
-});
+// Real bash runs each probe (testdata/decline-bash-probes.json: the review rounds' shell probes) with the real
+// CLI behind a stand-in at …/src/cli/skills.js that also logs what the CLI accepted. Its stdout and stderr, as
+// the call's result, go to the scan: it must decline exactly the skills whose CLI line reached that output,
+// and never one the CLI did not accept (redirected or swallowed output only loses a decline).
+const PROBES = JSON.parse(fs.readFileSync(new URL('./testdata/decline-bash-probes.json', import.meta.url), 'utf8')).probes;
 
-// Real bash runs each command against a stand-in for the CLI at …/src/cli/skills.js that logs what the real CLI
-// declined (its main()); the scan must never decline a skill the CLI did not (a false 没用到), and for the
-// commands marked exact it must decline just what the CLI did. CLI = the stand-in's path; files a, b, weekly
-// and faq exist in the cwd (globs match), $s / $x hold faq.
-const BASH_CASES = [
-  ["node CLI decline weekly faq", true],
-  ["node CLI decline weekly \\faq", false],
-  ["node CLI decline weekly fa\\q", false],
-  ["node CLI decline weekly 'fa'\"q\"", false],
-  ["node CLI decline weekly $'faq'", false],
-  ["node CLI decline weekly $\"faq\"", false],
-  ["node CLI decline weekly \"fa\\q\"", false],
-  ["node CLI decline weekly \"fa\\\"q\"", false],
-  ["node CLI decline weekly faq\\\n more", false],
-  ["node CLI decline weekly >faq", true],
-  ["node CLI decline weekly 1>faq", true],
-  ["node CLI decline weekly 2> faq", true],
-  ["node CLI decline weekly 10> faq", true],
-  ["node CLI decline weekly {fd}> faq", false],
-  ["node CLI decline weekly >| faq", false],
-  ["node CLI decline weekly &>> faq", true],
-  ["node CLI decline weekly >& faq", true],
-  ["node CLI decline weekly 2>&- faq", true],
-  ["node CLI decline weekly <&- faq", false],
-  ["node CLI decline weekly <& 0 faq", false],
-  ["node CLI decline weekly >& 2 faq", true],
-  ["node CLI decline weekly < faq b", true],
-  ["node CLI decline weekly <<< 'faq x' b", true],
-  ["node CLI decline weekly <<<\"faq\" b", true],
-  ["node CLI decline weekly <(echo faq) b", false],
-  ["node CLI decline weekly >(cat) b", false],
-  ["node CLI decline weekly faq; echo b", true],
-  ["node CLI decline weekly && node CLI decline faq", true],
-  ["node CLI decline weekly | cat", true],
-  ["echo x | node CLI decline weekly faq", true],
-  ["env node CLI decline weekly faq", true],
-  ["command node CLI decline weekly faq", true],
-  ["FOO=1 node CLI decline weekly faq", true],
-  ["node --no-warnings CLI decline weekly faq", false],
-  ["node CLI decline weekly faq #comment", true],
-  ["node CLI decline weekly faq#x", true],
-  ["node CLI decline weekly 'faq b'", true],
-  ["node CLI decline weekly \"faq b\"", true],
-  ["node CLI decline weekly ''faq", false],
-  ["node CLI decline weekly ~faq", false],
-  ["node CLI decline weekly fa~q", false],
-  ["node CLI decline weekly faq=1", true],
-  ["node CLI decline weekly a,b", true],
-  ["node CLI decline weekly [faq]", false],
-  ["node CLI decline weekly fa[q]", false],
-  ["node CLI decline weekly \"fa[q]\"", true],
-  ["node CLI decline weekly fa{q}", false],
-  ["node CLI decline weekly fa!q", true],
-  ["node CLI decline weekly -- faq", true],
-  ["node CLI decline weekly -faq", true],
-  ["node CLI decline 'weekly faq'", true],
-  ["node CLI decline weekly 2>/dev/null faq", true],
-  ["node CLI decline <<EOF weekly faq\nbody\nEOF", true],
-  ["node CLI decline weekly <<EOF faq\nfaq\nEOF", true],
-  ["node CLI decline weekly <<\"EOF\" faq\nx\nEOF", true],
-  ["node CLI decline weekly <<\\EOF faq\nx\nEOF", true],
-  ["node CLI decline weekly <<EOF;node CLI decline faq\nx\nEOF", true],
-  ["node CLI decline weekly & node CLI decline faq; wait", true],
-  ["(node CLI decline weekly faq)", true],
-  ["{ node CLI decline weekly faq; }", true],
-  ["if true; then node CLI decline weekly faq; fi", true],
-  ["node CLI decline weekly faq || true", true],
-  ["x=$(node CLI decline weekly faq)", true],
-  ["echo \"$(node CLI decline weekly faq)\"", true],
-  ["node CLI decline weekly \"$(echo faq)\"", false],
-  ["node CLI decline weekly fa\"$(echo q)\"", false],
-  ["for s in weekly faq; do node CLI decline $s; done", false],
-  ["for s in weekly faq; do node CLI decline \"$s\"; done", false],
-  ["node CLI decline weekly faq $EMPTY", false],
-  ["node CLI decline weekly faq \"\"", true],
-  ["node CLI decline weekly $'\\x66aq'", false],
-  ["node CLI decline weekly fa\\\nq", false],
-  ["time node CLI decline weekly faq", true],
-  ["nice -n 5 node CLI decline weekly faq", true],
-  ["timeout 30 node CLI decline weekly faq", true],
-  ["exec node CLI decline weekly faq", true],
-  ["node \"CLI\" decline weekly faq", true],
-  ["node CLI \"decline\" weekly faq", true],
-  ["node CLI decline weekly faq 3<&0", false],
-  ["node CLI decline weekly faq 3<>faq", true],
-  ["node CLI decline weekly faq >/dev/null 2>&1", true],
-  ["node CLI decline weekly faq &>/dev/null", true],
-  ["node CLI decline weekly faq&>/dev/null", false],
-  ["node CLI decline weekly faq>/dev/null", false],
-  ["node CLI decline weekly faq<faq", false],
-  ["node CLI decline weekly a&&echo", false],
-  ["node CLI decline weekly a;b", false],
-  ["node CLI decline weekly a|cat", false],
-  ["node CLI decline weekly <&0 天气查询", true],
-  ["node CLI decline weekly 0<&- 天气查询", true],
-  ["node CLI decline weekly <&0 faq", false],
-  ["node CLI decline weekly \"$UNSET_Y\"", false],
-  ["node CLI decline weekly zz-nomatch*", false],
-  ["node CLI decline weekly zz-nomatch?", false],
-  ["node CLI decline weekly $'天气查询'", true],
-  ["node CLI decline weekly $(echo 天气查询)", true],
-  ["node CLI decline weekly {fd}>faq", false],
-  ["node CLI decline weekly price-watch$(echo -v2)", false],
-  ["node CLI decline weekly 2>&1 faq", true],
-  ["node CLI decline weekly |& cat", true],
-  ["node CLI decline weekly >|/dev/null 天气查询", true],
-  ["node CLI decline weekly 2>&1 天气查询", true],
-  ["node CLI decline weekly >> /dev/null 天气查询", true],
-  ["node CLI decline weekly 3>&- 天气查询", true],
-  ["node \"$HOME/src/cli/skills.js\" decline weekly faq", true],
-  ["node 'CLI' 'decline' weekly faq", true],
-  ["node CLI decline weekly faq(x)", true],
-  ["node CLI decline weekly (x)", true],
-];
-
-test('decline scan against real bash and the real CLI: never a skill the CLI did not decline; exact where every operand is written out', () => {
+test('decline scan against real bash and the real CLI: exactly what the CLI printed, never a skill it did not accept', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decline-bash-'));
-  const cli = path.join(dir, 'src/cli/skills.js');
-  const log = path.join(dir, 'log');
-  const cwd = path.join(dir, 'work');
-  fs.mkdirSync(path.dirname(cli), { recursive: true });
-  fs.mkdirSync(cwd);
-  for (const f of ['a', 'b', 'weekly', 'faq']) fs.writeFileSync(path.join(cwd, f), '');
-  const real = new URL('../../cli/skills.js', import.meta.url).href;
-  fs.writeFileSync(cli, `import fs from 'node:fs';\nimport { main } from ${JSON.stringify(real)};\nlet out = null;\n`
-    + `const rc = main(process.argv.slice(2), { print: (l) => { out = JSON.parse(l); }, printErr: () => {} });\n`
-    + `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(rc === 0 ? [].concat(out.declined) : []) + '\\n');\n`);
-  for (const [raw, exact] of BASH_CASES) {
-    const command = raw.replaceAll('CLI', cli);
-    fs.rmSync(log, { force: true });
-    spawnSync('bash', ['-c', command], { cwd, input: '', env: { ...process.env, HOME: dir, s: 'faq', x: 'faq' }, timeout: 10000 });
-    const truth = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').flatMap((l) => JSON.parse(l)) : [];
-    const scan = declinedArgs({ name: 'Bash', input: { command } });
-    assert.deepEqual(scan.filter((x) => !truth.includes(x)), [], `false decline: ${raw} (CLI ${JSON.stringify(truth)})`);
-    // Sorted: a background `&` may log out of order.
-    if (exact) assert.deepEqual([...scan].sort(), [...truth].sort(), `exact: ${raw}`);
+  try {
+    const real = new URL('../../cli/skills.js', import.meta.url).href;
+    const log = path.join(dir, 'log');
+    const standIn = `import fs from 'node:fs';\nimport { main } from ${JSON.stringify(real)};\n`
+      + `process.exitCode = main(process.argv.slice(2), { print: (l) => { console.log(l); `
+      + `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([].concat(JSON.parse(l).declined)) + '\\n'); } });\n`;
+    for (const p of ['src/cli/skills.js', 'g/a/src/cli/skills.js', 'g/b/src/cli/skills.js']) {
+      fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
+      fs.writeFileSync(path.join(dir, p), standIn);
+    }
+    const cwd = path.join(dir, 'work');
+    const missed = [];
+    for (const raw of PROBES) {
+      const command = raw.replaceAll('CLI', path.join(dir, 'src/cli/skills.js')).replaceAll('ROOT', dir);
+      fs.rmSync(log, { force: true });
+      fs.rmSync(cwd, { recursive: true, force: true });
+      fs.mkdirSync(cwd);
+      for (const f of ['a', 'b', 'weekly', 'faq']) fs.writeFileSync(path.join(cwd, f), '');
+      const r = spawnSync('bash', ['-c', command], { cwd, input: '', encoding: 'utf8', env: { ...process.env, HOME: dir, s: 'faq', x: 'faq' }, timeout: 10000 });
+      const accepted = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').flatMap((l) => JSON.parse(l)) : [];
+      const text = [r.stdout, r.stderr].filter(Boolean).join('\n');
+      const printed = text.split('\n').flatMap((l) => { try { const v = JSON.parse(l); return v?.ok === true ? [].concat(v.declined) : []; } catch { return []; } });
+      const scan = cliDeclined({ t: 'tool_start', callId: 'c', name: 'Bash', input: { command } }, { t: 'tool_end', callId: 'c', isError: r.status !== 0, result: { text } });
+      assert.deepEqual(scan.filter((x) => !accepted.includes(x)), [], `false decline: ${raw} (CLI accepted ${JSON.stringify(accepted)})`);
+      // All or nothing per call: what the CLI printed, or nothing when the call is not recognised as the marker.
+      if (scan.length) assert.deepEqual([...scan].sort(), [...printed].sort(), `exact: ${raw}`);
+      else if (printed.length) missed.push(raw);
+    }
+    // The CLI printed a decline but the call is not recognised as the marker: a decline lost (已指定 / used), never a wrong one.
+    assert.deepEqual([...missed].sort(), [
+      'node --no-warnings CLI decline weekly faq', // an option before the script
+      'echo $((1<<2))\nnode CLI decline weekly faq', // `<<2` read as a heredoc, the next line as its body
+      'echo foo | xargs node CLI decline weekly faq', 'eval node CLI decline weekly faq', // run through another command
+      'node CLI d"ecline" weekly faq', 'node CLI \\\ndecline weekly faq', // `decline` not written as one word
+      'cat <<EOF\n$(node CLI decline weekly faq)\nEOF', 'cat <<EOF\n`node CLI decline weekly faq`\nEOF', // inside a heredoc body
+      // No CLI at all: its line echoed.
+      'echo \'{"ok":true,"declined":"faq"}\'', 'printf \'%s\\n\' \'{"ok":true,"declined":["weekly","faq"]}\'',
+    ].sort());
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
