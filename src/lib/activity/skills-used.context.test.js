@@ -398,6 +398,24 @@ test('decline: only removes — a decline of an unused or unknown skill adds not
   }
 });
 
+test('decline: a pick loaded in an earlier turn and marked this turn is a definite 没用到, not skill_in_context; an earlier turn\'s mark does not count', () => {
+  let host = makeHost();
+  let r = turnAfter(host, EARLIER_WEATHER, [userRec(inbound()), decline(WEATHER), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, COMPLETE_NONE);
+  assert.deepEqual(r.reg.scan.ctx, { status: 'skipped' }, 'nothing to look back for');
+  host = makeHost();
+  r = turnAfter(host, [...EARLIER_WEATHER.slice(0, 2), decline(WEATHER), turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, IN_CONTEXT);
+});
+
+test('decline: an earlier turn\'s single command that reads the skill and marks it still leaves it loaded (marks of earlier turns do not count)', () => {
+  const host = makeHost();
+  const both = bashCall(`cat ~/zylos/.claude/skills/market--weather/SKILL.md && node ${DECLINE_CLI} decline ${WEATHER}`, cliOutput(['decline', WEATHER]));
+  const r = turnAfter(host, [userRec('16:26 上海天气?'), both, turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
+  assert.deepEqual(r.out, IN_CONTEXT);
+  assert.deepEqual(r.reg.scan.ctx, { status: 'whole', loaded: [WEATHER] });
+});
+
 test('decline counts only from the CLI\'s output line: no result, a failed call without the line, a cut or garbled line → nothing', () => {
   const cmd = `node ${DECLINE_CLI} decline market--weather`;
   const ok = cliOutput(['decline', 'market--weather']);
