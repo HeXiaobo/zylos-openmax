@@ -131,16 +131,18 @@
  *
  * 「不适用」 (d518, PRD v0.3.43 §6.5): having read a picked skill and found it
  * does not apply, the Agent runs `node …/src/cli/skills.js decline <skill_id
- * | dir>` (a no-op CLI; references/message-context.md). That command in the
- * turn takes the skill out of the turn's list: a read before it is not a use
- * after all. It only removes: a Skill call of the skill after it lists it
- * again (later reads or runs do not), a decline of a skill the turn did not
- * use changes nothing, and an unknown name is ignored. A declined pick is a
- * definite 没用到 even when it was loaded in an earlier turn (no
- * skill_in_context). Marks of earlier turns do not count: the look-back
- * records loads only and applies no decline, so an earlier command that both
- * reads a skill's file and declines it (`cat …/SKILL.md && node …/skills.js
- * decline x`) still leaves the skill loaded.
+ * | dir> …` (a no-op CLI, one call for all such picks, ids written out;
+ * references/message-context.md). That command in the turn takes each skill
+ * written out in it out of the turn's list (a `$s` operand is none,
+ * declinedArgs): a read before it is not a use after all. It only removes:
+ * a Skill call of the skill after it lists it again (later reads or runs do
+ * not), a decline of a skill the turn did not use changes nothing, and an
+ * unknown name is ignored. A declined pick is a definite 没用到 even when it
+ * was loaded in an earlier turn (no skill_in_context). Marks of earlier turns
+ * do not count: the look-back records loads only and applies no decline, so
+ * an earlier command that both reads a skill's file and declines it
+ * (`cat …/SKILL.md && node …/skills.js decline x`) still leaves the skill
+ * loaded.
  *
  * skill_id: a market-installed skill lives in skills/market--<slug>/ with a
  * `.market-managed` file naming its skill_id; any other skill directory is
@@ -171,6 +173,7 @@ import { endpointSourceMessageId, messageContextFromSpillHead, readSpillHead, so
 import { createRunStore } from './run-store.js';
 import { SOURCE_MESSAGE_ID_RE, MAX_TRACKED_LOGS, MAX_LINE_BYTES } from './constants.js';
 import { isSystemSkillDir } from './system-skills.js';
+import { SKILL_RE } from '../../cli/skills.js';
 
 export const SKILLS_USED_DIR = process.env.OPENMAX_SKILLS_USED_DIR || path.join(RUNTIME_DIR, 'skills-used');
 export const MAX_SKILLS_USED_IDS = 50;
@@ -272,7 +275,7 @@ const NON_USE_VERBS = new Set([
 ]);
 // Interpreters whose first operand is the script they run (`node x.js`, `python3 -u x.py`).
 export const SCRIPT_RUNNERS = new Set(['node', 'python', 'python3', 'bash', 'sh', 'zsh', 'ruby', 'perl', 'php', 'bun', 'deno', 'tsx', 'ts-node']);
-// The 「不适用」 marker CLI (src/cli/skills.js decline <skill>).
+// The 「不适用」 marker CLI (src/cli/skills.js decline <skill> [<skill> …]).
 const DECLINE_CLI_RE = /(^|\/)src\/cli\/skills\.js$/;
 // Shell syntax words before a command's verb (`for …; do node x.js; done`, `if …; then …`).
 const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{', '}', 'done', 'fi']);
@@ -1334,15 +1337,21 @@ function isHostSkillsDir(raw, { homeDir, zylosDir, skillsDir }, base = zylosDir)
 }
 
 /**
- * The skills a Bash call declines (「不适用」): the operand of each
- * `node …/src/cli/skills.js decline <skill>` in it, quotes stripped.
+ * The skills a Bash call declines (「不适用」): every operand of each
+ * `node …/src/cli/skills.js decline <skill> [<skill> …]` in it, quotes
+ * stripped (OPENM-1903). Only an operand written out (one shell-safe word,
+ * the CLI's SKILL_RE) is a skill: `$s` of a loop, `$(…)`, a glob or a
+ * redirect target is not, so `for s in a b; do … decline $s; done` declines
+ * nothing (the picks stay as the rest of the turn decides: used, or 已指定 —
+ * never a 没用到 the scan cannot see). A literal operand next to one that is
+ * not still counts: the shell passes it to the CLI as written.
  */
 function declinedArgs(ev) {
   if (ev.name !== 'Bash' || typeof ev.input?.command !== 'string') return [];
   const out = [];
   for (const simple of splitShellCommands(ev.input.command)) {
-    const w = commandWords(simple).map((x) => x.replace(/^(["'])(.*)\1$/, '$2'));
-    if (w[0] === 'node' && DECLINE_CLI_RE.test(w[1] || '') && w[2] === 'decline' && w[3]) out.push(w[3]);
+    const w = commandWords(stripOutputRedirects(simple)).map((x) => x.replace(/^(["'])(.*)\1$/, '$2'));
+    if (w[0] === 'node' && DECLINE_CLI_RE.test(w[1] || '') && w[2] === 'decline') out.push(...w.slice(3).filter((x) => SKILL_RE.test(x)));
   }
   return out;
 }

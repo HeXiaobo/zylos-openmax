@@ -358,7 +358,9 @@ test('decline: only removes — a decline of an unused or unknown skill adds not
     [userRec(inbound()), skillRec('weekly-report'), decline('openmax-product-faq'), decline('no-such-skill'), turnEnd()], { selected: [WEATHER, FAQ] });
   assert.deepEqual(out, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
   // Not the marker: another CLI's decline, a mention in an echo.
-  for (const command of ['node /tmp/other.js decline market--weather', 'echo "node src/cli/skills.js decline market--weather"']) {
+  // Nor a name the CLI refuses (not one shell-safe word): no decline ran (OPENM-1903).
+  for (const command of ['node /tmp/other.js decline market--weather', 'echo "node src/cli/skills.js decline market--weather"',
+    'node ~/zylos/.claude/skills/openmax/src/cli/skills.js decline 天气查询']) {
     const h = makeHost();
     const recs = [userRec(inbound()), skillRec('天气查询'), toolRec('Bash', { command }), turnEnd()];
     assert.deepEqual(turnAfter(h, [userRec('hi'), turnEnd()], recs).out, { complete: true, skillIds: [WEATHER], reasons: [] }, command);
@@ -381,6 +383,75 @@ test('decline: an earlier turn\'s single command that reads the skill and marks 
   const r = turnAfter(host, [userRec('16:26 上海天气?'), both, turnEnd()], [userRec(inbound()), sendRec(), turnEnd()]);
   assert.deepEqual(r.out, IN_CONTEXT);
   assert.deepEqual(r.reg.scan.ctx, { status: 'whole', loaded: [WEATHER] });
+});
+
+// OPENM-1903 / wsb#1053: several picks that do not apply are declined in one call, ids written out.
+const DECLINE_CLI = '~/zylos/.claude/skills/openmax/src/cli/skills.js';
+const declineMany = (...skills) => toolRec('Bash', { command: `node ${DECLINE_CLI} decline ${skills.join(' ')}` });
+const readSkill = (h, dir) => toolRec('Read', { file_path: path.join(h.zylosDir, '.claude/skills', dir, 'SKILL.md') });
+// X1 / X2: four more local picks besides the host's own.
+const PICK_DIRS = ['weekly-report', 'openmax-product-faq', 'price-watch', 'trip-plan', 'doc-lint'];
+const PICKS = PICK_DIRS.map((d) => `local:${d}`);
+function withPicks(host) {
+  for (const d of PICK_DIRS.slice(2)) {
+    fs.mkdirSync(path.join(host.zylosDir, '.claude/skills', d), { recursive: true });
+    fs.writeFileSync(path.join(host.zylosDir, '.claude/skills', d, 'SKILL.md'), `---\nname: ${d}\n---\n# ${d}\n`);
+  }
+  return host;
+}
+
+test('decline a b c (OPENM-1903): every operand is declined', () => {
+  const host = withPicks(makeHost());
+  const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()],
+    [userRec(inbound()), ...PICK_DIRS.slice(0, 3).map((d) => readSkill(host, d)), declineMany('weekly-report', '"local:openmax-product-faq"', "'price-watch'"), sendRec(), turnEnd()],
+    { selected: PICKS.slice(0, 3) });
+  assert.deepEqual(out, COMPLETE_NONE);
+  assert.deepEqual(reg.scan.declined, PICKS.slice(0, 3));
+});
+
+test('X1 / X2 (OPENM-1903): five picks read and declined in one call, the Agent used the weather skill → none used + Agent also used', () => {
+  // X1: the picks read this turn. X2: loaded in an earlier turn, declined this turn (no skill_in_context).
+  for (const [label, before, reads] of [
+    ['X1 read this turn', () => [userRec('hi'), turnEnd()], (h) => PICK_DIRS.map((d) => readSkill(h, d))],
+    ['X2 loaded earlier', (h) => [userRec('older turn'), ...PICK_DIRS.map((d) => readSkill(h, d)), turnEnd()], () => []],
+  ]) {
+    const host = withPicks(makeHost());
+    const { out } = turnAfter(host, before(host),
+      [userRec(inbound()), ...reads(host), declineMany(...PICK_DIRS), skillRec('天气查询'), sendRec(), turnEnd()], { selected: PICKS });
+    assert.deepEqual(out, { complete: true, skillIds: [WEATHER], reasons: [] }, label);
+  }
+});
+
+test('decline in a loop (`for s in a b; do … decline $s; done`, wsb#1053) declines nothing: no false 没用到, still 已指定', () => {
+  const loop = (q = '') => toolRec('Bash', { command: `for s in weekly-report openmax-product-faq; do node ${DECLINE_CLI} decline ${q}$s${q}; done` });
+  for (const q of ['', '"']) {
+    // Loaded in an earlier turn, answered from context: skill_in_context as before.
+    let host = makeHost();
+    let r = turnAfter(host, [userRec('older turn'), readSkill(host, 'weekly-report'), readSkill(host, 'openmax-product-faq'), turnEnd()],
+      [userRec(inbound()), loop(q), skillRec('天气查询'), sendRec(), turnEnd()], { selected: PICKS.slice(0, 2) });
+    assert.deepEqual(r.out, IN_CONTEXT, `in context ${q}`);
+    assert.deepEqual(r.reg.scan.declined, [], `$s is no id ${q}`);
+    // Read through the same loop variable: unrecognized_skill as before.
+    host = makeHost();
+    const loopRead = toolRec('Bash', { command: 'for s in weekly-report openmax-product-faq; do cat ~/zylos/.claude/skills/$s/SKILL.md; done' });
+    r = turnAfter(host, [userRec('hi'), turnEnd()], [userRec(inbound()), loopRead, loop(q), skillRec('天气查询'), sendRec(), turnEnd()], { selected: PICKS.slice(0, 2) });
+    assert.deepEqual(r.out, { complete: false, skillIds: [], reasons: ['unrecognized_skill'] }, `loop read ${q}`);
+    assert.deepEqual(r.reg.scan.declined, [], `$s is no id ${q}`);
+  }
+});
+
+test('decline with literal and non-literal operands: each literal one counts, `$x` / `$(…)` / globs and redirect targets do not', () => {
+  for (const rest of ['$x', '"$y"', '${s}', '$(echo openmax-product-faq)', '`echo openmax-product-faq`', 'openmax-product-fa?', 'openmax-product-faq*',
+    '2>/dev/null', '> openmax-product-faq', '>>openmax-product-faq']) {
+    const host = makeHost();
+    const cmd = `node ${DECLINE_CLI} decline weekly-report ${rest}`;
+    const { reg, out } = turnAfter(host, [userRec('hi'), turnEnd()],
+      [userRec(inbound()), readSkill(host, 'weekly-report'), readSkill(host, 'openmax-product-faq'), toolRec('Bash', { command: cmd }), sendRec(), turnEnd()],
+      { selected: PICKS.slice(0, 2) });
+    // weekly-report written out → 没用到; faq may be what the rest held: still listed as used.
+    assert.deepEqual(out, { complete: true, skillIds: [FAQ], reasons: [] }, rest);
+    assert.deepEqual(reg.scan.declined, ['local:weekly-report'], rest);
+  }
 });
 
 test('decline in a merged turn: the head\'s mark goes to the lead with the turn\'s skills', () => {
