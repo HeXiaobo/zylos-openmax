@@ -212,8 +212,10 @@ function senderAttr(v) {
 // escaped), so a full-width ＂ cannot end the value for the reader.
 const quoteAttr = contextAttrText;
 
-// Byte cap of the <quotes> block (10 quotes of 1,000 + 500 code points fit
-// well below it); quotes that do not fit are left out and counted.
+// Byte cap of the <quotes> block. 10 full-length ASCII quotes (1,000 + 500
+// code points each) fit; CJK text is 3 bytes a code point, so only about 5
+// full-length CJK quotes do. Quotes that do not fit are left out and counted
+// in <quote omitted="N"/>.
 export const QUOTES_MAX_BYTES = 24 * 1024;
 
 /**

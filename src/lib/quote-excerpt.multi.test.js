@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { quoteExcerptOf, quoteItemsOf, MAX_EXCERPT_CODE_POINTS } from './quote-excerpt.js';
@@ -144,6 +145,21 @@ test('block over the byte cap → later quotes omitted and counted', () => {
   const shown = (b.match(/<quote n=/g) || []).length;
   assert.ok(shown > 0 && shown < 10);
   assert.ok(b.includes(`<quote omitted="${10 - shown}"/>`));
+});
+
+test('10 full-length CJK quotes do not all fit: 5 shown, the rest counted', () => {
+  const items = Array.from({ length: 10 }, (_, i) => chat(`m-${i}`, i + 1, '引'.repeat(MAX_EXCERPT_CODE_POINTS), { note: '注'.repeat(500) }));
+  const b = block(render(msgWith(items)));
+  assert.ok(Buffer.byteLength(b, 'utf8') <= QUOTES_MAX_BYTES);
+  const shown = (b.match(/<quote n=/g) || []).length;
+  assert.equal(shown, 5);
+  assert.ok(b.includes('<quote omitted="5"/>'));
+});
+
+test('message-context.md: how to read omitted quotes, and <replying-to> is not the whole question', () => {
+  const doc = readFileSync(new URL('../../references/message-context.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
+  assert.match(doc, /counted in `<quote omitted="N"\/>`; to read them, fetch this message with `comm\.get_message`/);
+  assert.match(doc, /When `<quotes>` is present, `<replying-to>` shows only one excerpt of the replied-to message: answer about all the quotes, not only that one\./);
 });
 
 test('INT fixture: three quotes of the same parent, each with a note → all three rendered', () => {
