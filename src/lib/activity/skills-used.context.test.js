@@ -640,6 +640,10 @@ const SHIMMED = ['sudo', 'doas', 'su', 'pkexec', 'runuser', 'systemctl', 'servic
   'mount', 'umount', 'iptables', 'ip', 'apt', 'apt-get', 'dnf', 'yum', 'snap', 'curl', 'wget', 'nc', 'ssh', 'scp', 'pkill', 'killall'];
 const AS_SELF = ['sudo'];
 const SETPRIV = '/usr/bin/setpriv';
+// no_new_privs (and setpriv) is Linux-only: elsewhere the real-bash tests are skipped, and the skip is shown.
+// On Linux they always run and fail when setpriv is missing.
+const probeSkip = (platform) => (platform === 'linux' ? false : 'no_new_privs is Linux-only; real-bash probes not run');
+const PROBE_SKIP = probeSkip(process.platform);
 function spawnProbe(command, opts) {
   return spawnSync(SETPRIV, ['--no-new-privs', 'bash', '-c', command], opts);
 }
@@ -788,13 +792,19 @@ test('decline probes: only allowlisted words and paths, no PATH bypass; the tabl
   assert.throws(() => runProbeTable(['hash']), /probe not allowed: hash/);
 });
 
-test('decline probes run under no_new_privs: a setuid sudo cannot gain root however a probe reaches it', () => {
+test('decline probes: skipped (with the reason shown) only off Linux; on Linux they run and need setpriv', () => {
+  assert.equal(probeSkip('linux'), false);
+  for (const os of ['darwin', 'win32', 'freebsd']) assert.equal(probeSkip(os), 'no_new_privs is Linux-only; real-bash probes not run');
+  if (process.platform === 'linux') assert.equal(PROBE_SKIP, false);
+});
+
+test('decline probes run under no_new_privs: a setuid sudo cannot gain root however a probe reaches it', { skip: PROBE_SKIP }, () => {
   assert.ok(fs.existsSync(SETPRIV), `${SETPRIV} is missing: the real-bash probes do not run without no_new_privs`);
   const r = spawnProbe('grep NoNewPrivs /proc/self/status', { encoding: 'utf8' });
   assert.match(r.stdout, /^NoNewPrivs:\s+1$/m);
 });
 
-test('decline scan against real bash and the real CLI: exactly what the CLI printed, never a skill it did not accept', () => {
+test('decline scan against real bash and the real CLI: exactly what the CLI printed, never a skill it did not accept', { skip: PROBE_SKIP }, () => {
   assert.ok(PROBES.length >= 200, `the probe file lost its probes (${PROBES.length})`); // an empty table proves nothing
   const { missed, ran, completed } = runProbeTable(PROBES);
   // At least 90% must complete (timeouts or the 5 min budget).
