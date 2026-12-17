@@ -1363,11 +1363,10 @@ const CUT_WORD_SEPS = new Set(['$(', '`', '(']);
  */
 export function declinedArgs(ev) {
   if (ev.name !== 'Bash' || typeof ev.input?.command !== 'string') return [];
-  const unquote = (x = '') => x.replace(/^(["'])(.*)\1$/, '$2');
   const out = [];
   for (const part of splitShellParts(ev.input.command)) {
     const w = commandWords(part.text);
-    if (w[0] !== 'node' || !DECLINE_CLI_RE.test(unquote(w[1])) || unquote(w[2]) !== 'decline') continue;
+    if (w[0] !== 'node' || !DECLINE_CLI_RE.test(unquote(w[1] || '')) || unquote(w[2] || '') !== 'decline') continue;
     if (CUT_WORD_SEPS.has(part.after)) continue;
     const skills = [];
     let proven = true;
