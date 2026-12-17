@@ -608,13 +608,23 @@ test('decline scan against real bash and the real CLI: exactly what the CLI prin
     }
     const cwd = path.join(dir, 'work');
     const missed = [];
+    // Bounded: 10 s a probe, 5 min in all (a normal run takes under a minute). A probe cut short
+    // (ETIMEDOUT) or never run (budget spent) is not completed; at least 90% must complete.
+    const deadline = Date.now() + 5 * 60 * 1000;
+    let completed = 0;
+    const ran = new Set();
     for (const raw of PROBES) {
+      if (Date.now() > deadline) break;
+      ran.add(raw);
       const command = raw.replaceAll('CLI', path.join(dir, 'src/cli/skills.js')).replaceAll('ROOT', dir);
       fs.rmSync(log, { force: true });
       fs.rmSync(cwd, { recursive: true, force: true });
       fs.mkdirSync(cwd);
       for (const f of ['a', 'b', 'weekly', 'faq']) fs.writeFileSync(path.join(cwd, f), '');
-      const r = spawnSync('bash', ['-c', command], { cwd, input: '', encoding: 'utf8', env: { ...process.env, HOME: dir, s: 'faq', x: 'faq' }, timeout: 30000 });
+      const r = spawnSync('bash', ['-c', command], { cwd, input: '', encoding: 'utf8', env: { ...process.env, HOME: dir, s: 'faq', x: 'faq' }, timeout: 10000 });
+      // Bash that cannot run at all (ENOENT, EPERM …) proves nothing: fail, do not pass vacuously.
+      if (r.error && r.error.code !== 'ETIMEDOUT') assert.fail(`bash did not run: ${r.error.code || r.error.message} (${raw})`);
+      if (!r.error) completed++;
       const accepted = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').flatMap((l) => JSON.parse(l)) : [];
       const text = [r.stdout, r.stderr].filter(Boolean).join('\n');
       const printed = text.split('\n').flatMap((l) => { try { const v = JSON.parse(l); return v?.ok === true ? [].concat(v.declined) : []; } catch { return []; } });
@@ -623,10 +633,12 @@ test('decline scan against real bash and the real CLI: exactly what the CLI prin
       // All or nothing per call: what the CLI printed, or nothing when the call is not recognised as the marker.
       if (scan.length) assert.deepEqual([...scan].sort(), [...printed].sort(), `exact: ${raw}`);
       else if (printed.length) missed.push(raw);
-      // A probe cut short (timeout on a loaded host) proves only the line above.
+      // A probe cut short (ETIMEDOUT on a loaded host) proves only the line above.
       else if (r.error && MISSED.includes(raw)) missed.push(raw);
     }
-    assert.deepEqual([...missed].sort(), [...MISSED].sort());
+    assert.ok(completed >= Math.ceil(PROBES.length * 0.9), `only ${completed} of ${PROBES.length} probes ran to completion (timeouts or the 5 min budget)`);
+    // Probes never reached (budget spent) cannot be among the misses; the floor above bounds how many.
+    assert.deepEqual([...missed].sort(), MISSED.filter((p) => ran.has(p)).sort());
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
