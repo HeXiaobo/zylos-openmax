@@ -666,7 +666,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-653 | 995 | Access Control (DM / group messages) | references/access-control.md | moved | 3bb30435a5ad | - On 'issue.idle', you are the Issue Lead and must inspect the referen |
 | R-654 | 996 | Access Control (DM / group messages) | references/access-control.md | moved | 14fba24b66ff | - 'waiting_dependency' means unfinished Task dependencies, not necessa |
 | R-655 | 997 | Access Control (DM / group messages) | references/access-control.md | moved | 56db8cdf373d | - When an 'issue.idle' inspection leads to an actual action or a new d |
-| R-656 | 999 | Access Control (DM / group messages) | references/access-control.md | moved | 401c100ae175 | **Making your own outbound '@name' actually wake someone:** everything |
+| R-656 | 999 | Access Control (DM / group messages) | references/access-control.md | reworded | 401c100ae175>a1cbd7eadeb3 | **Making your own outbound '@name' actually wake someone:** everything |
 | R-657 | 1001 | Frontend Links (Frontend URL Patterns) | SKILL.md | kept (also in reference) | 4e072c743ab6 | Frontend Links (Frontend URL Patterns) |
 | R-658 | 1003 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | moved | 90ececebbf48 | When sharing Workspace resource links, **you must** prepend the '/work |
 | R-659 | 1005 | Frontend Links (Frontend URL Patterns) | references/core-operations.md | moved | f4c88cb3eac5 | \| Resource \| URL template \| Source \| |

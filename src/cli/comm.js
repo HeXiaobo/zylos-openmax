@@ -1132,7 +1132,8 @@ Conversation members (owner/admin only; pass {org} for multi-org installs)
 
 Sending — every message goes through c4-send (recorded in C4, routed to the thread that owns
 the conversation; see SKILL.md "Session Groups and Sending"):
-  c4-send.js openmax '<endpoint>' '<text>'                      # text / markdown; @name is plain text
+  c4-send.js openmax '<endpoint>' '<text>'                      # text / markdown; an @name naming exactly one member
+                                                                 #   gets its mention (else plain text + warning)
   c4-send.js openmax '<endpoint>' '[MEDIA:image|file]/abs/path'  # upload + image / file message
                                                                  #   (tag first; optional next line
                                                                  #   [MENTIONS]["<member id>",{"type":"all_agents"},..],
@@ -1169,7 +1170,8 @@ Messages
                             #   one or a camel-case key is refused. Array content is refused.
                             #   All image/* → IMAGE message, otherwise FILE. Empty message refused.
                             # mentions: explicit only (array of member_id or {type,member_id} / {type:"all"|"all_agents"});
-                            #   @name in the text is plain text and mentions nobody
+                            #   for comm.send @name in the text is plain text and mentions nobody (c4-send
+                            #   plain text / [STRUCTURED] add the mention of an @name naming exactly one member)
                             # broadcast ONLY via explicit mentions [{type:"all"}] (every human) / [{type:"all_agents"}]
                             #   (every Agent); "@所有人"/"@所有Agent" in the text is plain text and wakes nobody.
                             #   Checked against the conversation's can_mention_all first; refused (exit 1,
