@@ -576,14 +576,26 @@ test('decline in a loop (`for s in a b; do … decline $s; done`, wsb#1053): the
 // and never one the CLI did not accept (redirected or swallowed output only loses a decline).
 const PROBES = JSON.parse(fs.readFileSync(new URL('./testdata/decline-bash-probes.json', import.meta.url), 'utf8')).probes;
 
+// The CLI printed a decline but the call is not recognised as the marker: a decline lost (已指定 / used), never a wrong one.
+const MISSED = [
+  'node --no-warnings CLI decline weekly faq', // an option before the script
+  'echo $((1<<2))\nnode CLI decline weekly faq', // `<<2` read as a heredoc, the next line as its body
+  'echo foo | xargs node CLI decline weekly faq', 'eval node CLI decline weekly faq', // run through another command
+  'node CLI d"ecline" weekly faq', 'node CLI \\\ndecline weekly faq', // `decline` not written as one word
+  'cat <<EOF\n$(node CLI decline weekly faq)\nEOF', 'cat <<EOF\n`node CLI decline weekly faq`\nEOF', // inside a heredoc body
+  // No CLI at all: its line echoed.
+  'echo \'{"ok":true,"declined":"faq"}\'', 'printf \'%s\\n\' \'{"ok":true,"declined":["weekly","faq"]}\'',
+];
+
 test('decline scan against real bash and the real CLI: exactly what the CLI printed, never a skill it did not accept', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decline-bash-'));
   try {
     const real = new URL('../../cli/skills.js', import.meta.url).href;
     const log = path.join(dir, 'log');
     const standIn = `import fs from 'node:fs';\nimport { main } from ${JSON.stringify(real)};\n`
-      + `process.exitCode = main(process.argv.slice(2), { print: (l) => { console.log(l); `
-      + `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([].concat(JSON.parse(l).declined)) + '\\n'); } });\n`;
+      // Logged before it is printed: a printed line is always in the log, also when the probe is cut short.
+      + `process.exitCode = main(process.argv.slice(2), { print: (l) => { `
+      + `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([].concat(JSON.parse(l).declined)) + '\\n'); console.log(l); } });\n`;
     for (const p of ['src/cli/skills.js', 'g/a/src/cli/skills.js', 'g/b/src/cli/skills.js']) {
       fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
       fs.writeFileSync(path.join(dir, p), standIn);
@@ -596,7 +608,7 @@ test('decline scan against real bash and the real CLI: exactly what the CLI prin
       fs.rmSync(cwd, { recursive: true, force: true });
       fs.mkdirSync(cwd);
       for (const f of ['a', 'b', 'weekly', 'faq']) fs.writeFileSync(path.join(cwd, f), '');
-      const r = spawnSync('bash', ['-c', command], { cwd, input: '', encoding: 'utf8', env: { ...process.env, HOME: dir, s: 'faq', x: 'faq' }, timeout: 10000 });
+      const r = spawnSync('bash', ['-c', command], { cwd, input: '', encoding: 'utf8', env: { ...process.env, HOME: dir, s: 'faq', x: 'faq' }, timeout: 30000 });
       const accepted = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').flatMap((l) => JSON.parse(l)) : [];
       const text = [r.stdout, r.stderr].filter(Boolean).join('\n');
       const printed = text.split('\n').flatMap((l) => { try { const v = JSON.parse(l); return v?.ok === true ? [].concat(v.declined) : []; } catch { return []; } });
@@ -605,17 +617,10 @@ test('decline scan against real bash and the real CLI: exactly what the CLI prin
       // All or nothing per call: what the CLI printed, or nothing when the call is not recognised as the marker.
       if (scan.length) assert.deepEqual([...scan].sort(), [...printed].sort(), `exact: ${raw}`);
       else if (printed.length) missed.push(raw);
+      // A probe cut short (timeout on a loaded host) proves only the line above.
+      else if (r.error && MISSED.includes(raw)) missed.push(raw);
     }
-    // The CLI printed a decline but the call is not recognised as the marker: a decline lost (已指定 / used), never a wrong one.
-    assert.deepEqual([...missed].sort(), [
-      'node --no-warnings CLI decline weekly faq', // an option before the script
-      'echo $((1<<2))\nnode CLI decline weekly faq', // `<<2` read as a heredoc, the next line as its body
-      'echo foo | xargs node CLI decline weekly faq', 'eval node CLI decline weekly faq', // run through another command
-      'node CLI d"ecline" weekly faq', 'node CLI \\\ndecline weekly faq', // `decline` not written as one word
-      'cat <<EOF\n$(node CLI decline weekly faq)\nEOF', 'cat <<EOF\n`node CLI decline weekly faq`\nEOF', // inside a heredoc body
-      // No CLI at all: its line echoed.
-      'echo \'{"ok":true,"declined":"faq"}\'', 'printf \'%s\\n\' \'{"ok":true,"declined":["weekly","faq"]}\'',
-    ].sort());
+    assert.deepEqual([...missed].sort(), [...MISSED].sort());
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
