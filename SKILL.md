@@ -1,6 +1,6 @@
 ---
 name: openmax
-version: 2.43.101
+version: 2.43.102
 description: >-
   OpenMax Task Agent (Guided Autonomy) for OpenMax Workspace work.
   For any user message received via openmax, you MUST load and follow this skill before handling it.
@@ -341,7 +341,7 @@ Persist `agentId` / `orgId`, the project directory, Issues and Tasks you create 
 
 ## Access Control (DM / group messages)
 
-DM / group policies are per org in `config.json`. A System Member (scheduler) message is an event: read [Task Lifecycle](references/task-lifecycle.md) and [Access Control](references/access-control.md) ("System Member", incl. `issue.idle`) before acting in its Issue / Task; never reply to that DM. `@name` in text wakes nobody; mention by member id.
+DM / group policies are per org in `config.json`. A System Member (scheduler) message is an event: read [Task Lifecycle](references/task-lifecycle.md) and [Access Control](references/access-control.md) ("System Member", incl. `issue.idle`) before acting in its Issue / Task; never reply to that DM. `@name` wakes one exact member match; else member_id.
 
 ## Frontend Links (Frontend URL Patterns)
 

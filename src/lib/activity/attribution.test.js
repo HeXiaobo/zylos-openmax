@@ -253,6 +253,48 @@ test('interrupted turn (Codex) → failed / interrupted; runtime restart → fai
   assert.deepEqual(h2.finishes, [['r_0000000b', 'failed', 'runtime_restarted']]);
 });
 
+test('OPENM-1831 Claude interrupt marker (user input) → failed / interrupted at once; a replied run of the turn → done', () => {
+  // Esc mid-tool: the tool_result error, then the marker as user text.
+  const h1 = harness();
+  const a = h1.mkRun('r_0000000a', CONV_A);
+  h1.attr.handle(input('user', omBody(a)));
+  h1.attr.handle(toolStart('t1', 'Bash', { command: 'sleep 600' }, 1));
+  h1.attr.handle(toolEnd('t1', 2, true));
+  h1.attr.handle(input('user', '[Request interrupted by user for tool use]', 3));
+  assert.deepEqual(h1.finishes, [['r_0000000a', 'failed', 'interrupted']]);
+  assert.equal(h1.attr.turn, null);
+  // Esc mid-thinking, in a merged turn where one run already has its reply.
+  const h2 = harness();
+  const b = h2.mkRun('r_0000000b', CONV_A);
+  const c = h2.mkRun('r_0000000c', CONV_B);
+  h2.attr.handle(input('user', omBody(b)));
+  h2.attr.handle(input('queued_command', omBody(c)));
+  h2.attr.noteReplyClaim(b.run_id);
+  h2.attr.handle(commentary('再看 C。', 4));
+  h2.attr.handle(input('user', '[Request interrupted by user]', 5));
+  assert.deepEqual(h2.finishes, [['r_0000000b', 'done', null], ['r_0000000c', 'failed', 'interrupted']]);
+  h2.clock.advance(200_000);
+  h2.attr.tick();
+  assert.equal(h2.finishes.length, 2, 'no later no_reply close');
+});
+
+test('OPENM-1831 a user input that is not the interrupt marker still waits for the no-reply grace', () => {
+  const { attr, mkRun, clock, finishes } = harness();
+  const a = mkRun('r_0000000a', CONV_A);
+  attr.handle(input('user', omBody(a)));
+  attr.handle(input('user', larkBody('[Request interrupted by user] 是什么意思'), 1));
+  assert.deepEqual(finishes, [], 'the marker only counts at the start of the input');
+  assert.equal(a._state, 'thinking');
+  // A queued message carrying the text is not Claude's own input either.
+  const b = mkRun('r_0000000b', CONV_B);
+  attr.handle(input('queued_command', omBody(b)));
+  attr.handle(input('absorbed', '[Request interrupted by user]', 2));
+  assert.deepEqual(finishes, []);
+  clock.advance(120_000);
+  attr.tick();
+  assert.deepEqual(finishes, [['r_0000000a', 'done', 'no_reply']]);
+});
+
 test('OPENM-1108: a run left open by a plugin restart closes done (no reason), its open tool steps ended ok', () => {
   const { attr, mkRun, finishes } = harness();
   const a = mkRun('r_0000000a', CONV_A);

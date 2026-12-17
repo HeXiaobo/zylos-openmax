@@ -29,7 +29,7 @@ test('kb-operations.md explains reading page comments and revising a page from t
     /Look for the quoted text in the current body before acting on it/,
     /`left: true` means the author has left the workspace/,
     /`kb\.page_get \{pageId, saveTo: "\/tmp\/page\.html"\}`/,
-    /`kb\.page_content_write \{pageId, bodyFile: "\/tmp\/page\.html", baseRevisionId: <current_revision_id from step 2>, message\}`/,
+    /`kb\.page_content_write \{pageId, bodyFile: "\/tmp\/page\.html", baseRevisionId: <revision_id from step 2>, message\}`/,
     /Tell the person in the chat what you changed for each comment/,
     /\*\*Agents can reply, but cannot start a comment\*\*: you can reply under a person's comment and edit or delete your own replies, but you cannot start a top-level comment/,
     /403 `KB_COMMENT_AGENT_FORBIDDEN`/,

@@ -31,7 +31,7 @@ import { formatEndpoint } from '../lib/message.js';
 import { getForOrg, postForOrg, patchForOrg, delForOrg, apiPath, reacquireToken } from '../lib/client.js';
 import { withAuthRetry } from '../lib/auth-retry.js';
 import { assertAnswerable, buildChoiceRequest, resolveInteractionType } from '../lib/interaction-request.js';
-import { askForm, assertConfirmCardShape, hasAskedOf } from '../lib/card-message.js';
+import { askForm, assertConfirmCardShape, attachAskedOf, hasAskedOf, postDroppingAskedOf } from '../lib/card-message.js';
 import { assertAllImChannels } from '../lib/onboarding-channel-guard.js';
 import { formatLocalTime } from '../lib/local-time.js';
 import { SENT_DIR, writeSentMarker, sentMessageId } from '../lib/dm-seen-watch.js';
@@ -275,6 +275,13 @@ async function fetchSelfMember(org) {
   return getForOrg(org.org_id, apiPath(`/members/${selfId}`));
 }
 
+// The conversation's type for the DM checks on card sends, read through the
+// same org-scoped client as the card's POST.
+async function conversationTypeOf(id, timeoutMs) {
+  const conv = await get(apiPath(`/conversations/${id}`), undefined, { timeoutMs });
+  return conv?.type || conv?.data?.type;
+}
+
 // comm.ask_card, and comm.ask with interactionType "choice". `params` is the
 // verb's own object, shadowing the module-level one so both verbs read what
 // they were given. Messages name the verb that was called.
@@ -294,6 +301,7 @@ async function askChoice(params, verb) {
   assertConfirmCardShape({ kind, askedOf, meta, card: cardParams }, verb);
   const request = buildChoiceRequest(cardParams);
   assertAnswerable(request, verb);
+  await attachAskedOf(request, askedOf, params.conversationId, { conversationType: conversationTypeOf }, verb);
   // onboarding.channel: refuse a card whose options are not exactly
   // im_channels (first 15 over the cap) in order, re-read with the im_order
   // the Agent's TZ selects (visible:false is a display hint only). A failed fetch
@@ -312,7 +320,7 @@ async function askChoice(params, verb) {
   // Skills used this turn (OPENM-1396): a card can be the turn's first reply.
   const firstReply = planFirstReply({ sourceMessageId, convId: params.conversationId });
   const res = await postWithRunMetadata(
-    postRecordingFirstReply((p, b) => postWithAuthRetry(p, b, verb), firstReply),
+    postDroppingAskedOf(postRecordingFirstReply((p, b) => postWithAuthRetry(p, b, verb), firstReply)),
     apiPath(`/conversations/${params.conversationId}/interaction-requests`),
     request,
     plan,
@@ -901,10 +909,7 @@ const COMMANDS = {
       post: postRecordingFirstReply((path, body) => postWithAuthRetry(path, body, 'comm.ask'), firstReply),
       // Same org-scoped client as the POST above, so the lookup asks the org
       // the card goes to.
-      conversationType: async (id, timeoutMs) => {
-        const conv = await get(apiPath(`/conversations/${id}`), undefined, { timeoutMs });
-        return conv?.type || conv?.data?.type;
-      },
+      conversationType: conversationTypeOf,
       attachRun: noRun ? null : (request) => attachRunToCardRequest({
         convId: params.conversationId,
         sourceMessageId,
@@ -1127,7 +1132,8 @@ Conversation members (owner/admin only; pass {org} for multi-org installs)
 
 Sending — every message goes through c4-send (recorded in C4, routed to the thread that owns
 the conversation; see SKILL.md "Session Groups and Sending"):
-  c4-send.js openmax '<endpoint>' '<text>'                      # text / markdown; @name is plain text
+  c4-send.js openmax '<endpoint>' '<text>'                      # text / markdown; an @name naming exactly one member
+                                                                 #   gets its mention (else plain text + warning)
   c4-send.js openmax '<endpoint>' '[MEDIA:image|file]/abs/path'  # upload + image / file message
                                                                  #   (tag first; optional next line
                                                                  #   [MENTIONS]["<member id>",{"type":"all_agents"},..],
@@ -1164,7 +1170,8 @@ Messages
                             #   one or a camel-case key is refused. Array content is refused.
                             #   All image/* → IMAGE message, otherwise FILE. Empty message refused.
                             # mentions: explicit only (array of member_id or {type,member_id} / {type:"all"|"all_agents"});
-                            #   @name in the text is plain text and mentions nobody
+                            #   for comm.send @name in the text is plain text and mentions nobody (c4-send
+                            #   plain text / [STRUCTURED] add the mention of an @name naming exactly one member)
                             # broadcast ONLY via explicit mentions [{type:"all"}] (every human) / [{type:"all_agents"}]
                             #   (every Agent); "@所有人"/"@所有Agent" in the text is plain text and wakes nobody.
                             #   Checked against the conversation's can_mention_all first; refused (exit 1,

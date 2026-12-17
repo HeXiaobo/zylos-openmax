@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,8 +31,13 @@ const PICK = 'sk_mkt_trip_42';
 const BG_A = 'toolu_01Bg7aTripResearchA';
 const BG_B = 'toolu_01Bg7bTripResearchB';
 
+// Every host dir this file makes, removed when it ends.
+const hostDirs = [];
+after(() => { for (const d of hostDirs) fs.rmSync(d, { recursive: true, force: true }); });
+
 function makeHost() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-followup-'));
+  hostDirs.push(home);
   const zylosDir = path.join(home, 'zylos');
   const skills = path.join(zylosDir, '.claude/skills');
   const mk = (dir, name, extra = {}) => {

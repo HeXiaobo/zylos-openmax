@@ -24,10 +24,9 @@ test('kb-operations.md explains page formats and HTML pages', () => {
     /\*\*Share `read_url`\.\*\* `kb\.page_create` and `kb\.page_content_write` return `read_url`/,
     /`kb\.page_get \{pageId, includeBody: true\}` returns the metadata \(`format`, `current_revision_id`\) plus the body exactly as stored/,
     /pass `saveTo` with a local path instead/,
-    /403 `KB_HTML_DISABLED`/,
     /\*\*To send someone a page, use the `read_url` returned by `kb\.page_create` \/ `kb\.page_content_write`\*\*/,
     /`\{kbId, title, parentId\?, format\?, body\? \\\| bodyFile\?, message\?\}`/,
-    /`\{pageId, body \\\| bodyFile, message\?, baseRevisionId\?, autoSave\?\}` \| `PUT \/api\/v1\/pages\/\{page_id\}\/content`/,
+    /`\{pageId, body \\\| bodyFile, message\?, baseRevisionId\?, overwrite\?, autoSave\?\}` \| `PUT \/api\/v1\/pages\/\{page_id\}\/content`/,
     /`\{pageId, includeBody\?, saveTo\?\}`/,
     /Page `format` values: `markdown` \(default\) \/ `plain_text` \/ `html`; fixed at creation/,
   ]) assert.match(text, pattern);
@@ -35,6 +34,9 @@ test('kb-operations.md explains page formats and HTML pages', () => {
     /`format` values: `markdown` \/ `code` \/ `pdf`/,
     /Edit any page attribute \(title \/ parent \/ content are all allowed\)/,
     /`POST \/api\/v1\/pages\/\{page_id\}\/content`/,
+    // HTML pages can always be written since 2026-12-02: cws-core no longer sends KB_HTML_DISABLED.
+    /HTML switched off/,
+    /KB_HTML_DISABLED/,
   ]) assert.doesNotMatch(text, stale);
   // Sharing a KB with specific members is a separate item, not part of this guidance.
   assert.doesNotMatch(text, /share (?:a|the) (?:KB|knowledge base) with/i);

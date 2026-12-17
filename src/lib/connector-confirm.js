@@ -65,7 +65,7 @@
 
 import {
   CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_EXTERNAL_KIND, CONNECTOR_CONFIRM_TTL_MS, CONFIRM_CARD_STALE_MS, CONFIRM_EXEC_WINDOW_MS,
-  PENDING_QUESTIONS_PATH, PENDING_QUESTIONS_MAX, askedOfList, findPendingQuestion, mutatePendingQuestions, trimPendingQuestions,
+  PENDING_QUESTIONS_PATH, PENDING_QUESTIONS_MAX, askedOfList, memberIdKey, findPendingQuestion, mutatePendingQuestions, trimPendingQuestions,
 } from './pending-question.js';
 import { DIGEST_RE, parseSpec } from './conn-effect.js';
 import { resolveActionDef } from './direct-exec.js';
@@ -917,9 +917,9 @@ export function checkConfirmation({
       throw fail(Array.isArray(r.ignoredReceipts) && r.ignoredReceipts.length ? 'answerer_not_asked' : 'not_answered');
     }
     const askedOf = askedOfList(r);
-    if (!o.actorMemberId || !askedOf.includes(String(o.actorMemberId))) throw fail('answerer_not_asked');
+    if (!o.actorMemberId || !askedOf.includes(memberIdKey(o.actorMemberId))) throw fail('answerer_not_asked');
     if (!HUMAN_ACTOR_KINDS.includes(String(o.actorKind || ''))) throw fail('answerer_not_human');
-    if (!askedOf.includes(String(requesterMemberId))) throw fail('not_requester');
+    if (!askedOf.includes(memberIdKey(requesterMemberId))) throw fail('not_requester');
     if (o.optionIndex !== CONFIRM_OPTION_INDEX) throw fail('not_confirmed');
     // Stale tap (OPENM-1668 Q4): a tap (receipt-sourced o.at, never
     // agent-supplied) more than 30 minutes after the card was sent does not
@@ -1250,7 +1250,7 @@ export function recordConfirmReceipt(facts, { now = Date.now(), file = PENDING_Q
     // for an older quick-reply confirmation card (which closed on its first
     // click; the gate then answers answerer_not_asked and the Agent sends a
     // new card) and for a DM, where answerers are dropped.
-    if (!facts.actorMemberId || !askedOfList(r).includes(String(facts.actorMemberId))) {
+    if (!facts.actorMemberId || !askedOfList(r).includes(memberIdKey(facts.actorMemberId))) {
       const ignored = Array.isArray(r.ignoredReceipts) ? r.ignoredReceipts : [];
       const entry = {
         actorMemberId: facts.actorMemberId || '', actorKind: facts.actorKind || '', actionId: actionId ?? null,

@@ -106,6 +106,7 @@ import { startDetail, endDetail } from './tool-detail.js';
 import { normalizeDetail } from './detail.js';
 import { resolveMarkedRun, normEndpoint, parseMarker, sourceMessageIdFromSpillHead, endpointSourceMessageId } from './marker.js';
 import { parseEndpoint } from '../message.js';
+import { CLAUDE_INTERRUPT_RE } from './adapters/claude-jsonl.js';
 import {
   NO_REPLY_GRACE_MS, ACTIVE_IDLE_TIMEOUT_MS, QUEUED_NO_START_TIMEOUT_MS, REPLY_REF_WINDOW_MS,
   MAX_CONTINUATIONS_PER_TURN, CONTINUATION_HOLD_MS,
@@ -954,6 +955,12 @@ export function createAttribution({
       switch (input.t) {
         case 'input': {
           const t = input.at;
+          // Claude Code stopped with Esc (OPENM-1831): its interrupt marker is
+          // logged as user input and ends the turn interrupted (Codex: turn_end).
+          if (input.form === 'user' && CLAUDE_INTERRUPT_RE.test(input.head || '')) {
+            endTurn({ interrupted: true });
+            return;
+          }
           if (input.form === 'user' || input.form === 'dequeue') {
             endTurn();
             if (input.form === 'dequeue') return;

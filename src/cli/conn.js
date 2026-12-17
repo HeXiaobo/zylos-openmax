@@ -38,7 +38,7 @@ import {
   confirmCardTemplate, confirmOperator, describeConfirmPolicy, reconfirmBody, RECONFIRM_FALLBACK_TEXT, sameConfirmActions, gateDecision, inScope, irreversibleCall, markConfirmStopped, rejectedOutcome, resolveConfirmPolicy, validateScope,
 } from '../lib/connector-confirm.js';
 import { DEFAULT_C4_DB, readC4ChatRows } from '../lib/im-owner-notice.js';
-import { askedOfList, findPendingQuestion, storeConfirmParamsForCards } from '../lib/pending-question.js';
+import { askedOfList, findPendingQuestion, memberIdKey, storeConfirmParamsForCards } from '../lib/pending-question.js';
 import { readConfirmParams } from '../lib/confirm-params.js';
 import { capabilityHeaders, CAPABILITIES_HEADER_VALUE } from '../lib/request-spec/capabilities.js';
 import { exitAfterFlush } from '../lib/cli-exit.js';
@@ -1991,7 +1991,7 @@ async function runConfirmPrepare() {
       throw Object.assign(bad(`reconfirmOf: the actions differ from card ${reconfirmOf}'s (each connection, action and params must be the same, each exactly as many times as on that card) — pass the original actions with identical params, or prepare a new card without reconfirmOf`), { code: 'digest_mismatch' });
     }
     const was = askedOfList(original)[0];
-    if (requester && was && requester !== was) {
+    if (requester && was && memberIdKey(requester) !== was) {
       throw Object.assign(bad(`reconfirmOf: card ${reconfirmOf} was asked of ${was}, not ${requester} — the re-confirmation goes to the same requester`), { code: 'not_requester' });
     }
     requester = requester || was;
@@ -2120,7 +2120,7 @@ function staleConfirmProblem(r) {
   if (r.status === 'stopped') return 'was stopped after a failed action';
   const o = r.outcome;
   if (o?.source !== 'receipt') return 'has no recorded answer yet';
-  if (!askedOfList(r).includes(String(o.actorMemberId))) return 'was not answered by the requester';
+  if (!askedOfList(r).includes(memberIdKey(o.actorMemberId))) return 'was not answered by the requester';
   if (o.optionIndex !== CONFIRM_OPTION_INDEX) return 'was cancelled (or not confirmed)';
   const asked = Date.parse(r.askedAt);
   const answered = Date.parse(o.at);
