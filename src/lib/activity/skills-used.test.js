@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,8 +24,14 @@ const ORG = 'org-1';
 const AGENT = 'agent-member-1';
 const EP = `${CONV}|type:dm|msg:${S}`;
 
+// Every temp dir this file makes, removed when it ends.
+const tmpDirs = [];
+after(() => { for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true }); });
+
 function tmp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'skills-used-'));
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-used-'));
+  tmpDirs.push(d);
+  return d;
 }
 
 /** A zylos home: skills dir with a market skill, a local skill, a kb skill. */
@@ -1465,7 +1471,9 @@ test('wsb#1053 full table (PRD v0.3.46 §6.5 ①): every way a skill is used, an
   const USED = (ids) => ({ complete: true, skillIds: ids, reasons: [] });
   const SPECIFIED = (r) => ({ complete: false, skillIds: [], reasons: [r] });
   const NOT_USED = USED([]);
+  // The marker call and its result: the CLI's own line (OPENM-1903).
   const DECLINE = 'node ~/zylos/.claude/skills/openmax/src/cli/skills.js decline market--price-grab';
+  const decline = () => { const start = bash(DECLINE); return [start, { type: 'user', timestamp: ts(), message: { content: [{ type: 'tool_result', tool_use_id: start.message.content[0].id, content: '{"ok":true,"declined":"market--price-grab"}' }] } }]; };
   // [label, records (host → records of the turn), picked, verdict]
   const rows = [
     // Alex 1 / 11: cd and the run in two calls — the second record's cwd is the skill dir
@@ -1488,8 +1496,8 @@ test('wsb#1053 full table (PRD v0.3.46 §6.5 ①): every way a skill is used, an
     ['cd into a system skill, run', (h) => [bash(`cd ${SK(h)}/openmax && node scripts/x.js`)], [], NOT_USED],
     ['cd, ls / grep / write a new file / a missing script', (h) => [bash(`cd ${P(h)}; ls; grep -rn x .; cat > notes.md <<'EOF'\nx\nEOF\npython3 scripts/missing.py`)], [], NOT_USED],
     // Alex 10: declined stays 没用到, also with a relative run, also with the dir unknown
-    ['decline, then a relative run', (h) => [bash(DECLINE), bash('python3 scripts/grab.py', P(h))], ['sk_mkt_1'], NOT_USED],
-    ['decline, then a run from an unknown dir', () => [bash(DECLINE), bash('cd "$D"; python3 scripts/grab.py')], ['sk_mkt_1'], NOT_USED],
+    ['decline, then a relative run', (h) => [...decline(), bash('python3 scripts/grab.py', P(h))], ['sk_mkt_1'], NOT_USED],
+    ['decline, then a run from an unknown dir', () => [...decline(), bash('cd "$D"; python3 scripts/grab.py')], ['sk_mkt_1'], NOT_USED],
     // no cwd in the record: the dir is unknown
     ['a record without cwd, a relative run', () => [{ ...toolRec('Bash', { command: 'python3 scripts/grab.py' }), cwd: undefined }], ['sk_mkt_1'], SPECIFIED('cwd_unknown')],
     // commands this code cannot classify, touching a picked skill: 已指定, never 没用到
