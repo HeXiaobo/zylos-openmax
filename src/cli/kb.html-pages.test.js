@@ -122,10 +122,10 @@ test('kb.page_content_write reads the body from stdin, prints read_url and body_
 
 test('kb.page_content_write with an inline body still works', async t => {
   const { run, requests } = await withServer(t, (req, body) => [200, envelope({ page_id: PAGE, revision_id: 2, body: body.body, read_url: READ_URL })]);
-  const out = await run('kb.page_content_write', { pageId: PAGE, body: '# Notes' });
+  const out = await run('kb.page_content_write', { pageId: PAGE, body: '# Notes', baseRevisionId: 1 });
   assert.equal(out.code, 0, out.stderr);
   assert.equal(requests[0].body.body, '# Notes');
-  assert.deepEqual(result(out.stdout), { page_id: PAGE, revision_id: 2, read_url: READ_URL, body_bytes: 7 });
+  assert.deepEqual(result(out.stdout), { page_id: PAGE, revision_id: 2, read_url: READ_URL, body_bytes: 7, base_revision_id: 1, base_source: 'given' });
 });
 
 test('a body of exactly 10 MiB is sent; one byte more is refused before sending', async t => {
@@ -166,7 +166,7 @@ test('cws-core 413 KB_PAGE_CONTENT_TOO_LARGE prints its message, the two sizes a
   const detail = 'Page content is 10485800 bytes; the limit is 10485760 bytes.';
   const { run } = await withServer(t, () => [413, { error: { title: 'Request Entity Too Large', status: 413, code: 'KB_PAGE_CONTENT_TOO_LARGE',
     detail, meta: { limit_bytes: '10485760', actual_bytes: '10485800' } }, request_id: 'r1' }]);
-  const out = await run('kb.page_content_write', { pageId: PAGE, body: 'x' });
+  const out = await run('kb.page_content_write', { pageId: PAGE, body: 'x', baseRevisionId: 3 });
   assert.equal(out.code, 1);
   const payload = errorPayload(out.stderr);
   assert.equal(payload.error, detail);
@@ -307,7 +307,7 @@ test('bad bodyFile input fails before sending', async t => {
 
 test('an explicit empty inline body is still sent (clearing a page on purpose)', async t => {
   const { run, requests } = await withServer(t, (req, body) => [200, envelope({ page_id: PAGE, revision_id: 5, body: body.body, read_url: READ_URL })]);
-  const out = await run('kb.page_content_write', { pageId: PAGE, body: '' });
+  const out = await run('kb.page_content_write', { pageId: PAGE, body: '', baseRevisionId: 4 });
   assert.equal(out.code, 0, out.stderr);
   assert.equal(requests[0].body.body, '');
   assert.equal(result(out.stdout).body_bytes, 0);

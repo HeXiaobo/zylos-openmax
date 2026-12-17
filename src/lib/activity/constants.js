@@ -49,6 +49,8 @@ export const DETAIL_TYPES = Object.freeze(['text', 'links', 'output', 'diff', 'c
 export const RUN_ID_RE = /^r_[0-9a-f]{8}$/;
 export const CONVERSATION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const SOURCE_MESSAGE_ID_RE = /^[0-9]{1,19}$/;
+/** One operand of `src/cli/skills.js decline`: a skill_id or skill dir as one shell-safe word (the CLI and the skills-used scan). */
+export const SKILL_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
 
 // ── collector ──────────────────────────────────────────────────────────────
 export const POLL_INTERVAL_MS = 750;

@@ -49,6 +49,13 @@ test('a quick-reply card to the same person 5 minutes earlier is found', () => {
   assert.equal(recentQuickReplyTo('grp-1', 'm-steph', at(5), { file })?.cardMessageId, 'c1');
 });
 
+test('two cards in a row to an id written in uppercase still warn', () => {
+  const UPPER = '019F0000-AAAA-7BBB-8CCC-0000000000A1';
+  const file = tmpFile();
+  quickReply(file, { askedOf: UPPER });
+  assert.equal(recentQuickReplyTo('grp-1', UPPER, at(5), { file })?.cardMessageId, 'c1');
+});
+
 test('a list askedOf matches when any member overlaps', () => {
   const file = tmpFile();
   quickReply(file, { askedOf: ['m-ann', 'm-steph'] });

@@ -205,14 +205,17 @@ test('an upload failure after an earlier success prevents the message POST', asy
   assert.deepEqual(messages, []);
 });
 
-test('send.js sends `@name` in text as plain text: no mentions on any chunk (explicit mentions only, via [STRUCTURED])', async () => {
+test('send.js attaches the mention of a plain-text `@name` to its own chunk; unknown names and broadcasts stay plain text', async () => {
   const conv = 'conv-send-350';
-  const message = `@luna.coco please read\n\n${'a'.repeat(2500)}\n\n${'b'.repeat(2500)} @所有人`;
+  const message = `@luna.coco please read\n\n${'a'.repeat(2500)}\n\n${'b'.repeat(2500)} @所有人 @nobody \`@luna.coco\``;
 
-  const { server, posts, port } = await startCaptureServer();
+  // startDispatchServer serves the roster (luna.coco = LUNA_ID) on GET .../members.
+  const { server, posts, port } = await startDispatchServer();
+  let stderr;
   try {
-    const { code, stderr } = await runSend(port, conv, message);
-    assert.equal(code, 0, stderr);
+    const r = await runSend(port, conv, message);
+    assert.equal(r.code, 0, r.stderr);
+    stderr = r.stderr;
   } finally {
     server.close();
   }
@@ -220,9 +223,52 @@ test('send.js sends `@name` in text as plain text: no mentions on any chunk (exp
   const sends = posts.filter((p) => p.url === `/api/v1/conversations/${conv}/messages`);
   assert.ok(sends.length > 1, `expected a split message, got ${sends.length} POST(s)`);
   assert.ok(sends[0].body.content.body.text.startsWith('@luna.coco please read'), 'text unchanged');
-  for (const { body } of sends) {
-    assert.equal('mentions' in body, false);
+  assert.deepEqual(sends[0].body.mentions, [{ type: 'member', member_id: LUNA_ID }]);
+  for (const { body } of sends.slice(1)) {
+    assert.equal('mentions' in body, false, 'no broadcast, no unknown name, nothing from inline code');
   }
+  assert.match(stderr, /@nobody matches no member of conversation conv-send-350/);
+});
+
+test('🔴 a member list that never answers does not hold the send: plain text and [STRUCTURED] go out with a warning', async () => {
+  fs.rmSync(RUNS_DIR, { recursive: true, force: true });
+  const conv = 'conv-send-hang';
+  const hung = [];
+  const posts = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => {
+      if (req.method === 'GET' && req.url.endsWith('/members')) {
+        hung.push(res);
+        // Let go after 8 s, so a send without a deadline finishes late (red) instead of never.
+        setTimeout(() => res.destroy(), 8000).unref();
+        return;
+      }
+      if (req.method === 'POST') posts.push({ url: req.url, body: JSON.parse(raw) });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: `m${posts.length}` }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    for (const message of ['@luna.coco please read', `[STRUCTURED]${JSON.stringify({ content: '@luna.coco please read' })}`]) {
+      const started = Date.now();
+      // eslint-disable-next-line no-await-in-loop
+      const r = await runSend(port, conv, message);
+      const took = Date.now() - started;
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, /could not read the members of conversation conv-send-hang/);
+      assert.ok(took < 7000, `${message.slice(0, 12)}: the send took ${took} ms`);
+    }
+  } finally {
+    for (const res of hung) res.destroy();
+    server.close();
+  }
+  assert.equal(hung.length, 2);
+  assert.equal(posts.length, 2);
+  for (const { body } of posts) assert.equal('mentions' in body, false);
 });
 
 // ── agent activity: agent_run (top-level) on replies ──────────────────────────
@@ -241,8 +287,9 @@ function writeRunIndex(conv, runId, { gate = 'open' } = {}) {
 }
 
 // A fake cws-core that answers each POST with the next scripted status and,
-// like cws-comm, stores a message once per client_msg_id.
-function startScriptedServer(statuses = []) {
+// like cws-comm, stores a message once per client_msg_id. Each GET .../members
+// answers with the next of `members` (a roster array, or a status number).
+function startScriptedServer(statuses = [], { members = [] } = {}) {
   const posts = [];
   const stored = new Map();
   const server = http.createServer((req, res) => {
@@ -250,6 +297,12 @@ function startScriptedServer(statuses = []) {
     req.on('data', (d) => { raw += d; });
     req.on('end', () => {
       const body = raw ? JSON.parse(raw) : {};
+      if (req.method === 'GET' && req.url.endsWith('/members') && members.length) {
+        const answer = members.shift();
+        res.writeHead(Array.isArray(answer) ? 200 : answer, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(Array.isArray(answer) ? { data: answer } : { error: { title: 'x', status: answer } }));
+        return;
+      }
       if (req.method === 'POST') posts.push({ url: req.url, body });
       const status = req.method === 'POST' && statuses.length ? statuses.shift() : 200;
       if (status >= 400 || status === 'drop') {
@@ -338,6 +391,29 @@ test('agent activity: 5xx keeps the claim; the identical retry reuses the key so
   assert.equal(posts[0].body.client_msg_id, posts[1].body.client_msg_id);
   assert.ok(posts[1].body.agent_run.steps, 'the retry carries the full summary again');
   assert.equal(stored.size, 1);
+});
+
+test('🔴 agent activity: a retry whose roster read fails reuses the key — the added mention does not make it a new message', async () => {
+  const conv = 'conv-activity-retry-mention';
+  writeRunIndex(conv, 'r_0000cccd');
+  const luna = [{ member_id: LUNA_ID, display_name: 'luna.coco' }];
+  // First attempt: the roster answers, the POST is stored but its answer lost (500).
+  // Retry: the roster read fails, so this attempt carries no mention.
+  const { server, posts, stored, port } = await startScriptedServer([500], { members: [luna, 503] });
+  try {
+    const first = await runSend(port, conv, '@luna.coco the answer');
+    assert.notEqual(first.code, 0);
+    const second = await runSend(port, conv, '@luna.coco the answer');
+    assert.equal(second.code, 0, second.stderr);
+    assert.match(second.stderr, /could not read the members of conversation/);
+  } finally {
+    server.close();
+  }
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[0].body.mentions, [{ type: 'member', member_id: LUNA_ID }]);
+  assert.equal('mentions' in posts[1].body, false);
+  assert.equal(posts[1].body.client_msg_id, posts[0].body.client_msg_id);
+  assert.equal(stored.size, 1, 'the server stores one message');
 });
 
 test('agent activity: 422 releases the claim', async () => {

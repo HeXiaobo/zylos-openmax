@@ -18,11 +18,13 @@
  * stays readable on its own), and a malformed one is an error, NEVER posted as
  * chat text.
  *
- * Mentions are only ever explicit (`mentions`): `@name` in a text body is plain
- * text, and nothing is resolved from it. A member is mentioned by member_id
+ * Mentions are explicit (`mentions`), plus, for `[STRUCTURED]`, the member of
+ * each `@name` in the text that names exactly one conversation member
+ * (src/lib/auto-mention.js, added in sendStructuredMessage; buildSendBody and
+ * comm.send resolve nothing). A member is mentioned by member_id
  * (`comm.member_list` gives them); a broadcast by `{type:"all"}` (every human
- * member) or `{type:"all_agents"}` (every agent member). cws-comm stores only the
- * mentions the client sends; it never parses the body.
+ * member) or `{type:"all_agents"}` (every agent member), never from the text.
+ * cws-comm stores only the mentions the client sends; it never parses the body.
  *
  * cws-core schema (sendMessageRequest):
  *   {
@@ -42,6 +44,7 @@ import { looksLikeMarkdown } from './message.js';
 import { attachRunMetadata, postWithRunMetadata, semanticBodyHash } from './activity/reply.js';
 import { planFirstReply } from './activity/skills-used.js';
 import { SOURCE_MESSAGE_ID_RE } from './activity/constants.js';
+import { autoMentions } from './auto-mention.js';
 
 export function ensureClientMsgId(id) {
   return id || `cmsg_${randomUUID()}`;
@@ -190,8 +193,8 @@ export async function assertMayBroadcast(params, mentions, verb, { get, apiPath 
 // not in the roster) the text must still contain at least one "@". The text
 // is never changed: a missing "@name" fails the send, it is not inserted.
 // The text checked is content.body.text plus fallback_text.
-const ALL_WORD_RE = /@(?:所有人|(?:everyone|all(?![\s_-]*agents?))(?![A-Za-z0-9_-]))/i;
-const ALL_AGENTS_WORD_RE = /@(?:所有\s*agents?|all[\s_-]*agents?)(?![A-Za-z0-9_-])/i;
+export const ALL_WORD_RE = /@(?:所有人|(?:everyone|all(?![\s_-]*agents?))(?![A-Za-z0-9_-]))/i;
+export const ALL_AGENTS_WORD_RE = /@(?:所有\s*agents?|all[\s_-]*agents?)(?![A-Za-z0-9_-])/i;
 
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -214,7 +217,7 @@ export function mentionVisibleText(body) {
   return parts.join('\n');
 }
 
-function rosterOf(res) {
+export function rosterOf(res) {
   const list = Array.isArray(res) ? res
     : Array.isArray(res?.data) ? res.data
     : Array.isArray(res?.members) ? res.members
@@ -414,9 +417,10 @@ export function buildSendBody(params, extras = readSendExtras(params, 'comm.send
     throw new Error(`${verb}: refusing to send an empty message (no text and no attachments). `
       + 'Pass content as a non-empty string or {text}, or attach files via {text?, attachments:[{artifact_id, ...}]}.');
   }
-  // Mentions are explicit only: cws-comm stores exactly the mentions the
-  // client sends and never parses `@name` out of the text, and neither does
-  // this builder. A member_id string is shorthand for {type:'member', member_id}.
+  // Mentions as given: cws-comm stores exactly the mentions the client sends
+  // and never parses `@name` out of the text, and neither does this builder
+  // (plain text and [STRUCTURED] add them before the POST, auto-mention.js).
+  // A member_id string is shorthand for {type:'member', member_id}.
   const mentions = normalizeMentions(params.mentions);
   return {
     client_msg_id: ensureClientMsgId(params.clientMsgId || params.clientMessageId),
@@ -593,17 +597,29 @@ export async function sendStructuredMessage(conversationId, parsed, deps) {
     ...(deps.replyTo ? { replyTo: deps.replyTo } : {}),
   };
   const body = buildSendBody(params, parsed.extras, '[STRUCTURED]');
+  // The roster is read at most once per send, by whichever check needs it first.
+  const reads = new Map();
+  const checkDeps = { ...deps, get: (p, ...rest) => { if (!reads.has(p)) reads.set(p, deps.get(p, ...rest)); return reads.get(p); } };
+  // The retry hash covers the body as the sender wrote it: mentions added from
+  // the roster below may differ between attempts (a roster read that failed on
+  // one of them), and must not give a retry of a delivered message a new
+  // client_msg_id. See semanticBodyHash.
+  const hashBody = { ...body };
+  // An "@name" in the text whose member is not in `mentions` gets its mention
+  // added (src/lib/auto-mention.js; never blocks the send).
+  const [mentions] = await autoMentions(conversationId, [mentionVisibleText(body)], body.mentions, '[STRUCTURED]', checkDeps);
+  if (mentions !== body.mentions) body.mentions = mentions;
   // An explicit broadcast is checked against can_mention_all before any run
   // claim or send (see assertMayBroadcast).
   await assertMayBroadcast(params, body.mentions, '[STRUCTURED]', deps);
   // Every mention must show as "@name" in the text (see assertMentionsInText).
-  await assertMentionsInText(conversationId, body.mentions, mentionVisibleText(body), '[STRUCTURED]', deps);
+  await assertMentionsInText(conversationId, body.mentions, mentionVisibleText(body), '[STRUCTURED]', checkDeps);
   const plan = attachRunMetadata({
     convId: conversationId,
     sourceMessageId: deps.sourceMessageId ?? null,
     kind: body.content?.content_type === 'image' || body.content?.content_type === 'file' ? 'media' : 'text',
     body,
-    bodyHash: () => semanticBodyHash(body),
+    bodyHash: () => semanticBodyHash(hashBody),
     clientMsgIdSupplied: !!parsed.params.clientMsgId,
     ...(deps.runStore ? { store: deps.runStore } : {}),
   });
