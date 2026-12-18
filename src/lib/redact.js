@@ -12,9 +12,11 @@
  * the rules do not know (`DB_PASS`, a bare `*_KEY`, `EncodingAESKey`), and
  * name/value pairs spelled `Name` / `Value`. So any route whose body can carry
  * such values (connection Acquire, channel credential pull, conn.shops,
- * computer-remote, signing, task inventory) must pass `sensitiveBody` to
- * client.js so the body is never logged at all; this module is only the
- * backstop for the other routes.
+ * computer-remote, task inventory) must pass `sensitiveBody` to client.js so
+ * the body is never logged at all, or hide the carrying fields with
+ * `logRedactKeys` (request signing hides url / body / headers /
+ * signed_params that way); this module is only the backstop for the other
+ * routes.
  *
  * No dependencies (leaf module) so token.js can use it without creating the
  * circular import it explicitly avoids with client.js.
