@@ -13,8 +13,12 @@ test('kb-operations.md explains page formats and HTML pages', () => {
   for (const pattern of [
     /### Page formats and HTML pages/,
     /`markdown` \(the default\), `plain_text` or `html`/,
-    /\*\*HTML\*\* when the content needs its exact layout, charts or interactivity: reports, dashboards, rich one-off documents/,
-    /\*\*Markdown\*\* when people will edit it together, search it and quote from it, or it is ordinary text/,
+    // Format choice = PRD KB x Pages v0.4.16 §6.1 decision A, by purpose (wsb#996).
+    /\*\*The person said which one: do that\.\*\*/,
+    /\*\*Updating an existing page: keep its format\.\*\*/,
+    /\*\*HTML\*\* for a finished document people will read, review or comment on: reports, research and investigations, PRDs, proposals and plans, retrospectives, material for readers outside the team/,
+    /\*\*Markdown\*\* for knowledge that Agents and people keep maintaining, change again and again and mainly look things up in: standards and conventions, FAQs, how-tos and manuals, meeting minutes, checklists/,
+    /Markdown is not the fallback for reports: a research report the person did not give a format for is HTML/,
     /\*\*Size limit: 10 MB per page\*\*, every format: 10 × 1024 × 1024 = 10,485,760 bytes/,
     /413 `KB_PAGE_CONTENT_TOO_LARGE`/,
     /Scripts run, but they cannot call any network API: `fetch`, XHR and WebSocket are blocked/,
@@ -37,6 +41,9 @@ test('kb-operations.md explains page formats and HTML pages', () => {
     // HTML pages can always be written since 2026-12-02: cws-core no longer sends KB_HTML_DISABLED.
     /HTML switched off/,
     /KB_HTML_DISABLED/,
+    // Rule B (HTML only for exact layout, Markdown when unsure) was not the PRD decision (wsb#996).
+    /When unsure, use Markdown/,
+    /HTML\*\* when the content needs its exact layout/,
   ]) assert.doesNotMatch(text, stale);
   // Sharing a KB with specific members is a separate item, not part of this guidance.
   assert.doesNotMatch(text, /share (?:a|the) (?:KB|knowledge base) with/i);

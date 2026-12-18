@@ -174,10 +174,14 @@ People edit knowledge base pages too, often while you work on the same page. A w
 
 A page's `format` is set by `kb.page_create` and never changes: `markdown` (the default), `plain_text` or `html`. `kb.page_get` shows it, so you know which kind of page you are reading before you load the body.
 
-**Choosing the format** (decide before creating; the person's explicit choice wins):
+**Choosing the format** (decide before creating):
 
-- **HTML** when the content needs its exact layout, charts or interactivity: reports, dashboards, rich one-off documents. The page is shown exactly as written.
-- **Markdown** when people will edit it together, search it and quote from it, or it is ordinary text: notes, minutes, decisions, specs, how-tos. When unsure, use Markdown.
+1. **The person said which one: do that.** 「做成网页」, "an HTML version", 「写成 Markdown」 and the like decide it; the rule in step 3 does not apply.
+2. **Updating an existing page: keep its format.** The format never changes; write the new body in the format the page already has.
+3. **Otherwise choose by what the document is for:**
+   - **HTML** for a finished document people will read, review or comment on: reports, research and investigations, PRDs, proposals and plans, retrospectives, material for readers outside the team (and dashboards). The page is shown exactly as written.
+   - **Markdown** for knowledge that Agents and people keep maintaining, change again and again and mainly look things up in: standards and conventions, FAQs, how-tos and manuals, meeting minutes, checklists.
+   - Between the two (a weekly report, for example), judge which it is: a finished piece for people to read (HTML) or knowledge that will keep being maintained (Markdown). Markdown is not the fallback for reports: a research report the person did not give a format for is HTML.
 - `plain_text` only for text that must not be formatted at all.
 
 **Size limit: 10 MB per page**, every format: 10 × 1024 × 1024 = 10,485,760 bytes of the body as UTF-8 text. A larger body is refused and nothing is written: 413 `KB_PAGE_CONTENT_TOO_LARGE`. The CLI checks this before sending and prints the same error either way, with `limitBytes`, `actualBytes` and a `hint`: make the page smaller (compress or downscale inline images, drop unused data, minify) or split it into several pages; do not retry the same body.
