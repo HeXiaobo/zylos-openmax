@@ -174,15 +174,16 @@ People edit knowledge base pages too, often while you work on the same page. A w
 
 A page's `format` is set by `kb.page_create` and never changes: `markdown` (the default), `plain_text` or `html`. `kb.page_get` shows it, so you know which kind of page you are reading before you load the body.
 
-**Choosing the format** (decide before creating):
+**Choosing the format** (decide before creating; always pass `format` to `kb.page_create`, because left out the CLI sends `markdown`):
 
-1. **The person said which one: do that.** 「做成网页」, "an HTML version", 「写成 Markdown」 and the like decide it; the rule in step 3 does not apply.
-2. **Updating an existing page: keep its format.** The format never changes; write the new body in the format the page already has.
+1. **The person said which one: do that.** 「做成网页」, "an HTML version", 「写成 Markdown」 and the like decide it; step 3 does not apply.
+2. **Updating an existing page: keep its format.** A page's format never changes, so write the new body in the format the page already has. If the person asks for the other format for an existing page (「把这页做成网页」), step 1 wins: create a new page in that format with the content, send its `read_url`, and say the old page is still there unchanged (remove it only if they ask).
 3. **Otherwise choose by what the document is for:**
    - **HTML** for a finished document people will read, review or comment on: reports, research and investigations, PRDs, proposals and plans, retrospectives, material for readers outside the team (and dashboards). The page is shown exactly as written.
-   - **Markdown** for knowledge that Agents and people keep maintaining, change again and again and mainly look things up in: standards and conventions, FAQs, how-tos and manuals, meeting minutes, checklists.
-   - Between the two (a weekly report, for example), judge which it is: a finished piece for people to read (HTML) or knowledge that will keep being maintained (Markdown). Markdown is not the fallback for reports: a research report the person did not give a format for is HTML.
-- `plain_text` only for text that must not be formatted at all.
+   - **Markdown** for knowledge that Agents and people keep maintaining, change again and again and mainly look things up in: standards and conventions, FAQs, how-tos and manuals, meeting minutes, checklists, and the kind of page the knowledge base has always held: notes, decision records, lessons learned and distilled experience, specs kept up to date as the work changes.
+   - A document that could be either is decided by the same question. A weekly report sent to people to read is a finished piece: HTML. A running page that gets a new section every week and is looked up later is maintained knowledge: Markdown. Markdown is not the fallback for reports: a research report or a retrospective the person gave no format for is HTML.
+
+Use `plain_text` only for text that must not be formatted at all.
 
 **Size limit: 10 MB per page**, every format: 10 × 1024 × 1024 = 10,485,760 bytes of the body as UTF-8 text. A larger body is refused and nothing is written: 413 `KB_PAGE_CONTENT_TOO_LARGE`. The CLI checks this before sending and prints the same error either way, with `limitBytes`, `actualBytes` and a `hint`: make the page smaller (compress or downscale inline images, drop unused data, minify) or split it into several pages; do not retry the same body.
 
