@@ -51,7 +51,7 @@
  * got nothing of it was queued behind it and re-enters at the next input.
  * `dashboard_interrupt` (stop / stop all) ends the group's unanswered runs
  * failed / interrupted (#499; the stop-all rule of #504, see onStop); a restart lifecycle event ends them
- * failed / runtime_restarted. The existing timers (QUEUED_NO_START,
+ * failed / runtime_restarted, and those already waiting for their no-reply grace failed / interrupted. The existing timers (QUEUED_NO_START,
  * ACTIVE_IDLE, NO_REPLY_GRACE) apply as on the log path.
  *
  * Fail closed. Any read that is not a well-formed page of the group's own
@@ -500,6 +500,12 @@ export function createSessionEvents({
       if (!isOpen(run)) continue;
       if (run.state === 'replied') closeRun(run, 'done');
       else closeRun(run, 'failed', 'runtime_restarted');
+    }
+    // A run whose turn already ended unanswered (in its no-reply grace) can
+    // no longer be answered: failed / interrupted now. One delivered but not
+    // started yet (_awaitStart) may still be run: it keeps its timers.
+    for (const run of groupRuns(G)) {
+      if (run._awaitNoReply && !run._awaitStart && unreplied(run)) closeRun(run, 'failed', 'interrupted');
     }
     G.calls.clear();
     G.turnOpen = null;

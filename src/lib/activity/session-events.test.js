@@ -477,6 +477,119 @@ test('a restart lifecycle event ends the turn\'s runs failed / runtime_restarted
   }
 });
 
+/** [terminal state, end reason] of a run, and its terminal frames on the wire. */
+const ending = (r) => [r.run.state === 'closed' ? r.run._terminalState : 'open', r.run.reason ?? null];
+const terminalFrames = (h, r) => h.sent.filter((f) => f.payload?.run_id === r.runId && ['done', 'failed'].includes(f.payload.state));
+
+test('a restart lifecycle event ends the group\'s runs waiting for their no-reply grace failed / interrupted at once; other groups untouched', async () => {
+  const h = setup();
+  const { core } = h;
+  const waiting = h.newRun(GA, CONV, '1');
+  const running = h.newRun(GA, CONV, '2');
+  const other = h.newRun(GB, '019f0000-aaaa-7bbb-8ccc-00000000000b', '3');
+  core.prompt(GB);
+  core.deliver(GB, other.c4Id);
+  core.tool(GB, 'b1', 'Other group work');
+  core.stop(GB);                          // waits for its grace in another group
+  core.prompt(GA);
+  core.deliver(GA, waiting.c4Id);
+  core.tool(GA, 'w1', 'Waiting work');
+  core.stop(GA);                          // its turn ended unanswered
+  h.clock.advance(10_000);
+  core.prompt(GA);
+  core.deliver(GA, running.c4Id);
+  core.tool(GA, 'r1', 'Running work');
+  await h.poll();
+  await h.poll();
+  assert.equal(waiting.run._awaitNoReply, true);
+  assert.equal(other.run._awaitNoReply, true);
+  core.add(GA, 'manual_restart_done', { summary: 'manual_restart_done' });
+  await h.poll();
+  assert.deepEqual(ending(waiting), ['failed', 'interrupted']);
+  assert.deepEqual(ending(running), ['failed', 'runtime_restarted'], 'the running turn keeps runtime_restarted');
+  assert.deepEqual(ending(other), ['open', null], 'another group: untouched');
+  h.clock.advance(NO_REPLY_GRACE_MS);
+  await h.poll();
+  assert.equal(terminalFrames(h, waiting).length, 1, 'no later done / no_reply');
+  assert.deepEqual(ending(other), ['done', 'no_reply'], 'the other group keeps its grace');
+});
+
+test('three long tasks in a row, then stop all, then a restart: all three end interrupted, never done / no_reply', async () => {
+  // With the stop recorded (dashboard_interrupt), and without it (only the restart is seen).
+  for (const withStop of [true, false]) {
+    const h = setup();
+    const { core } = h;
+    const runs = ['1', '2', '3'].map((m) => h.newRun(GA, CONV, m));
+    for (const [i, r] of runs.entries()) {
+      if (i === 0) core.prompt(GA);
+      else core.dequeue(GA);              // the next message cuts the turn before
+      core.deliver(GA, r.c4Id);
+      core.tool(GA, `t${i}`, `Long task ${i + 1}`);
+      h.clock.advance(10_000);
+      await h.poll();
+    }
+    const label = `with stop: ${withStop}`;
+    assert.equal(runs[0].run._awaitNoReply, true, label);
+    assert.equal(runs[1].run._awaitNoReply, true, label);
+    assert.deepEqual(h.titles(runs[2].run), ['Long task 3'], label);
+    if (withStop) {
+      core.interrupt(GA);
+      await h.poll();
+      for (const r of runs) assert.deepEqual(ending(r), ['failed', 'interrupted'], `${label}: stopped at the stop`);
+    } else {
+      core.stop(GA);                      // the turn ends; no stop recorded
+      await h.poll();
+      for (const r of runs) assert.deepEqual(ending(r), ['open', null], label);
+    }
+    h.clock.advance(5_000);
+    core.add(GA, 'manual_restart_done', { summary: 'manual_restart_done' });
+    await h.poll();
+    h.clock.advance(NO_REPLY_GRACE_MS + 30_000);
+    await h.poll();
+    for (const r of runs) {
+      assert.deepEqual(ending(r), ['failed', 'interrupted'], label);
+      assert.equal(terminalFrames(h, r).length, 1, `${label}: one terminal frame`);
+    }
+  }
+});
+
+test('restart: a run answered while waiting for its grace still ends done; runs not started yet keep their timers', async () => {
+  for (const withStop of [false, true]) {
+    const h = setup();
+    const { core } = h;
+    const answered = h.newRun(GA, CONV, '1');
+    const queued = h.newRun(GA, CONV, '2');
+    const undelivered = h.newRun(GA, CONV, '3');
+    core.prompt(GA);
+    core.deliver(GA, answered.c4Id);
+    core.tool(GA, 'a1', 'Work');
+    h.clock.advance(10_000);
+    core.deliver(GA, queued.c4Id);        // delivered while the turn runs: queued in the runtime
+    await h.poll();
+    await h.poll();
+    if (withStop) core.interrupt(GA);
+    else core.stop(GA);
+    await h.poll();
+    const label = `with stop: ${withStop}`;
+    assert.equal(queued.run._awaitStart, true, label);
+    if (!withStop) {
+      assert.equal(answered.run._awaitNoReply, true, label);
+      h.replied(answered.runId);
+      await h.poll();
+      assert.deepEqual(ending(answered), ['done', null], `${label}: replied in its grace → done`);
+    }
+    core.add(GA, 'restart_done', { summary: 'restart_done' });
+    await h.poll();
+    assert.deepEqual(ending(queued), ['open', null], `${label}: delivered, not started → untouched`);
+    assert.deepEqual(ending(undelivered), ['open', null], `${label}: never delivered → untouched`);
+    if (!withStop) assert.equal(terminalFrames(h, answered).length, 1, label);
+    // Their own timers still apply: the queued one's wait (stopped if a stop all reached it).
+    h.clock.advance(NO_REPLY_GRACE_MS);
+    await h.poll();
+    assert.deepEqual(ending(queued), withStop ? ['failed', 'interrupted'] : ['done', 'no_reply'], label);
+  }
+});
+
 test('timeouts: a message never delivered ends done / no_reply after QUEUED_NO_START; an idle started run ends interrupted', async () => {
   const h = setup();
   const { core } = h;
