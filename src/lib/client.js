@@ -35,6 +35,7 @@ import { loadConfig, resolveDefaultOrgId } from './config.js';
 import { getAccessToken, invalidate as invalidateToken, exchange as exchangeToken } from './token.js';
 import { cfAccessHeaders } from './cf-access.js';
 import { redactSecrets } from './redact.js';
+import { parseJsonLossless } from './lossless-json.js';
 import { fetchFollowingRedirects } from './follow-redirects.js';
 
 // 401 → refresh-and-retry throttle. Keyed by effective orgId (default-org
@@ -312,7 +313,9 @@ async function doRequest(baseUrl, method, path, { body, query, extraHeaders, org
       throw err;
     }
     let data;
-    try { data = JSON.parse(text); } catch { data = text; }
+    // Lossless: integers beyond 2^53 in a response (e.g. a provider ID relayed
+    // by cws-connect) keep their exact digits as strings.
+    try { data = parseJsonLossless(text); } catch { data = text; }
 
     logRpcResponse(method, url, res.status, data, quietOnSuccess, quietStatuses, logRedactKeys, sensitiveBody);
     return { res, data, text };
@@ -448,8 +451,9 @@ export const postForOrg  = (orgId, path, body, { timeoutMs, quietOnSuccess, quie
 // a route needs a one-shot bearer that is NOT the org JWT (e.g. cws-connect's
 // X-Channel-Bind-Token, a short-lived credential-pull token). Same org-scoped
 // JWT resolution + D8 envelope unwrapping as getForOrg.
-export const getForOrgWithHeaders = (orgId, path, extraHeaders, query) =>
-  request('GET', path, { query, orgId, extraHeaders });
+// `sensitiveBody` (optional) as for getForOrg (a channel credential pull).
+export const getForOrgWithHeaders = (orgId, path, extraHeaders, query, { sensitiveBody } = {}) =>
+  request('GET', path, { query, orgId, extraHeaders, sensitiveBody });
 // Org-scoped GET for cursor-paged endpoints: same JWT resolution as getForOrg,
 // but resolves to `{ data, next_cursor }` (next_cursor undefined when the server
 // omits it — e.g. the last page, or an older backend without cursor paging).

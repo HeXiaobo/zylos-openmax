@@ -197,9 +197,10 @@ test('every element the inbound envelope writes is a type that cannot be rendere
       wfRef: { 'workflow-id': 'wf-1', page: 'detail' }, answerDepth: 'deep',
       deliverySession: 'svc-wf-butler',
       agentContext: genericAgentContextItems(msgWith([PAGE])),
+      quoteItems: [{ kind: 'chat-message', id: 'm-9', n: 1, text: '早', note: 'n' }],
     });
   const names = [...new Set([...out.matchAll(/<([a-z][a-z0-9-]*)[\s>/]/g)].map((m) => m[1]))];
-  for (const n of ['smart-mode', 'current-message', 'work-references', 'issue', 'project']) assert.ok(names.includes(n), `${n} in ${names.join(' ')}`);
+  for (const n of ['smart-mode', 'current-message', 'work-references', 'issue', 'project', 'quotes', 'quote', 'excerpt', 'note']) assert.ok(names.includes(n), `${n} in ${names.join(' ')}`);
   for (const name of names) assert.equal(isRenderableType(name), false, name);
   // control: an app type is still rendered
   assert.equal(isRenderableType('page'), true);

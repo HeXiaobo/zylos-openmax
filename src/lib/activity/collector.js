@@ -102,8 +102,9 @@ export function createCollector({
     for (const p of [...files.keys()]) if (!keep.has(p)) files.delete(p);
     for (const p of paths) {
       if (files.has(p)) continue;
-      let size = 0;
-      try { size = fsImpl.statSync(p).size; } catch { continue; }
+      let st;
+      try { st = fsImpl.statSync(p); } catch { continue; }
+      const size = st.size;
       const offset = Math.max(0, size - INITIAL_TAIL_BYTES);
       files.set(p, {
         path: p,
@@ -114,6 +115,8 @@ export function createCollector({
         oversized: false,
         size,
         lastGrowthAt: t,
+        bornAt: st.birthtimeMs || 0,
+        mtimeMs: st.mtimeMs || 0,
         codexState: createCodexState(),
       });
     }
@@ -212,6 +215,8 @@ export function createCollector({
     }
     if (st.size > f.size) f.lastGrowthAt = t;
     f.size = st.size;
+    f.bornAt = st.birthtimeMs || 0;
+    f.mtimeMs = st.mtimeMs || 0;
     if (st.size === f.offset) return;
     const len = Math.min(READ_CHUNK_BYTES, st.size - f.offset);
     const chunk = Buffer.alloc(len);
@@ -256,15 +261,40 @@ export function createCollector({
     }
   }
 
+  /**
+   * Runtime restart (a heuristic). Running turn: its log has not grown for
+   * RUNTIME_RESTART_IDLE_MS while another log grew later → that log's turn
+   * and waiting runs end. Runs in their no-reply wait have no turn to watch,
+   * and that wait (NO_REPLY_GRACE_MS) is as long as the idle limit; their log
+   * `f` is quiet anyway after the turn end. Their signal is a log created
+   * (file birth time) after f's last write: a fresh session took over. It
+   * acts at the first poll that sees that log (discovery runs every 5 s), on
+   * f's waiting runs only; a turn running in f keeps the idle rule. A log
+   * that existed before f's last write (another session alongside), or f
+   * written to after the new log was created, is no restart. A new session
+   * of another conversation in the same project dir looks the same.
+   */
   function checkRuntimeRestart(t) {
     const turn = attribution.turn;
-    if (!turn?.file) return;
-    const f = files.get(turn.file);
-    if (!f || t - f.lastGrowthAt < RUNTIME_RESTART_IDLE_MS) return;
-    for (const other of files.values()) {
-      if (other !== f && other.lastGrowthAt > f.lastGrowthAt) {
-        attribution.noteRuntimeRestart();
-        return;
+    if (turn?.file) {
+      const f = files.get(turn.file);
+      if (f && t - f.lastGrowthAt >= RUNTIME_RESTART_IDLE_MS) {
+        for (const other of files.values()) {
+          if (other !== f && other.lastGrowthAt > f.lastGrowthAt) {
+            attribution.noteRuntimeRestart(turn.file);
+            break;
+          }
+        }
+      }
+    }
+    for (const file of attribution.waitingLogs?.() || []) {
+      const f = files.get(file);
+      if (!f) continue;
+      for (const other of files.values()) {
+        if (other !== f && other.bornAt > f.mtimeMs) {
+          attribution.noteRuntimeRestart(file, { turn: false });
+          break;
+        }
       }
     }
   }

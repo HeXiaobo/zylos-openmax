@@ -341,9 +341,15 @@ test('merged turn: the lead\'s own picks decide skill_in_context (msg2 leads, it
 // takes the declined skills from the CLI's own output in the call's result (OPENM-1903), so each helper ends
 // the call with what the real CLI prints for those operands (quotes removed as the shell would).
 const DECLINE_CLI = '~/zylos/.claude/skills/openmax/src/cli/skills.js';
+// The CLI accepts only skills of the host (OPENM-1933 / wsb#1062): it checks the names against a host with
+// every skill these tests decline (makeHost's three and the extra picks, withPicks), made on first use, except
+// `no-such-skill`, which it refuses (unknown_skill), so that call prints no decline line.
+let cliHost = null;
 const cliOutput = (argv) => {
   const lines = [];
-  cliMain(argv, { print: (l) => lines.push(l), printErr: (l) => lines.push(l) });
+  cliHost ||= withPicks(makeHost());
+  cliMain(argv, { print: (l) => lines.push(l), printErr: (l) => lines.push(l),
+    skillsDir: path.join(cliHost.zylosDir, '.claude/skills'), disabledDir: path.join(cliHost.home, 'no-disabled') });
   return lines.join('\n');
 };
 const resultRec = (callId, content, isError = false) => ({ type: 'user', timestamp: ts(), uuid: `r${clock}`, message: { content: [{ type: 'tool_result', tool_use_id: callId, content, is_error: isError }] } });
@@ -718,11 +724,19 @@ function runProbeTable(probes) {
     const real = new URL('../../cli/skills.js', import.meta.url).href;
     const log = path.join(dir, 'log');
     const nnpOff = path.join(dir, 'nnp-off');
+    // A skill for every probe word and for the words the shell builds from them, so the CLI's name check
+    // (OPENM-1933) accepts what the probes decline; `.`, `..` and `a:b` name no skill directory the scan maps (dot
+    // dirs are skipped, `a:b` is no local id), so there is none for them and those three probes print nothing.
+    const skillsDir = path.join(dir, 'skills');
+    for (const w of [...PROBE_WORDS, '0', '1', '2faq', 'faq2x', 'price-watch-v2', '-', '--', '-faq', '99999999999']) {
+      fs.mkdirSync(path.join(skillsDir, w), { recursive: true });
+      fs.writeFileSync(path.join(skillsDir, w, 'SKILL.md'), `---\nname: ${w}\n---\n`);
+    }
     const standIn = `import fs from 'node:fs';\nimport { main } from ${JSON.stringify(real)};\n`
       // Every CLI run inside a probe records it if it runs without no_new_privs.
       + `if (!/^NoNewPrivs:\\s+1$/m.test(fs.readFileSync('/proc/self/status', 'utf8'))) fs.writeFileSync(${JSON.stringify(nnpOff)}, '');\n`
       // Logged before it is printed: a printed line is always in the log, also when the probe is cut short.
-      + `process.exitCode = main(process.argv.slice(2), { print: (l) => { `
+      + `process.exitCode = main(process.argv.slice(2), { skillsDir: ${JSON.stringify(skillsDir)}, disabledDir: ${JSON.stringify(path.join(dir, 'no-disabled'))}, print: (l) => { `
       + `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([].concat(JSON.parse(l).declined)) + '\\n'); console.log(l); } });\n`;
     for (const p of ['src/cli/skills.js', 'g/a/src/cli/skills.js', 'g/b/src/cli/skills.js']) {
       fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
