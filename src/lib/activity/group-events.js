@@ -13,7 +13,8 @@
  * Result: `{ ok: true, items, nextCursor, afterCursor }`, or
  * `{ ok: false, reason, status? }` with reason one of
  *   invalid_cursor  400 invalid_cursor (a Dashboard restart invalidates cursors)
- *   forbidden       401 / 403 (no groups.read grant, or no token)
+ *   forbidden       401 / 403 (no groups.read grant, or no token); `code` is
+ *                   Core's refusal code when the body has one
  *   not_found       404 (a Core without the route)
  *   http_<status>   any other non-200
  *   unknown_shape   200 whose body or rows are not what this reader knows
@@ -85,7 +86,11 @@ export function createGroupEventsReader({ dashboard, port = () => undefined, tim
     try { body = await res.json(); } catch { body = null; }
     if (res.status !== 200) {
       if (res.status === 400 && errorCode(body) === 'invalid_cursor') return { ok: false, reason: 'invalid_cursor', status: 400 };
-      if (res.status === 401 || res.status === 403) return { ok: false, reason: 'forbidden', status: res.status };
+      // `code`: Core's refusal (API_NOT_ALLOWED: no grant; CROSS_CHANNEL_FORBIDDEN: another channel's group).
+      if (res.status === 401 || res.status === 403) {
+        const code = errorCode(body);
+        return { ok: false, reason: 'forbidden', status: res.status, ...(code ? { code } : {}) };
+      }
       if (res.status === 404) return { ok: false, reason: 'not_found', status: 404 };
       return { ok: false, reason: `http_${res.status}`, status: res.status };
     }

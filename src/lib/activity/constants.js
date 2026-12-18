@@ -116,10 +116,14 @@ export const SESSION_EVENTS_PAGES_PER_READ = 5;
 // its cost grows with the rows of a page. Once a stream has a cursor every
 // read asks only for the rows after it; a stream without one (first read of a
 // group, or a cursor Core no longer accepts) starts with this many of the
-// newest rows and goes back further, a page of this size at a time, only
-// until it reaches what it must cover (the delivery / the last row handled).
+// newest rows and goes back further only until it reaches what it must cover
+// (technical: pages of this size, back to the run; plain: see below).
 export const SESSION_EVENTS_START_LIMIT = 20;
 export const SESSION_EVENTS_LOOKBACK_PAGES = 3;
+// The plain stream without a cursor reads back, after its start page, at most
+// this many full pages (≤ 100 rows each) to reach the last row it handled; a
+// larger backlog is a gap and the group's runs show status only.
+export const SESSION_EVENTS_REREAD_PAGES = 4;
 // Deadline of one events read, headers and body (the Dashboard client's
 // default 5 s stays for every other call). A read still running when the
 // next poll is due is not doubled: that group's poll is skipped.

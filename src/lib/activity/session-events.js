@@ -17,8 +17,9 @@
  * skipped until it ends (Core answers this route slowly; each read has its
  * own SESSION_EVENTS_READ_TIMEOUT_MS deadline). Once a stream has a cursor,
  * every read asks only for the rows after it; without one it starts from the
- * SESSION_EVENTS_START_LIMIT newest rows and pages back, that small, only as
- * far as it must. Two streams:
+ * SESSION_EVENTS_START_LIMIT newest rows and pages back only as far as it
+ * must. A read of several pages moves its cursor only after every page was
+ * read. Two streams:
  *   - technical, only while a run of the group waits for its delivery: Core's
  *     `deliver` event (router diagnostic, `metadata.conversation_id` = the C4
  *     id c4-receive returned for the message, `metadata.pasted_at`) is the
@@ -31,8 +32,10 @@
  * While the technical stream is read, plain rows after its last row are held
  * for the next poll, so a row is never handled before a delivery that precedes
  * it. A cursor Core no longer accepts (a Dashboard restart) is dropped: the
- * stream is read again from the newest rows back past the anchor, and rows
- * already handled are skipped by event id. Subagent rows are skipped (the log
+ * stream is read again from the newest rows back to the last row handled (at
+ * most SESSION_EVENTS_REREAD_PAGES pages; a larger backlog is a gap and the
+ * group's runs show status only), and rows already handled are skipped by
+ * event id. Subagent rows are skipped (the log
  * path never reads subagent logs either).
  *
  * Which run. A run enters its group's turn when the rows pass its delivery.
@@ -46,8 +49,8 @@
  * stopped. At the end, answered runs close done; unanswered ones get the
  * NO_REPLY_GRACE_MS grace; one delivered in the middle of the ended turn that
  * got nothing of it was queued behind it and re-enters at the next input.
- * `dashboard_interrupt` (stop / stop all) ends the turn's unanswered runs
- * failed / interrupted at once (as #499); a restart lifecycle event ends them
+ * `dashboard_interrupt` (stop / stop all) ends the group's unanswered runs
+ * failed / interrupted (#499; the stop-all rule of #504, see onStop); a restart lifecycle event ends them
  * failed / runtime_restarted. The existing timers (QUEUED_NO_START,
  * ACTIVE_IDLE, NO_REPLY_GRACE) apply as on the log path.
  *
@@ -58,7 +61,7 @@
  * the next read that succeeds goes on from the same row. Any other answer (no
  * grant, 401 / 403 / 404, other 4xx, unknown shape) turns the group's open
  * runs status-only for good (they still end by their reply, the turn
- * boundaries or the timers). The first 403 (no `groups.read` grant) is
+ * boundaries or the timers). The first 403 API_NOT_ALLOWED (no `groups.read` grant) is
  * reported through `onAccessDenied` (the owner notice).
  */
 
@@ -71,7 +74,7 @@ import {
   NO_REPLY_GRACE_MS, ACTIVE_IDLE_TIMEOUT_MS, QUEUED_NO_START_TIMEOUT_MS, REPLY_REF_WINDOW_MS,
   MAX_CONTINUATIONS_PER_TURN, CONTINUATION_HOLD_MS, OBJECT_LIMIT,
   SESSION_EVENTS_POLL_MS, SESSION_EVENTS_RETRY_MAX_MS, SESSION_EVENTS_PAGES_PER_READ,
-  SESSION_EVENTS_START_LIMIT, SESSION_EVENTS_LOOKBACK_PAGES, SESSION_EVENTS_SEEN_IDS,
+  SESSION_EVENTS_START_LIMIT, SESSION_EVENTS_LOOKBACK_PAGES, SESSION_EVENTS_REREAD_PAGES, SESSION_EVENTS_SEEN_IDS,
   PROMPT_DELIVERY_LAG_MS, STOP_HOOK_LAG_MS,
 } from './constants.js';
 
@@ -297,7 +300,7 @@ export function createSessionEvents({
       }
       if (!isOpen(run)) continue;
       if (run.state === 'replied') closeRun(run, 'done');
-      else if (interrupted) closeRun(run, 'failed', 'interrupted');
+      else if (interrupted || run._stopped) closeRun(run, 'failed', 'interrupted');
       else if (run.continues) closeRun(run, 'done', null, { silent: emitter.unsent(run) });
       else {
         run.turn_ended_at = t;
@@ -449,6 +452,43 @@ export function createSessionEvents({
     G.turnOpen = keepFrom ? true : false;
   }
 
+  /**
+   * A Dashboard stop or stop all (`dashboard_interrupt`; Core 1.1.x records
+   * both alike: its metadata has only the control id, and the stop notice
+   * Core types into the session is not in the events). Every unanswered run
+   * of the group delivered before it is stopped (as the runtime-log path does
+   * for a stop all, #504):
+   *   - in the running turn → failed / interrupted now;
+   *   - waiting for its no-reply grace (its turn ended unanswered, also when
+   *     the runtime logged a dequeue / prompt just before the stop) → now;
+   *   - delivered but not started yet (queued in the runtime, which still runs
+   *     it after the stop) → failed / interrupted when its turn ends
+   *     unanswered, or when its timers run out.
+   * A run that replies still ends done; runs delivered after the stop and
+   * other groups' runs are not touched. Continuations end as their turn does.
+   */
+  function onStop(G, key) {
+    G.pending = [];
+    // Delivered while the turn ran and got nothing of it: still queued in the
+    // runtime, which takes it after the stop.
+    for (const run of inTurn(G)) {
+      if (!unreplied(run) || run._midTurn !== true || run._turnEvents > 0) continue;
+      run._inTurn = false;
+      run._midTurn = false;
+      run._awaitStart = true;
+      run._awaitNoReply = true;
+      run.turn_ended_at = now();
+    }
+    endTurn(G, { interrupted: true });
+    G.turnOpen = false;
+    stats.session_events_stops = (stats.session_events_stops || 0) + 1;
+    for (const run of groupRuns(G)) {
+      if (!unreplied(run) || run.continues || !run._anchor || cmpKey(run._anchor, key) > 0) continue;
+      if (run._awaitStart) run._stopped = true;
+      else if (run._awaitNoReply) closeRun(run, 'failed', 'interrupted');
+    }
+  }
+
   function onRestart(G) {
     G.pending = [];
     for (const run of inTurn(G)) {
@@ -518,12 +558,7 @@ export function createSessionEvents({
     const act = row.activity && typeof row.activity === 'object' ? row.activity : null;
     if (INPUT_TYPES.has(type)) return onInput(G, row, key, at);
     if (TURN_END_TYPES.has(type)) return onTurnEnd(G, at);
-    if (type === 'dashboard_interrupt') {
-      G.pending = [];
-      endTurn(G, { interrupted: true });
-      G.turnOpen = false;
-      return;
-    }
+    if (type === 'dashboard_interrupt') return onStop(G, key);
     if (RESTART_TYPES.has(type)) return onRestart(G);
     if (TOOL_START_TYPES.has(type)) {
       if (act?.kind === 'tool' && act.start === true) onToolStart(G, row, key, at);
@@ -565,7 +600,9 @@ export function createSessionEvents({
       if (!run._anchor) run._blind = true;
     }
     count('session_events_errors', res.reason);
-    if (res.status === 403 && !deniedReported) {
+    // Only Core's "not granted" refusal asks the owner for the grant (a group
+    // of another channel, CROSS_CHANNEL_FORBIDDEN, is not fixed by it).
+    if (res.status === 403 && res.code === 'API_NOT_ALLOWED' && !deniedReported) {
       deniedReported = true;
       try { onAccessDenied(); } catch {}
     }
@@ -647,45 +684,55 @@ export function createSessionEvents({
     return true;
   }
 
-  /** Plain stream: the rows to handle, oldest first, or null after a failure. */
+  /**
+   * Plain stream: the rows to handle, oldest first, or null after a failure.
+   * The cursor moves only once every page of this read was read: a page that
+   * fails leaves it where it was, so the next read gets the same rows again.
+   * Without a cursor (first read, or one Core no longer accepts): the newest
+   * SESSION_EVENTS_START_LIMIT rows, then back up to SESSION_EVENTS_REREAD_PAGES
+   * full pages until the rows reach the last row handled (or the earliest
+   * delivery). A backlog larger than that is a gap: `gap` is set and the
+   * caller shows status only for the group's runs.
+   */
   async function readRows(G, retried = false) {
     if (!G.plain?.cursor) {
       const res = await read(G, { level: 'plain', limit: SESSION_EVENTS_START_LIMIT });
       if (!res.ok) return fail(G, res) && null;
       let items = res.items;
-      // Back past the earliest delivery still to be handled (or the last row handled).
       const anchors = groupRuns(G).filter((r) => r._anchor && live(r)).map((r) => r._anchor).sort(cmpKey);
       const floor = G.lastKey || anchors[0] || null;
+      const short = () => floor && items.length && cmpKey(keyOf(items[0]), floor) > 0;
       let older = res.nextCursor;
-      for (let n = 1; floor && older && items.length && cmpKey(keyOf(items[0]), floor) > 0
-        && n < SESSION_EVENTS_LOOKBACK_PAGES; n++) {
-        const back = await read(G, { level: 'plain', cursor: older, direction: 'before', limit: SESSION_EVENTS_START_LIMIT });
+      for (let n = 0; short() && older && n < SESSION_EVENTS_REREAD_PAGES; n++) {
+        const back = await read(G, { level: 'plain', cursor: older, direction: 'before', limit: EVENTS_PAGE_LIMIT });
         if (!back.ok) return fail(G, back) && null;
         items = [...back.items, ...items];
         older = back.nextCursor;
       }
       G.plain = { cursor: res.afterCursor };
-      return { items, complete: true };
+      return { items, complete: true, gap: Boolean(short() && older) };
     }
     const items = [];
+    let cursor = G.plain.cursor;
     let complete = false;
     for (let n = 0; n < SESSION_EVENTS_PAGES_PER_READ; n++) {
-      const res = await read(G, { level: 'plain', cursor: G.plain.cursor, direction: 'after' });
+      const res = await read(G, { level: 'plain', cursor, direction: 'after' });
       if (!res.ok && res.reason === 'invalid_cursor' && !retried) {
         // Read again from the newest rows back; rows handled are skipped by id.
         stats.session_events_reanchored = (stats.session_events_reanchored || 0) + 1;
         G.plain = null;
         const again = await readRows(G, true);
-        return again && { items: [...items, ...again.items], complete: again.complete };
+        return again && { ...again, items: [...items, ...again.items] };
       }
       if (!res.ok) return fail(G, res) && null;
       items.push(...res.items);
-      if (res.afterCursor) G.plain.cursor = res.afterCursor;
+      if (res.afterCursor) cursor = res.afterCursor;
       if (res.items.length < EVENTS_PAGE_LIMIT) {
         complete = true;
         break;
       }
     }
+    G.plain.cursor = cursor;
     return { items, complete };
   }
 
@@ -736,6 +783,18 @@ export function createSessionEvents({
     const got = await readRows(G);
     if (!got) return;
     G.failures = 0;
+    if (got.gap) {
+      // Rows between the last one handled and what was read back are missing:
+      // steps could go to the wrong run, so the group's runs show status only.
+      stats.session_events_gaps = (stats.session_events_gaps || 0) + 1;
+      for (const run of groupRuns(G)) {
+        if (isOpen(run) && !run.status_only) {
+          run.status_only = true;
+          persist(run);
+        }
+      }
+      throttle.warn('session_events_gap', `session group ${G.name}: more rows than a re-read covers; its runs show status only`);
+    }
     handleRows(G, got.items, { cap, complete: got.complete });
   }
 
@@ -855,6 +914,10 @@ export function createSessionEvents({
           continue;
         }
         if (run._awaitNoReply && t - run.turn_ended_at >= NO_REPLY_GRACE_MS) {
+          if (run._stopped) {
+            closeRun(run, 'failed', 'interrupted');
+            continue;
+          }
           let skipped = false;
           try { skipped = hasSkip(run) === true; } catch { skipped = false; }
           closeRun(run, 'done', run.ambiguous_reply === true || skipped ? null : 'no_reply');

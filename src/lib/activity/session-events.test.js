@@ -5,7 +5,7 @@
  * technical view with signed-like cursors, and can invalidate them (a
  * Dashboard restart) or fail.
  *
- * R1–R4: tool steps (R1) and thinking text (R2–R4) of another session group
+ * Tool steps and thinking text of another session group
  * must never show on a run.
  */
 import assert from 'node:assert/strict';
@@ -59,7 +59,11 @@ function fakeCore(clock) {
   async function read(group, { level = 'plain', cursor = null, direction = null, limit = 100 } = {}) {
     reads.push({ group, level, cursor: cursor != null, direction, limit });
     if (gate) await gate;
-    if (failWith) return typeof failWith === 'function' ? failWith() : failWith;
+    if (failWith) {
+      // A function may fail only some reads: it returns nothing for the others.
+      const res = typeof failWith === 'function' ? failWith({ group, level, cursor, direction, limit }) : failWith;
+      if (res) return res;
+    }
     const view = rows.filter((r) => r.session_group === group && (level === 'technical' || PLAIN_TYPES.has(r.event_type)))
       .map((r) => {
         if (level !== 'technical') return { ...r };
@@ -195,7 +199,7 @@ test('step source: a host switched to multi-session after openmax started shows 
   assert.ok(warns.some((w) => /restart openmax/.test(w)));
 });
 
-test('R1: tool steps of another session group never reach the run', async () => {
+test('isolation: tool steps of another session group never reach the run', async () => {
   const h = setup();
   const { core } = h;
   const { runId, c4Id, run } = h.newRun();
@@ -221,7 +225,7 @@ test('R1: tool steps of another session group never reach the run', async () => 
   assert.ok(core.reads.every((r) => r.group === GA), 'only the run\'s own session group is ever read');
 });
 
-test('R2 / R3: commentary written by another session never reaches the run; its own does', async () => {
+test('isolation: commentary written by another session never reaches the run; its own does', async () => {
   const h = setup();
   const { core } = h;
   const { run } = h.newRun();
@@ -241,7 +245,7 @@ test('R2 / R3: commentary written by another session never reaches the run; its 
   assert.doesNotMatch(h.wire(), /Other session/);
 });
 
-test('R4: another session\'s thinking and tool step stay out of a run that only reads and replies', async () => {
+test('isolation: another session\'s thinking and tool step stay out of a run that only reads and replies', async () => {
   const h = setup();
   const { core } = h;
   const { runId, run } = h.newRun();
@@ -721,10 +725,10 @@ test('classifyEventTool: Core\'s tool detail gives the log path\'s categories, t
   assert.equal(classifyEventTool({ metadata: { tool_name: 'apply_patch' }, activity: { label: { key: 'edit', arg: 'src/a/b.js' } } }).object, 'b.js');
 });
 
-test('no groups.read grant (403): the owner-notice hook is called once per process; other failures never call it', async () => {
+test('no groups.read grant (403 API_NOT_ALLOWED): the owner-notice hook is called once per process; other failures never call it', async () => {
   let denied = 0;
   const h = setup({ onGroupsReadDenied: () => { denied += 1; } });
-  h.core.fail({ ok: false, reason: 'forbidden', status: 403 });
+  h.core.fail({ ok: false, reason: 'forbidden', status: 403, code: 'API_NOT_ALLOWED' });
   h.newRun(GA, CONV, '1');
   h.newRun(GB, CONV, '2');
   await h.poll();
@@ -733,6 +737,8 @@ test('no groups.read grant (403): the owner-notice hook is called once per proce
   assert.equal(denied, 1, 'two groups, several refused reads: one call');
 
   for (const res of [
+    { ok: false, reason: 'forbidden', status: 403, code: 'CROSS_CHANNEL_FORBIDDEN' },
+    { ok: false, reason: 'forbidden', status: 403 },
     { ok: false, reason: 'forbidden', status: 401 },
     { ok: false, reason: 'forbidden' },
     { ok: false, reason: 'not_found', status: 404 },
@@ -774,4 +780,221 @@ test('reads stay small: a stream starts from the 20 newest rows (back only as fa
   const rest = core.reads.slice(core.reads.indexOf(starts.at(-1)) + 1).filter((r) => r.direction !== 'before');
   assert.ok(rest.length >= 2);
   for (const r of rest) assert.deepEqual([r.cursor, r.direction], [true, 'after'], 'after the start: only rows after the cursor');
+});
+
+
+test('a multi-page read that fails on a later page moves no cursor: no row of the earlier pages is lost', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.tool(GA, 's0', 'Step 0');
+  await h.poll();
+  await h.poll();
+  assert.deepEqual(h.titles(run), ['Step 0']);
+  // 130 rows after the cursor: two pages of 100; the second fails once.
+  for (let i = 1; i <= 65; i++) {
+    core.tool(GA, `s${i}`, `Step ${i}`);
+    core.toolEnd(GA, `s${i}`, `Step ${i}`);
+  }
+  let pages = 0;
+  core.fail(({ level, direction }) => {
+    if (level !== 'plain' || direction !== 'after') return null;
+    pages += 1;
+    return pages === 2 ? { ok: false, reason: 'timeout' } : null;
+  });
+  await h.poll();
+  assert.equal(pages, 2, 'the first page was read, the second failed');
+  core.heal();
+  h.clock.advance(60_000);
+  await h.poll();
+  const want = Array.from({ length: 66 }, (_, i) => `Step ${i}`);
+  assert.deepEqual(h.titles(run), want, 'every row of both pages handled once, in order');
+  assert.equal(run.status_only, false);
+});
+
+test('a re-read after an invalidated cursor covers a backlog of up to 4 full pages; a larger one shows status only (explicit gap)', async () => {
+  for (const [backlog, gap] of [[150, false], [700, true]]) {
+    const h = setup();
+    const { core } = h;
+    const { run } = h.newRun();
+    core.prompt(GA);
+    core.deliver(GA, run.c4_id);
+    core.tool(GA, 'a1', 'Before the restart');
+    await h.poll();
+    await h.poll();
+    core.restartDashboard();
+    core.tool(GA, 'a2', 'Right after the restart');
+    for (let i = 0; i < backlog; i++) core.text(GA, `Thinking ${i}`);
+    core.tool(GA, 'a3', 'Latest');
+    await h.poll();
+    const label = `backlog ${backlog}`;
+    assert.equal(run.status_only, gap, label);
+    if (gap) {
+      assert.ok(h.warns.some((w) => /more rows than a re-read covers/.test(w)), label);
+      assert.deepEqual(h.titles(run), ['Before the restart'], `${label}: nothing after the gap`);
+    } else {
+      assert.deepEqual(h.titles(run), ['Before the restart', 'Right after the restart', 'Latest'], label);
+      const back = core.reads.filter((r) => r.direction === 'before' && r.level === 'plain');
+      assert.ok(back.length >= 1 && back.length <= 4, label);
+    }
+  }
+});
+
+test('two session groups with open runs at once: each run gets only its own group\'s steps', async () => {
+  const h = setup();
+  const { core } = h;
+  const a = h.newRun(GA, CONV, '1');
+  const b = h.newRun(GB, '019f0000-aaaa-7bbb-8ccc-00000000000b', '2');
+  core.prompt(GA);
+  core.deliver(GA, a.c4Id);
+  core.prompt(GB);
+  core.deliver(GB, b.c4Id);
+  core.tool(GA, 'a1', 'A one');
+  core.tool(GB, 'b1', 'B one');
+  core.text(GB, 'B thinks');
+  core.tool(GB, 'b2', 'B two');
+  core.text(GA, 'A thinks');
+  core.tool(GA, 'a2', 'A two');
+  await h.poll();
+  await h.poll();
+  assert.deepEqual(h.titles(a.run), ['A one', 'A two']);
+  assert.deepEqual(h.titles(b.run), ['B one', 'B two']);
+  assert.deepEqual(h.thoughts(a.run), ['A thinks']);
+  assert.deepEqual(h.thoughts(b.run), ['B thinks']);
+  // A stop in one group leaves the other group's run running.
+  core.interrupt(GB);
+  await h.poll();
+  assert.equal(b.run.state, 'closed');
+  assert.notEqual(a.run.state, 'closed');
+});
+
+test('another message\'s delivery and steps before the run\'s own delivery are not the run\'s', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id + 1000);     // another message of the same group, not tracked
+  core.text(GA, 'Thinking about the other message');
+  core.tool(GA, 'o1', 'Other message work');
+  core.toolEnd(GA, 'o1', 'Other message work');
+  core.stop(GA);
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.text(GA, 'Own thinking');
+  core.tool(GA, 'a1', 'Own work');
+  await h.poll();
+  await h.poll();
+  assert.deepEqual(h.titles(run), ['Own work']);
+  assert.deepEqual(h.thoughts(run), ['Own thinking']);
+  assert.doesNotMatch(h.wire(), /Other message work|Thinking about the other message/);
+});
+
+test('stop all: the group\'s unanswered runs in flight end interrupted (in the turn, in the no-reply wait, queued); replies end done; later runs and other groups untouched', async () => {
+  for (const queuedReplies of [false, true]) {
+    const h = setup();
+    const { core } = h;
+    const running = h.newRun(GA, CONV, '1');
+    const waiting = h.newRun(GA, CONV, '2');
+    const queued = h.newRun(GA, CONV, '3');
+    const other = h.newRun(GB, '019f0000-aaaa-7bbb-8ccc-00000000000b', '4');
+    core.prompt(GB);
+    core.deliver(GB, other.c4Id);
+    core.tool(GB, 'b1', 'Other group work');
+    // `waiting`: its turn ended unanswered just before the stop (the runtime
+    // logged the next prompt's dequeue before the interrupt).
+    core.prompt(GA);
+    core.deliver(GA, waiting.c4Id);
+    core.tool(GA, 'w1', 'Waiting work');
+    h.clock.advance(10_000);
+    core.dequeue(GA);
+    core.deliver(GA, running.c4Id);
+    core.tool(GA, 'r1', 'Running work');
+    h.clock.advance(10_000);
+    core.deliver(GA, queued.c4Id);        // delivered while the turn runs: queued in the runtime
+    await h.poll();
+    await h.poll();
+    assert.equal(waiting.run._awaitNoReply, true);
+    assert.deepEqual(h.titles(running.run), ['Running work']);
+    core.interrupt(GA);
+    await h.poll();
+    for (const r of [running, waiting]) {
+      assert.equal(r.run.state, 'closed');
+      assert.equal(r.run.reason, 'interrupted');
+    }
+    assert.notEqual(queued.run.state, 'closed', 'queued: the runtime still takes it after the stop');
+    assert.notEqual(other.run.state, 'closed', 'another group: untouched');
+    // A run delivered after the stop is not touched.
+    const later = h.newRun(GA, CONV, '5');
+    // The runtime takes the queued prompt, then the later one.
+    h.clock.advance(10_000);
+    core.prompt(GA);
+    core.tool(GA, 'q1', 'Queued work');
+    await h.poll();
+    if (queuedReplies) h.replied(queued.runId);
+    core.stop(GA);
+    h.clock.advance(10_000);
+    core.prompt(GA);
+    core.deliver(GA, later.c4Id);
+    core.tool(GA, 'l1', 'Later work');
+    await h.poll();
+    await h.poll();
+    const label = `queued replies: ${queuedReplies}`;
+    assert.equal(queued.run.state, 'closed', label);
+    assert.equal(queued.run.reason, queuedReplies ? null : 'interrupted', label);
+    assert.deepEqual(h.titles(later.run), ['Later work'], label);
+    assert.notEqual(later.run.state, 'closed', label);
+    h.replied(later.runId);
+    core.stop(GA);
+    await h.poll();
+    assert.equal(later.run.state, 'closed', label);
+    assert.notEqual(later.run.reason, 'interrupted', label);
+  }
+});
+
+test('stop: a run still waiting in the runtime queue that never starts ends interrupted when its wait runs out', async () => {
+  const h = setup();
+  const { core } = h;
+  const a = h.newRun(GA, CONV, '1');
+  const q = h.newRun(GA, CONV, '2');
+  core.prompt(GA);
+  core.deliver(GA, a.c4Id);
+  core.tool(GA, 'a1', 'Work');
+  h.clock.advance(10_000);
+  core.deliver(GA, q.c4Id);             // queued in the runtime behind the running turn
+  await h.poll();
+  await h.poll();
+  core.interrupt(GA);
+  await h.poll();
+  assert.equal(a.run.reason, 'interrupted');
+  assert.notEqual(q.run.state, 'closed');
+  h.clock.advance(NO_REPLY_GRACE_MS);
+  await h.poll();
+  assert.equal(q.run.state, 'closed');
+  assert.equal(q.run.reason, 'interrupted');
+});
+
+test('sandbox: the step source is always the session events (no host config there), never the runtime logs', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-se-sbx-'));
+  assert.equal(resolveStepSource(dir, { sandboxed: true }), 'events', 'no .zylos/config.json in the sandbox');
+  fs.mkdirSync(path.join(dir, '.zylos'));
+  fs.writeFileSync(path.join(dir, '.zylos/config.json'), JSON.stringify({ session_mode: 'single' }));
+  assert.equal(resolveStepSource(dir, { sandboxed: true }), 'events');
+  assert.equal(resolveStepSource(dir, { sandboxed: false }), 'log');
+});
+
+test('single-session host: an unreadable config at registration does not make runs status only (only a definite multi does)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-se-bad-'));
+  fs.mkdirSync(path.join(dir, '.zylos'));
+  const cfg = (v) => fs.writeFileSync(path.join(dir, '.zylos/config.json'), v);
+  cfg(JSON.stringify({ session_mode: 'single' }));
+  const a = createActivity({ config: { activity: { enabled: true } }, env: {}, homeDir: dir, zylosDir: dir, runsDir: path.join(dir, 'r') });
+  assert.equal(a.stepSource, 'log');
+  cfg('{being rewritten');
+  const r1 = a.registerRun({ orgId: ORG, conversationId: CONV, endpoint: CONV });
+  assert.equal(a.attribution.getRun(r1.runId).status_only, false);
+  cfg(JSON.stringify({ session_mode: 'multi' }));
+  const r2 = a.registerRun({ orgId: ORG, conversationId: CONV, endpoint: CONV });
+  assert.equal(a.attribution.getRun(r2.runId).status_only, true);
 });

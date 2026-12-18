@@ -70,6 +70,11 @@ test('every answer that is not a page of this group\'s events is a failure (fail
     [() => { throw Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }); }, 'timeout'],
     [() => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); }, 'timeout'],
   ];
+  // Core's refusal code is passed on: only API_NOT_ALLOWED (no grant) asks the owner for it.
+  for (const code of ['API_NOT_ALLOWED', 'CROSS_CHANNEL_FORBIDDEN']) {
+    const { read } = reader({ status: 403, body: { ok: false, error: { code, message: 'x' } } });
+    assert.deepEqual(await read(G, { level: 'plain' }), { ok: false, reason: 'forbidden', status: 403, code });
+  }
   for (const [answer, reason] of cases) {
     const { read } = reader(answer);
     const res = await read(G, { level: 'plain' });

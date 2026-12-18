@@ -33,6 +33,7 @@ import { createAttribution } from './attribution.js';
 import { createCollector, readRuntimeName } from './collector.js';
 import { createSessionEvents } from './session-events.js';
 import { sessionMode } from '../../market/zylos-mode.js';
+import { isSandboxed } from '../sandbox.js';
 import { createThrottledLogger } from './throttled-log.js';
 import TaskRegistry from '../task-registry.js';
 import { newRunId, formatMarker, readSpillHead } from './marker.js';
@@ -60,9 +61,13 @@ const HOT_TASKS = [ACTIVITY_TASKS.emit, ACTIVITY_TASKS.poll, ACTIVITY_TASKS.disc
 /**
  * Where steps come from (#497): 'events' (Core's per-session-group events) on a
  * multi-session host or when the mode cannot be read (fail closed), 'log'
- * (the runtime logs) on single-session 1.x and 0.9.x.
+ * (the runtime logs) on single-session 1.x and 0.9.x. In the sandbox the
+ * host's .zylos/config.json is not there (its absence would read as 0.9.x)
+ * and the runtime logs are not either: always 'events', read through the
+ * sandbox gateway, never the runtime logs.
  */
-export function resolveStepSource(zylosDir) {
+export function resolveStepSource(zylosDir, { sandboxed = isSandboxed() } = {}) {
+  if (sandboxed) return 'events';
   const mode = sessionMode(zylosDir);
   return mode === 'single' || mode === 'legacy' ? 'log' : 'events';
 }
@@ -560,7 +565,7 @@ export function createActivity({
         const runId = run.run_id;
         // Started single-session, the host is multi-session now: status only
         // until openmax restarts and takes the session-events source.
-        if (source === 'log' && resolveStepSource(zDir) !== 'log') {
+        if (source === 'log' && sessionMode(zDir) === 'multi') {
           run.status_only = true;
           throttle.warn('session_mode_changed', 'the host switched to multi-session mode; restart openmax to show progress steps');
         }
