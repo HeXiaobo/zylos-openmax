@@ -1335,6 +1335,7 @@ test('OPENM-1831 AC-14 stop all: the interrupted turn and the runs queued in the
   h.activity.emitter.tick();
   assert.equal(h.sent.length, n);
   assert.match(h.activity.statsLine(), /runs_closed=\{failed\/interrupted:4\}/);
+  assert.match(h.activity.statsLine(), /stop_all_notices=1 /, 'one notice (enqueue + its echoes)');
   h.activity.stop();
 });
 
@@ -1429,7 +1430,8 @@ test('OPENM-1831 the stop-all notice never touches a run that arrives after it, 
   const [a, b] = regs;
   h.clock.advance(200);
   // Idle Agent: the notice is a user input of its own; nothing is in flight.
-  h.append({ type: 'user', message: { role: 'user', content: STOP_NOTICE } });
+  const noticeRec = { type: 'user', message: { role: 'user', content: STOP_NOTICE }, uuid: 'u_notice', timestamp: new Date(h.clock.now()).toISOString() };
+  h.append(noticeRec);
   h.append({ type: 'system', subtype: 'turn_duration', durationMs: 100 });
   h.append(qop('enqueue', a.body));
   h.append(qop('dequeue'));
@@ -1437,8 +1439,8 @@ test('OPENM-1831 the stop-all notice never touches a run that arrives after it, 
   h.activity.pollNow();
   h.clock.advance(2100);
   h.activity.emitter.tick();
-  // The same notice logged again later (e.g. replayed) is not a new stop.
-  h.append(qop('remove', STOP_NOTICE, { reason: 'absorbed_mid_turn' }));
+  // The same notice record read again (replayed) is not a new stop.
+  h.append(noticeRec);
   h.append({ type: 'system', subtype: 'turn_duration', durationMs: 100 });
   h.append({ type: 'user', message: { role: 'user', content: b.body } });
   h.append({ type: 'system', subtype: 'turn_duration', durationMs: 100 });

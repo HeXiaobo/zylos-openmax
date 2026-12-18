@@ -71,15 +71,24 @@ export const CODEX_SQLITE_TIMEOUT_MS = 1_500;
 export const NO_REPLY_GRACE_MS = 120_000;
 /**
  * OPENM-1831 (AC-14): the platform's stop-all notice, as Core types it into the
- * stopped conversation's session after the Esc (cws-core stopall.go
- * stopNoticeTemplate; Chinese is sent today, the English copy is kept for
- * when the notice follows a locale). Core sends it for a stop all only, never
- * for a single-run stop. It is matched on an input's first characters
- * (INPUT_HEAD_CHARS), where it starts: "[系统提示] {stopper}在 {HH:MM（UTC）}停止了你…".
+ * stopped conversation's session after the Esc, for a stop all only (never a
+ * single-run stop). Copies matched:
+ *   - cws-core stopall.go stopNoticeTemplate (Chinese, sent today):
+ *     "[系统提示] {stopper}在 {HH:MM（UTC）}停止了你在这个会话里当前正在做的事。…"
+ *   - stopNoticeTemplateEN (kept for when the notice follows a locale):
+ *     "[System note] {stopper} stopped what you were doing in this conversation at {HH:MM (UTC)}. …"
+ *   - zylos-core's own default (used when the platform sends no notice):
+ *     "[System note] The user stopped your current work in this conversation at {HH:MM (±hh:mm)}. …"
+ * Matched on the notice's whole line (marker.stopAllNoticeOf), not on the
+ * input head, so a long stopper name cannot push the key phrase out of view.
  */
-export const STOP_ALL_NOTICE_RE = /^\[(?:系统提示\][^\n]*停止了你在这个会话里当前正在做的事|System note\][^\n]* stopped what you were doing in this conversation)/;
-// The same notice is logged several times (enqueue, then absorbed /
-// queued_command or a dequeued user input): only its first sighting acts.
+export const STOP_ALL_NOTICE_RE = /^\[(?:系统提示\] .+?在 .+?停止了你在这个会话里当前正在做的事|System note\] (?:.+? stopped what you were doing in this conversation at |The user stopped your current work in this conversation at ))/;
+// A notice is one line of at most 500 code points (Core's limit): a longer
+// line (UTF-16 units, with margin) is not one. Bounds the scan.
+export const STOP_ALL_NOTICE_MAX_CHARS = 1_100;
+// One notice is logged several times (enqueue, then absorbed + queued_command,
+// or a dequeued user input): those echoes of an enqueued notice act once; a
+// pending enqueue is matched with its echoes for at most this long.
 export const STOP_ALL_NOTICE_DEDUPE_MS = 10 * 60 * 1000;
 /**
  * A run closed on its delivered reply stays selectable for a later reply's

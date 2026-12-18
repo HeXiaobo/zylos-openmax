@@ -24,7 +24,9 @@
 
 import crypto from 'crypto';
 import fs from 'fs';
-import { RUN_ID_RE, INPUT_HEAD_CHARS, SPILL_READ_BYTES } from './constants.js';
+import {
+  RUN_ID_RE, INPUT_HEAD_CHARS, SPILL_READ_BYTES, STOP_ALL_NOTICE_RE, STOP_ALL_NOTICE_MAX_CHARS,
+} from './constants.js';
 
 const MARKER_RE = /^\[OM-RUN (r_[0-9a-f]{8})\] /;
 export const MARKER_LENGTH = 20;
@@ -185,8 +187,37 @@ export function splitInputSegments(content) {
     // Only a later message may start after separator whitespace; the first
     // keeps the strict character-0 anchor.
     const seg = i === 0 ? piece : piece.replace(/^\s+/, '');
-    return { head: seg.slice(0, INPUT_HEAD_CHARS), ctx: parseInputCtx(seg) };
+    const out = { head: seg.slice(0, INPUT_HEAD_CHARS), ctx: parseInputCtx(seg) };
+    const notice = stopAllNoticeOf(seg, { first: i === 0 });
+    if (notice) out.stopNotice = notice;
+    return out;
   });
+}
+
+/**
+ * The platform's stop-all notice (OPENM-1831, STOP_ALL_NOTICE_RE) a message of
+ * an input is, or null. Core types the notice as a prompt of its own: one
+ * line, no C4 envelope and no `reply via` line. It is accepted only where such
+ * a prompt can sit:
+ *   - first: at character 0 of the input (the runtime may have appended
+ *     other queued messages after its line);
+ *   - a later message of a merged input: the message is that one line and
+ *     nothing else. Text inside a C4 message body after a `reply via`-looking
+ *     line is a later segment that still runs to its own message's real
+ *     `reply via` line, so it is never taken for a notice.
+ * The line is read up to STOP_ALL_NOTICE_MAX_CHARS only.
+ *
+ * @returns {string|null} the notice line (trimmed)
+ */
+export function stopAllNoticeOf(text, { first = true } = {}) {
+  if (typeof text !== 'string' || !text.startsWith('[')) return null;
+  const window = text.slice(0, STOP_ALL_NOTICE_MAX_CHARS + 1);
+  const nl = window.search(/[\r\n]/);
+  if (nl < 0 && text.length > STOP_ALL_NOTICE_MAX_CHARS) return null;
+  const line = (nl < 0 ? window : window.slice(0, nl)).trim();
+  if (!first && text.trim() !== line) return null;
+  if (line.includes('---- reply via:') || !STOP_ALL_NOTICE_RE.test(line)) return null;
+  return line;
 }
 
 /**
