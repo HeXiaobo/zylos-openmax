@@ -1001,15 +1001,24 @@ export function createAttribution({
       return completeOnReply(runs.get(runId), 'claim');
     },
 
-    /** The turn's log stopped and another one took over: the runtime restarted. */
+    /**
+     * The turn's log stopped and another one took over: the runtime restarted.
+     * The running turn's owners end failed / runtime_restarted (a replied one
+     * done); a run whose turn already ended unanswered (waiting for its
+     * no-reply grace) can no longer be answered: failed / interrupted now.
+     * Runs not started yet keep their timers.
+     */
     noteRuntimeRestart() {
-      if (!turn) return;
       const ended = turn;
       turn = null;
-      for (const run of ended.owners) {
+      cutTurn = null;
+      for (const run of ended ? ended.owners : []) {
         if (!isOpen(run)) continue;
         if (run.state === 'replied') closeRun(run, 'done');
         else closeRun(run, 'failed', 'runtime_restarted');
+      }
+      for (const run of [...runs.values()]) {
+        if (run._awaitNoReply && unreplied(run)) closeRun(run, 'failed', 'interrupted');
       }
     },
 

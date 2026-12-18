@@ -362,6 +362,109 @@ test('OPENM-1831 stop-all notice: stops only runs of its own runtime log; a repl
   assert.equal(finishes.length, 3);
 });
 
+test('OPENM-1831 runtime restart: runs waiting for their no-reply grace end failed / interrupted now; the running turn keeps runtime_restarted', () => {
+  const { attr, mkRun, clock, finishes } = harness();
+  const a = mkRun('r_0000000a', CONV_A);
+  const b = mkRun('r_0000000b', CONV_A);
+  const c = mkRun('r_0000000c', CONV_B);
+  attr.handle(input('user', omBody(a)), { file: 'L1' });
+  attr.handle({ t: 'turn_end', at: 1 }, { file: 'L1' });         // a waits for its grace
+  attr.handle(input('user', omBody(b), 2), { file: 'L1' });       // b waits too (cut by c)
+  attr.handle(input('user', omBody(c), 3), { file: 'L1' });       // c runs
+  assert.equal(a._awaitNoReply, true);
+  assert.equal(b._awaitNoReply, true);
+  clock.advance(5_000);
+  attr.noteRuntimeRestart();
+  assert.deepEqual(finishes, [
+    ['r_0000000c', 'failed', 'runtime_restarted'],
+    ['r_0000000a', 'failed', 'interrupted'],
+    ['r_0000000b', 'failed', 'interrupted'],
+  ]);
+  assert.equal(attr.turn, null);
+  clock.advance(200_000);
+  attr.tick();
+  assert.equal(finishes.length, 3, 'no later done / no_reply');
+
+  // No running turn: the waiting runs still end at once.
+  const h = harness();
+  const d = h.mkRun('r_0000000d', CONV_A);
+  h.attr.handle(input('user', omBody(d)), { file: 'L1' });
+  h.attr.handle({ t: 'turn_end', at: 1 }, { file: 'L1' });
+  h.attr.noteRuntimeRestart();
+  assert.deepEqual(h.finishes, [['r_0000000d', 'failed', 'interrupted']]);
+});
+
+test('OPENM-1831 runtime restart: replied runs end done; runs not started yet keep their timers', () => {
+  const { attr, mkRun, clock, finishes } = harness();
+  const a = mkRun('r_0000000a', CONV_A);
+  const b = mkRun('r_0000000b', CONV_A);
+  const q = mkRun('r_0000000f', CONV_B);                          // delivered, queued in the runtime
+  const n = mkRun('r_00000010', CONV_B);                          // delivered, never seen in the log
+  attr.handle(input('user', omBody(a)), { file: 'L1' });
+  attr.handle(input('enqueue', omBody(q), 1), { file: 'L1' });
+  attr.handle(input('user', omBody(b), 2), { file: 'L1' });       // a cut: waits for its grace
+  attr.noteReplyClaim(b.run_id);                                  // b answered, its turn still runs
+  attr.noteRuntimeRestart();
+  assert.deepEqual(finishes, [['r_0000000b', 'done', null], ['r_0000000a', 'failed', 'interrupted']]);
+  assert.equal(q.state, 'queued');
+  assert.equal(n.state, 'queued');
+  // A run replied while waiting for its grace closed done on the reply, before the restart.
+  const h = harness();
+  const c = h.mkRun('r_0000000c', CONV_A);
+  h.attr.handle(input('user', omBody(c)), { file: 'L1' });
+  h.attr.handle({ t: 'turn_end', at: 1 }, { file: 'L1' });
+  h.attr.noteReplyClaim(c.run_id);
+  h.attr.noteRuntimeRestart();
+  assert.deepEqual(h.finishes, [['r_0000000c', 'done', null]]);
+  // The not-started runs still end by their own no-start timer, not the restart.
+  clock.advance(5 * 60 * 1000);
+  attr.tick();
+  assert.deepEqual(finishes.slice(2), [['r_0000000f', 'done', 'no_reply'], ['r_00000010', 'done', 'no_reply']]);
+});
+
+test('OPENM-1831 three long tasks in a row → stop all → restart: all three end interrupted, none done / no_reply', () => {
+  // The stop-all notice queued while the last turn runs, then Claude's interrupt marker;
+  // or the marker first and the notice as the next prompt.
+  for (const order of ['notice_first', 'marker_first']) {
+    const { attr, mkRun, clock, finishes } = harness();
+    const [a, b, c] = ['r_0000000a', 'r_0000000b', 'r_0000000c'].map((id) => mkRun(id, CONV_A));
+    attr.handle(input('user', omBody(a)), { file: 'L1' });
+    attr.handle(toolStart('t1', 'Bash', { command: 'sleep 600' }, 1), { file: 'L1' });
+    attr.handle(input('user', omBody(b), 2), { file: 'L1' });
+    attr.handle(toolStart('t2', 'Bash', { command: 'sleep 600' }, 3), { file: 'L1' });
+    attr.handle(input('user', omBody(c), 4), { file: 'L1' });
+    attr.handle(toolStart('t3', 'Bash', { command: 'sleep 600' }, 5), { file: 'L1' });
+    assert.deepEqual(finishes, [], order);
+    if (order === 'notice_first') {
+      attr.handle(input('enqueue', NOTICE_ZH, 6), { file: 'L1' });
+      attr.handle(input('user', '[Request interrupted by user for tool use]', 7), { file: 'L1' });
+    } else {
+      attr.handle(input('user', '[Request interrupted by user for tool use]', 6), { file: 'L1' });
+      attr.handle(input('user', NOTICE_ZH, 7), { file: 'L1' });
+    }
+    // Every card is stopped at the stop, before the restart.
+    assert.deepEqual(finishes.map((f) => f.join('/')).sort(),
+      ['r_0000000a/failed/interrupted', 'r_0000000b/failed/interrupted', 'r_0000000c/failed/interrupted'], order);
+    clock.advance(5_000);
+    attr.noteRuntimeRestart();
+    clock.advance(200_000);
+    attr.tick();
+    assert.equal(finishes.length, 3, `${order}: nothing more after the restart`);
+    assert.ok(finishes.every(([, s, r]) => s === 'failed' && r === 'interrupted'), order);
+  }
+  // No notice reached the log at all: the restart still ends the waiting runs interrupted.
+  const { attr, mkRun, clock, finishes } = harness();
+  const [a, b, c] = ['r_0000000a', 'r_0000000b', 'r_0000000c'].map((id) => mkRun(id, CONV_A));
+  for (const [i, r] of [a, b, c].entries()) attr.handle(input('user', omBody(r), i), { file: 'L1' });
+  attr.handle({ t: 'turn_end', at: 3 }, { file: 'L1' });
+  clock.advance(5_000);
+  attr.noteRuntimeRestart();
+  clock.advance(200_000);
+  attr.tick();
+  assert.deepEqual(finishes.map((f) => f.join('/')),
+    ['r_0000000a/failed/interrupted', 'r_0000000b/failed/interrupted', 'r_0000000c/failed/interrupted']);
+});
+
 test('OPENM-1108: a run left open by a plugin restart closes done (no reason), its open tool steps ended ok', () => {
   const { attr, mkRun, finishes } = harness();
   const a = mkRun('r_0000000a', CONV_A);
