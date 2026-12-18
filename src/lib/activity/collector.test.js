@@ -218,3 +218,34 @@ test('runtime restart, waiting runs: a log born after the waiting log\'s last wr
   col.poll();
   assert.deepEqual(restarts, [[L, { turn: false }]]);
 });
+
+test('runtime restart, waiting runs: no birth time reported (0) gives no restart signal', async () => {
+  const times = new Map();
+  const T = Date.now();
+  const fsImpl = { ...fs, statSync: (p) => Object.assign(fs.statSync(p), times.get(p) || {}) };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'om-col-'));
+  const zylos = path.join(home, 'zylos');
+  fs.mkdirSync(zylos, { recursive: true });
+  const dir = path.join(home, '.claude/projects', encodeProjectDir(fs.realpathSync(zylos)));
+  fs.mkdirSync(dir, { recursive: true });
+  const L = path.join(dir, 'aaaaaaaa-2222-3333-4444-555555555555.jsonl');
+  const N = path.join(dir, 'bbbbbbbb-2222-3333-4444-555555555555.jsonl');
+  fs.writeFileSync(L, '{}\n');
+  const restarts = [];
+  const attribution = {
+    turn: null,
+    openRuns: () => [{ created_at: Date.now() - 1000 }],
+    handle() {},
+    waitingLogs: () => new Set([L]),
+    noteRuntimeRestart: (...a) => restarts.push(a),
+  };
+  const col = createCollector({ homeDir: home, zylosDir: zylos, attribution, stats: { parse_errors: 0, parse_unknown_shape: 0 }, fsImpl });
+  times.set(L, { birthtimeMs: 0, mtimeMs: T - 60_000 });                    // went quiet a minute ago
+  await col.discover();
+  col.poll();
+  fs.writeFileSync(N, '{}\n');
+  times.set(N, { birthtimeMs: 0, mtimeMs: T });                             // a newer log, no birth time
+  await col.discover();
+  col.poll();
+  assert.deepEqual(restarts, [], 'a new log with no birth time is no restart signal');
+});

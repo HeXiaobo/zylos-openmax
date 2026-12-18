@@ -1469,13 +1469,29 @@ test('OPENM-1831 the stop-all notice never touches a run that arrives after it, 
 const SID_NEW = '99999999-2222-3333-4444-555555555555';
 const SID_OTHER = '88888888-2222-3333-4444-555555555555';
 /** The log's last write was `ms` ago (the old runtime went quiet before the new log appeared). */
+/**
+ * The restart tests below need real file birth times (statx). Where the file system or kernel reports none, or
+ * the runtime substitutes the change time, they are skipped; collector.test.js covers the rule with stubbed times.
+ */
+const NO_BIRTH_TIME = (() => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'om-birth-'));
+  const f = path.join(d, 'probe');
+  fs.writeFileSync(f, 'x');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);   // past the fs clock tick
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(f, old, old);
+  const st = fs.statSync(f);
+  fs.rmSync(d, { recursive: true, force: true });
+  // A real birth time predates the change time the utimes call just set; a substituted one equals it.
+  return !(st.birthtimeMs > 0 && st.birthtimeMs < st.ctimeMs) && 'no file birth time on this host';
+})();
 const quietSince = (file, ms) => {
   const at = new Date(Date.now() - ms);
   fs.utimesSync(file, at, at);
 };
 const framesOf = (h, reg) => h.sent.filter((f) => f.payload.run_id === reg.runId).length;
 
-test('OPENM-1831 runtime restart, no turn running: a run waiting for its no-reply grace ends failed / interrupted at once, never done / no_reply', async () => {
+test('OPENM-1831 runtime restart, no turn running: a run waiting for its no-reply grace ends failed / interrupted at once, never done / no_reply', { skip: NO_BIRTH_TIME }, async () => {
   const h = setup();
   const [a] = await groupRuns(h, ['故宫']);
   h.clock.advance(200);
@@ -1507,7 +1523,7 @@ test('OPENM-1831 runtime restart, no turn running: a run waiting for its no-repl
   h.activity.stop();
 });
 
-test('OPENM-1831 runtime restart with a running turn and a waiting run: the waiting run ends interrupted before its grace, the turn runtime_restarted', async () => {
+test('OPENM-1831 runtime restart with a running turn and a waiting run: the waiting run ends interrupted before its grace, the turn runtime_restarted', { skip: NO_BIRTH_TIME }, async () => {
   const h = setup();
   const [a, b] = await groupRuns(h, ['故宫', '长城']);
   h.clock.advance(200);
@@ -1541,7 +1557,7 @@ test('OPENM-1831 runtime restart with a running turn and a waiting run: the wait
   h.activity.stop();
 });
 
-test('OPENM-1831 runtime restart: another session\'s log is no restart; a new log ends only the quiet log\'s waiting runs', async () => {
+test('OPENM-1831 runtime restart: another session\'s log is no restart; a new log ends only the quiet log\'s waiting runs', { skip: NO_BIRTH_TIME }, async () => {
   // (1) A log that existed before the waiting run's last write keeps growing: the no-reply rule stands.
   {
     const h = setup();
