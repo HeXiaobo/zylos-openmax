@@ -190,8 +190,8 @@ export function persistKeyToConfigSection(section) {
 
 /**
  * @returns {{
- *   get: (port: number, pathname: string, opts?: {readBody?: boolean}) => Promise<object|null>,
- *   request: (port: number, method: string, pathname: string, opts?: {body?: object, readBody?: boolean}) => Promise<object|null>,
+ *   get: (port: number, pathname: string, opts?: {readBody?: boolean, timeoutMs?: number}) => Promise<object|null>,
+ *   request: (port: number, method: string, pathname: string, opts?: {body?: object, readBody?: boolean, timeoutMs?: number}) => Promise<object|null>,
  *   isQuiet: () => boolean,
  * }}
  *   `get` resolves to the Response (or, with `readBody`, a Response-like
@@ -199,6 +199,9 @@ export function persistKeyToConfigSection(section) {
  *   when no token can be had this read (transient exchange failure, or the
  *   unrecoverable auth state that has already warned). Network errors and
  *   timeouts throw. `isQuiet` is true after that unrecoverable auth state.
+ *   `timeoutMs` replaces the client's deadline (`fetchTimeoutMs`) for that one
+ *   call only (the request itself, not the token exchange); with `readBody`
+ *   or on the socket it covers the body too.
  */
 export function createDashboardClient({
   log,
@@ -231,9 +234,9 @@ export function createDashboardClient({
   // With `readBody`, the body is read inside the same deadline and returned
   // as a Response-like `{ok, status, json}`; otherwise only the response
   // headers are bounded, as before.
-  async function fetchWithTimeout(url, opts = {}, { readBody = false } = {}) {
+  async function fetchWithTimeout(url, opts = {}, { readBody = false, timeoutMs = fetchTimeoutMs } = {}) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), fetchTimeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(url, { ...opts, signal: controller.signal });
       if (!readBody) return res;
@@ -351,15 +354,15 @@ export function createDashboardClient({
    * had this read (transient exchange failure, or the unrecoverable auth state
    * that has already warned). Network errors and timeouts throw.
    */
-  async function dashboardGet(port, pathname, { readBody = false } = {}) {
-    return dashboardRequest(port, 'GET', pathname, { readBody });
+  async function dashboardGet(port, pathname, { readBody = false, timeoutMs = fetchTimeoutMs } = {}) {
+    return dashboardRequest(port, 'GET', pathname, { readBody, timeoutMs });
   }
 
   /**
    * `get` for any method; `body` is sent as JSON. Same token handling: a 401
    * re-exchanges (or provisions) once and retries once.
    */
-  async function dashboardRequest(port, method, pathname, { body, readBody = false } = {}) {
+  async function dashboardRequest(port, method, pathname, { body, readBody = false, timeoutMs = fetchTimeoutMs } = {}) {
     const init = method === 'GET' ? {} : {
       method,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -368,7 +371,7 @@ export function createDashboardClient({
     if (sandboxed) {
       return fetchWithTimeout(`http://127.0.0.1:${SANDBOX_DASHBOARD_PORT}${pathname}`, {
         ...init, redirect: 'error', ...(body === undefined ? {} : { headers: jsonHeaders }),
-      }, { readBody });
+      }, { readBody, timeoutMs });
     }
     const groupRequest = keyName === 'openmax-groups';
     const scheduleRequest = /^\/api\/schedules(?:[/?]|$)/.test(pathname);
@@ -376,7 +379,7 @@ export function createDashboardClient({
     if (useSocket()) {
       if (groupRequest ? dashboardSocket.canLaunchGroups() : !scheduleRequest || dashboardSocket.canReadSchedules()) {
         const peerFallbackKind = groupRequest ? 'groups' : scheduleRequest ? 'schedules' : undefined;
-        const response = await dashboardSocket.request(method, pathname, init.body, fetchTimeoutMs,
+        const response = await dashboardSocket.request(method, pathname, init.body, timeoutMs,
           peerFallbackKind);
         if (response) return response;
       }
@@ -385,7 +388,7 @@ export function createDashboardClient({
     const get = (token) => fetchWithTimeout(`http://127.0.0.1:${port}${pathname}`, {
       ...init,
       headers: { ...jsonHeaders, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    }, { readBody });
+    }, { readBody, timeoutMs });
     let token = null;
     if (apiKey) {
       token = await getToken(port);
