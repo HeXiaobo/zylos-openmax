@@ -130,3 +130,14 @@ test('redacts the value of a name/value pair whose name is a secret (env / heade
   assert.equal(out.env[1].value, 'h');
   assert.equal(out.headers[0].value, '[REDACTED]');
 });
+
+test('exact names also match after camelCase normalization (webhookUrl, presignedUrl, signedParams)', () => {
+  const out = redactSecrets({ webhookUrl: 'https://h/w/s', presignedUrl: 'https://r2/x', signedParams: { sign: 's' }, newPresignedUrl: 'https://r2/y' });
+  for (const k of ['webhookUrl', 'presignedUrl', 'signedParams', 'newPresignedUrl']) assert.equal(out[k], '[REDACTED]', k);
+});
+
+test('name/value pairs: `val` is redacted too, and a non-secret pair keeps both', () => {
+  const out = redactSecrets([{ name: 'api_token', val: 't' }, { key: 'region', val: 'sg' }]);
+  assert.equal(out[0].val, '[REDACTED]');
+  assert.equal(out[1].val, 'sg');
+});

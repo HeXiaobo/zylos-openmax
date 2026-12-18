@@ -3,8 +3,18 @@
  *
  * token.js and client.js both log request/response bodies for debugging
  * (gated by COCO_RPC_LOG). Those bodies carry access_token/refresh_token
- * values on the auth endpoints — this strips known-sensitive field names
- * before anything is serialized to a log line, regardless of nesting depth.
+ * values on the auth endpoints — this strips sensitive field values, judged
+ * by the field NAME (exact names, name-shape rules, name/value pairs), at any
+ * nesting depth, before anything is serialized to a log line.
+ *
+ * Limits — it never scans VALUES. Not redacted: a password inside a string
+ * under a non-secret name (a DSN in `args` / `url`, a `K=V` string), names
+ * the rules do not know (`DB_PASS`, a bare `*_KEY`, `EncodingAESKey`), and
+ * name/value pairs spelled `Name` / `Value`. So any route whose body can carry
+ * such values (connection Acquire, channel credential pull, conn.shops,
+ * computer-remote, signing, task inventory) must pass `sensitiveBody` to
+ * client.js so the body is never logged at all; this module is only the
+ * backstop for the other routes.
  *
  * No dependencies (leaf module) so token.js can use it without creating the
  * circular import it explicitly avoids with client.js.

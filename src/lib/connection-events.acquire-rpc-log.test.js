@@ -57,9 +57,13 @@ test('Acquire through the real client.js: token, sign_* url_placeholders (and th
       sign_shop: SECRETS.sign_shop, sign_partner: SECRETS.sign_partner,
     },
   };
-  globalThis.fetch = async () => ({ status: 200, ok: true, async text() { return JSON.stringify({ data: credential, request_id: 'r-1', server_time: 'now' }); } });
+  const inits = [];
+  globalThis.fetch = async (_url, init) => { inits.push(init); return { status: 200, ok: true, async text() { return JSON.stringify({ data: credential, request_id: 'r-1', server_time: 'now' }); } }; };
 
   const got = await acquireCredential('org-1', 'conn-1');
+  // A credential answer is never followed through a redirect (cws-core's
+  // /credential route is a plain JSON handler; a 3xx means something is wrong).
+  assert.equal(inits[0].redirect, 'error');
   assert.equal(got.url_placeholders.sign_shop, SECRETS.sign_shop, 'the caller still gets the real values');
   assert.equal(got.access_token, SECRETS.access_token);
 
