@@ -1468,7 +1468,6 @@ test('OPENM-1831 the stop-all notice never touches a run that arrives after it, 
 
 const SID_NEW = '99999999-2222-3333-4444-555555555555';
 const SID_OTHER = '88888888-2222-3333-4444-555555555555';
-/** The log's last write was `ms` ago (the old runtime went quiet before the new log appeared). */
 /**
  * The restart tests below need real file birth times (statx). Where the file system or kernel reports none, or
  * the runtime substitutes the change time, they are skipped; collector.test.js covers the rule with stubbed times.
@@ -1485,6 +1484,7 @@ const NO_BIRTH_TIME = (() => {
   // A real birth time predates the change time the utimes call just set; a substituted one equals it.
   return !(st.birthtimeMs > 0 && st.birthtimeMs < st.ctimeMs) && 'no file birth time on this host';
 })();
+/** The log's last write was `ms` ago (the old runtime went quiet before the new log appeared). */
 const quietSince = (file, ms) => {
   const at = new Date(Date.now() - ms);
   fs.utimesSync(file, at, at);

@@ -240,7 +240,7 @@ test('runtime restart, waiting runs: no birth time reported (0) gives no restart
     noteRuntimeRestart: (...a) => restarts.push(a),
   };
   const col = createCollector({ homeDir: home, zylosDir: zylos, attribution, stats: { parse_errors: 0, parse_unknown_shape: 0 }, fsImpl });
-  times.set(L, { birthtimeMs: 0, mtimeMs: T - 60_000 });                    // went quiet a minute ago
+  times.set(L, { birthtimeMs: 0, mtimeMs: T - 3_000 });                     // went quiet 3 s ago (inside discovery)
   await col.discover();
   col.poll();
   fs.writeFileSync(N, '{}\n');
