@@ -63,12 +63,19 @@ function isSensitiveKey(k) {
   return SENSITIVE_KEYS.has(norm) || PASSWORD_WORD.test(norm) || SECRET_SUFFIX.test(norm);
 }
 
+// A name/value pair object ({ name: 'DB_PASSWORD', value: '…' } — k8s-style
+// env lists, header arrays) carries its secret under `value`: judge the pair
+// by its `name` / `key`.
+const PAIR_VALUE_KEYS = ['value', 'val'];
+
 export function redactSecrets(value) {
   if (Array.isArray(value)) return value.map(redactSecrets);
   if (value && typeof value === 'object') {
+    const pairName = typeof value.name === 'string' ? value.name : (typeof value.key === 'string' ? value.key : null);
+    const pairSecret = pairName !== null && isSensitiveKey(pairName);
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = isSensitiveKey(k) ? '[REDACTED]' : redactSecrets(v);
+      out[k] = isSensitiveKey(k) || (pairSecret && PAIR_VALUE_KEYS.includes(k)) ? '[REDACTED]' : redactSecrets(v);
     }
     return out;
   }

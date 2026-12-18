@@ -122,3 +122,11 @@ test('redacts request signatures: sign, signature, signed_params and any sign_* 
   assert.equal(out.signing_scheme, 'kept');
   assert.equal(out.design, 'kept');
 });
+
+test('redacts the value of a name/value pair whose name is a secret (env / header arrays)', () => {
+  const out = redactSecrets({ env: [{ name: 'DB_PASSWORD', value: 'p@ss' }, { name: 'DB_HOST', value: 'h' }], headers: [{ key: 'Authorization', value: 'Bearer x' }] });
+  assert.equal(out.env[0].value, '[REDACTED]');
+  assert.equal(out.env[0].name, 'DB_PASSWORD');
+  assert.equal(out.env[1].value, 'h');
+  assert.equal(out.headers[0].value, '[REDACTED]');
+});
