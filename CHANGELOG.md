@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.44.0] - 2026-12-19
+
+### Summary
+
+- **Multi-quote messages: every quote and note reaches the Agent (#457).**
+- **Plain-text and `[STRUCTURED]` sends attach the mention of an `@name` in the text (#496).**
+- **Choice cards send `askedOf` as `choice.asked_of` (#483).** Release only after the server side that stores the field is deployed.
+- **KB: page writes always carry a base revision; per-block HTML page edits with `kb.page_html_blocks` / `kb.page_html_edit` (#494, wsb#1050); page format chosen by purpose (#505, wsb#996 / OPENM-1760).**
+- **Skills: decline several picked skills in one call, and unknown names are refused (#495, #501; OPENM-1903 / OPENM-1933).**
+- **Activity: Claude Code Esc-interrupted runs end as interrupted (#499), and a stop all ends every card it stopped as interrupted (#504; OPENM-1831).**
+- **Connectors: large integer IDs stay exact and non-MIME JSON content-types are decoded as JSON (#498); the write-confirmation card requires `lang` (#493).**
+- **Market: a new session is requested at once after an expert removal on Core 0.9.x (#492).**
+- **Logs: credential answers and connector-named secrets stay out of `[rpc]` logs (#502).**
+
 ### Added
 
 - **A quick-reply (choice) card sends `askedOf` to the server.** `[CARD]` and `comm.ask_card` / `comm.ask` (choice) now put `askedOf` on the request as `choice.asked_of`, always a list, so the platform can list the card for the members it waits on. Only member ids (UUIDs) are sent, lowercased; any other value is dropped from the request with a warning, and the card still goes out (the local pending record stores member ids lowercased as well, so an answer from the person asked matches even when the Agent wrote the id in uppercase; other values are kept as written). It is not sent in a DM; when the conversation type cannot be read in time it is sent. A server that does not know the field answers 422 with an error located at `body.choice.asked_of`; the card is then sent once more without it (same `client_msg_id`). Any other 422 is not retried. Forms and display cards are unchanged. Release only after the server side that stores the field is deployed.
