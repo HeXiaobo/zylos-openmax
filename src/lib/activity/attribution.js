@@ -98,18 +98,49 @@
  * outstanding, so only when none is left does the next reply select the run;
  * the queue moves on. No later reply → done after the no-reply
  * grace, without no_reply (the merged reply may well have answered it).
+ *
+ * Stops and restarts (OPENM-1831):
+ *   - Claude Code's interrupt marker ("[Request interrupted by user…]") ends
+ *     the running turn interrupted: its unanswered owners end failed /
+ *     interrupted. With no turn running, it ends the runs of the turn a
+ *     dequeue / user input just cut short (Claude Code logs the dequeues of
+ *     queued prompts before the marker), only when the marker is in that
+ *     turn's own runtime log and no new turn has started.
+ *   - The platform's stop-all notice (marker.stopAllNoticeOf: a prompt of its
+ *     own, at the start of an input or as a whole later message of a merged
+ *     input, never inside a C4 message body) stops every unanswered run of
+ *     the same runtime log in flight at that moment: a run in its no-reply
+ *     grace ends failed / interrupted at once; an owner of the running turn,
+ *     or a run in the runtime's own queue, ends failed / interrupted when its
+ *     turn ends unanswered. Continuations, replied runs and runs that arrive
+ *     later are not touched. One notice acts once: an enqueue and its echoes
+ *     (absorbed / queued_command, or the dequeued user input) are one sighting,
+ *     a record read twice is ignored; any other sighting is a new stop, even
+ *     with the same text (one accepted limit: see noteStopAll).
+ *   - A runtime restart, detected by the collector per runtime log
+ *     (collector.checkRuntimeRestart, a heuristic): (a) the running turn's
+ *     log silent RUNTIME_RESTART_IDLE_MS while another log grew later → the
+ *     turn's unanswered owners end failed / runtime_restarted (a replied one
+ *     done) and that log's runs in their no-reply grace failed / interrupted;
+ *     (b) a log created after the last write of a log whose runs wait for
+ *     their no-reply grace → those runs end failed / interrupted at once, a
+ *     turn running in that log keeps rule (a). Runs of other logs and runs not
+ *     started yet keep their timers. A new session of another conversation in
+ *     the same project directory looks like (b) as well.
  */
 
 import { classifyTool } from './classify.js';
 import { isVisibleTool, thinkingBody } from './present.js';
 import { startDetail, endDetail } from './tool-detail.js';
 import { normalizeDetail } from './detail.js';
-import { resolveMarkedRun, normEndpoint, parseMarker, sourceMessageIdFromSpillHead, endpointSourceMessageId } from './marker.js';
+import {
+  resolveMarkedRun, normEndpoint, parseMarker, sourceMessageIdFromSpillHead, endpointSourceMessageId, stopAllNoticeOf,
+} from './marker.js';
 import { parseEndpoint } from '../message.js';
 import { CLAUDE_INTERRUPT_RE } from './adapters/claude-jsonl.js';
 import {
   NO_REPLY_GRACE_MS, ACTIVE_IDLE_TIMEOUT_MS, QUEUED_NO_START_TIMEOUT_MS, REPLY_REF_WINDOW_MS,
-  MAX_CONTINUATIONS_PER_TURN, CONTINUATION_HOLD_MS,
+  MAX_CONTINUATIONS_PER_TURN, CONTINUATION_HOLD_MS, STOP_ALL_NOTICE_DEDUPE_MS,
 } from './constants.js';
 
 const MAX_RUN_EVENTS = 2000;
@@ -136,6 +167,15 @@ function foreignItem(seg) {
 }
 /** The turn's opening input was never seen (collector joined mid-turn). */
 const unknownItem = () => ({ foreign: true, reply: null, spill: null, answered: false });
+
+/**
+ * The stop-all notice line of an input (it, or one of its merged messages:
+ * marker.stopAllNoticeOf, on the adapter's segments), or null.
+ */
+function stopAllNotice(input) {
+  if (Array.isArray(input.segments)) return input.segments.find((s) => s?.stopNotice)?.stopNotice || null;
+  return stopAllNoticeOf(input.head);
+}
 
 export function createAttribution({
   now = Date.now,
@@ -182,6 +222,22 @@ export function createAttribution({
    */
   const sendCalls = new Map();
   let turn = null;
+  /**
+   * OPENM-1831: the turn the last runtime input cut short (a dequeue / user
+   * input ended it, not its own turn_end), while no new turn has started.
+   * Claude Code that is stopped (Esc) with prompts queued logs the dequeues
+   * of those prompts BEFORE its「[Request interrupted by user]」record, so the
+   * interrupt marker finds no turn: it belongs to this one.
+   */
+  let cutTurn = null;
+  // OPENM-1831: stop-all notice records already handled (record identity →
+  // when), so a record read twice acts once; and the enqueued notices whose
+  // echoes (absorbed / queued_command, or the dequeued user input) are still
+  // to come, so those echoes do not reach runs that started after the stop.
+  // A notice not matched to a pending enqueue is a new stop, even with the
+  // same text (Core's notice carries the minute only).
+  const stopNoticeRecords = new Map();
+  let stopNoticesPending = [];
   // Arrival order of merged-in foreign messages (the queue reorders them).
   let itemSeq = 0;
   const newForeignItem = (seg) => {
@@ -351,7 +407,7 @@ export function createAttribution({
     onRunClosed(run);
   }
 
-  function endTurn({ interrupted = false } = {}) {
+  function endTurn({ interrupted = false, cut = false } = {}) {
     if (!turn) return;
     const t = now();
     const ended = turn;
@@ -359,7 +415,8 @@ export function createAttribution({
     for (const run of ended.owners) {
       if (!isOpen(run)) continue;
       if (run.state === 'replied') closeRun(run, 'done');
-      else if (interrupted) closeRun(run, 'failed', 'interrupted');
+      // A stop all reached the run while it ran (noteStopAll): stopped too.
+      else if (interrupted || run._stopped) closeRun(run, 'failed', 'interrupted');
       // A continuation nobody answered (e.g. memory work after the reply): its
       // parent was answered — done, no no-reply grace. Still held (never shown
       // live): dropped without a frame, so no orphan card sits above the reply.
@@ -367,6 +424,7 @@ export function createAttribution({
       else {
         run.turn_ended_at = t;
         run._awaitNoReply = true;
+        run._waitFile = ended.file || null;   // the log a runtime restart is detected on
         run.focus = false;
         emitter.setState(run, 'thinking');
         persist(run);
@@ -377,6 +435,7 @@ export function createAttribution({
     for (const run of runs.values()) {
       if (run.state === 'replied' && !ended.owners.includes(run)) closeRun(run, 'done');
     }
+    cutTurn = cut && !interrupted ? { owners: ended.owners.filter((r) => r._awaitNoReply), file: ended.file } : null;
     for (const [id, c] of calls) if (ended.owners.some((r) => r.run_id === c.runId)) calls.delete(id);
     sendCalls.clear();
     // Runs closed on their reply stay listed for later replies' reference
@@ -389,7 +448,83 @@ export function createAttribution({
     }
   }
 
+  /**
+   * Claude Code's interrupt marker (OPENM-1831): the running turn ends
+   * interrupted; with no turn, the runs of the turn a dequeue just cut short
+   * (still waiting for their no-reply grace) do, when the marker is in that
+   * turn's own runtime log.
+   */
+  function interruptTurn(file) {
+    if (turn) endTurn({ interrupted: true });
+    else if (cutTurn && (!file || !cutTurn.file || cutTurn.file === file)) {
+      for (const run of cutTurn.owners) if (run._awaitNoReply && unreplied(run)) closeRun(run, 'failed', 'interrupted');
+      cutTurn = null;
+    }
+  }
+
+  /**
+   * The platform's stop-all notice reached this runtime log (OPENM-1831,
+   * AC-14). Core sends it only for a stop all, after the Esc, into the stopped
+   * conversation's session. Every unanswered run of that log still in flight
+   * at this moment is stopped: one waiting for its no-reply grace ends
+   * failed / interrupted now; an owner of the running turn, or one still in
+   * the runtime's own queue (the Esc does not cancel those: Claude Code runs
+   * them right after it), ends failed / interrupted when its turn ends
+   * unanswered. A reply still ends it done. Runs that arrive after the stop are
+   * not touched: only the first sighting of a notice acts. Sightings of one
+   * notice: an enqueue, then its echoes — absorbed and/or queued_command (the
+   * runtime took it mid-turn), or a user input (dequeued) — matched to the
+   * oldest pending enqueue of the same log and text that has not had that
+   * echo yet (within STOP_ALL_NOTICE_DEDUPE_MS). Any other sighting (a user
+   * input with nothing pending, Codex's inputs, a second enqueue) is a new
+   * notice and acts, even in the same minute. The same record seen again
+   * (same key / time / form) is ignored.
+   *
+   * Known limit (accepted): the log links no echo to its enqueue (no shared
+   * id; the text carries the minute only), so an echo is matched by log and
+   * text. If an enqueued notice never gets its echo (the runtime dropped it)
+   * and a second stop all with the same text then reaches this log as a plain
+   * user input (an idle runtime), that input is taken for the first notice's
+   * echo and does not act: in practice only within the same minute, since
+   * the text changes with it. Its runs then end by the no-reply rule. Binding
+   * on Claude Code's `promptSource: "queued"` of a dequeued input would avoid
+   * this, but it is not on every Claude Code version, and without it every
+   * dequeued echo would act again and stop runs that arrived after the stop.
+   */
+  function noteStopAll(text, file, input) {
+    const t = now();
+    for (const [k, at] of stopNoticeRecords) if (t - at >= STOP_ALL_NOTICE_DEDUPE_MS) stopNoticeRecords.delete(k);
+    stopNoticesPending = stopNoticesPending.filter((p) => t - p.at < STOP_ALL_NOTICE_DEDUPE_MS);
+    const record = [file || '', input.key ?? '', input.at ?? '', input.form, text].join('\u0000');
+    if (stopNoticeRecords.has(record)) return;
+    stopNoticeRecords.set(record, t);
+    const log = file || '';
+    if (input.form === 'enqueue') {
+      stopNoticesPending.push({ log, text, at: t, echoes: new Set() });
+    } else {
+      const echo = stopNoticesPending.find((p) => p.log === log && p.text === text && !p.echoes.has(input.form)
+        && !p.echoes.has('user') && (input.form !== 'user' || p.echoes.size === 0));
+      if (echo) {
+        echo.echoes.add(input.form);
+        return;
+      }
+    }
+    stats.stop_all_notices = (stats.stop_all_notices || 0) + 1;
+    const ofLog = (run) => !file || (typeof run.turn_id === 'string' && run.turn_id.startsWith(`${file}:`));
+    for (const run of [...runs.values()]) {
+      if (!unreplied(run) || run.continues) continue;
+      if (run._awaitNoReply) {
+        if (ofLog(run)) closeRun(run, 'failed', 'interrupted');
+      } else if (turn && turn.owners.includes(run)) {
+        if (!file || turn.file === file) run._stopped = true;
+      } else if ((run.state === 'queued' || run.state === 'created') && run._queuedFile && run._queuedFile === file) {
+        run._stopped = true;
+      }
+    }
+  }
+
   function newTurn(foreign, file) {
+    cutTurn = null;
     turn = {
       id: `${file || 'log'}:${now()}`, owners: [], queue: [], foreign, focus: null, sticky: null, blocked: false, file,
       lastAnswered: null, continuations: 0,
@@ -937,16 +1072,36 @@ export function createAttribution({
       return completeOnReply(runs.get(runId), 'claim');
     },
 
-    /** The turn's log stopped and another one took over: the runtime restarted. */
-    noteRuntimeRestart() {
-      if (!turn) return;
-      const ended = turn;
-      turn = null;
-      for (const run of ended.owners) {
-        if (!isOpen(run)) continue;
-        if (run.state === 'replied') closeRun(run, 'done');
-        else closeRun(run, 'failed', 'runtime_restarted');
+    /**
+     * The runtime of `file` restarted (collector.checkRuntimeRestart). The
+     * running turn of that log (unless `turn: false`) ends: its owners
+     * failed / runtime_restarted (a replied one done). A run of that log whose
+     * turn already ended unanswered (waiting for its no-reply grace) can no
+     * longer be answered: failed / interrupted now. Runs of other logs and runs
+     * not started yet are not touched. No `file`: every log (tests).
+     */
+    noteRuntimeRestart(file = null, { turn: withTurn = true } = {}) {
+      const ofLog = (f) => !file || f === file;
+      if (cutTurn && ofLog(cutTurn.file)) cutTurn = null;
+      if (withTurn && turn && ofLog(turn.file)) {
+        const ended = turn;
+        turn = null;
+        for (const run of ended.owners) {
+          if (!isOpen(run)) continue;
+          if (run.state === 'replied') closeRun(run, 'done');
+          else closeRun(run, 'failed', 'runtime_restarted');
+        }
       }
+      for (const run of [...runs.values()]) {
+        if (run._awaitNoReply && unreplied(run) && ofLog(run._waitFile)) closeRun(run, 'failed', 'interrupted');
+      }
+    },
+
+    /** The logs that runs waiting for their no-reply grace ended their turn in. */
+    waitingLogs() {
+      const logs = new Set();
+      for (const run of runs.values()) if (run._awaitNoReply && run._waitFile) logs.add(run._waitFile);
+      return logs;
     },
 
     /** Process one normalised log input. */
@@ -958,11 +1113,15 @@ export function createAttribution({
           // Claude Code stopped with Esc (OPENM-1831): its interrupt marker is
           // logged as user input and ends the turn interrupted (Codex: turn_end).
           if (input.form === 'user' && CLAUDE_INTERRUPT_RE.test(input.head || '')) {
-            endTurn({ interrupted: true });
+            interruptTurn(file);
             return;
           }
+          // A stop all's notice (any form): stop the runs in flight, then
+          // handle the input as usual (an unmarked, foreign input).
+          const notice = stopAllNotice(input);
+          if (notice) noteStopAll(notice, file, input);
           if (input.form === 'user' || input.form === 'dequeue') {
-            endTurn();
+            endTurn({ cut: true });
             if (input.form === 'dequeue') return;
             const items = resolveSegments(input, { count: true });
             const fresh = (it) => it.run && it.run.state !== 'replied';
@@ -999,7 +1158,10 @@ export function createAttribution({
           }
           if (input.form === 'enqueue') {
             for (const { run } of resolveSegments(input, { count: false })) {
-              if (run && (run.state === 'queued' || run.state === 'created')) emitter.setState(run, 'queued');
+              if (run && (run.state === 'queued' || run.state === 'created')) {
+                emitter.setState(run, 'queued');
+                if (file) run._queuedFile = file;
+              }
             }
             return;
           }
