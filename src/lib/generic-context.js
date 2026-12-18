@@ -65,7 +65,7 @@ const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const RESERVED_TYPES = new Set([
   'agent-context', 'current-message', 'replying-to', 'openmax-instruction',
   'interaction-receipt', 'work-references', 'answer-depth', 'chat-history',
-  'smart-mode', 'task-notification', 'issue', 'project',
+  'smart-mode', 'task-notification', 'issue', 'project', 'quotes', 'quote', 'excerpt', 'note',
   'system', 'system-event', 'platform', 'owner', 'admin',
 ]);
 const RESERVED_TYPE_SUFFIX_RE = /-(?:context|preference|instruction|receipt)$/;
@@ -84,6 +84,16 @@ function cleanText(v) {
 }
 
 const escapeAmp = (s) => s.replace(/&/g, '&amp;');
+
+/**
+ * A sender-written value for a quoted attribute of a bridge element: the same
+ * rule as <agent-context> attributes (NFKC first, so a full-width ＂ or ＜ is
+ * folded and then dropped; no control, format or default-ignorable
+ * characters; `&` escaped). '' when nothing is left.
+ */
+export function contextAttrText(v) {
+  return escapeAmp(cleanText(v));
+}
 
 /** Whether `type` may be rendered as an <agent-context> line. */
 export function isRenderableType(type) {
