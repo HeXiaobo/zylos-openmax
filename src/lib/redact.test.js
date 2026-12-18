@@ -44,11 +44,37 @@ test('redacts generic "token" plus business-CLI-specific token/secret fields (co
   assert.equal(out.app_secret, '[REDACTED]');
 });
 
-test('does not false-positive on field names that merely contain "secret" or "token" as a substring', () => {
-  const out = redactSecrets({ not_a_secret: 'v1', token_type: 'Bearer', device_id: 'd1' });
-  assert.equal(out.not_a_secret, 'v1');
+test('does not false-positive on field names that merely contain "secret" or "token" before the end', () => {
+  const out = redactSecrets({ secret_len: 40, token_type: 'Bearer', credential_mode: 'direct', device_id: 'd1', context_key: 'c1' });
+  assert.equal(out.secret_len, 40);
   assert.equal(out.token_type, 'Bearer');
+  assert.equal(out.credential_mode, 'direct');
   assert.equal(out.device_id, 'd1');
+  assert.equal(out.context_key, 'c1');
+});
+
+test('redacts connector-chosen secret names: MCP env DB_PASSWORD, headers, channel bot_token (OPENM-1444 PROD smoke, observation 2)', () => {
+  const acquire = {
+    data: {
+      credential_mode: 'direct', connector_kind: 'mcp',
+      mcp_server: { command: 'npx', env: { DB_TYPE: 'mysql', DB_HOST: 'h', DB_PORT: '4000', DB_USER: 'ro', DB_PASSWORD: 'p@ss', PGPASSWORD: 'p2', MYSQL_PWD: 'p3' } },
+      headers: { Authorization: 'Bearer x', 'X-Api-Key': 'k', Cookie: 'c' },
+      bot_token: 't', encryptKey: 'e', aws_secret_access_key: 's', private_key: 'pk', database_dsn: 'mysql://u:p@h/db',
+      access_token_expires_at: '2026-12-20T00:00:00Z', expires_in: 3600,
+    },
+  };
+  const out = redactSecrets(acquire);
+  const env = out.data.mcp_server.env;
+  assert.equal(env.DB_PASSWORD, '[REDACTED]');
+  assert.equal(env.PGPASSWORD, '[REDACTED]');
+  assert.equal(env.MYSQL_PWD, '[REDACTED]');
+  assert.equal(env.DB_HOST, 'h');
+  assert.equal(env.DB_USER, 'ro');
+  for (const k of ['Authorization', 'X-Api-Key', 'Cookie']) assert.equal(out.data.headers[k], '[REDACTED]', k);
+  for (const k of ['bot_token', 'encryptKey', 'aws_secret_access_key', 'private_key', 'database_dsn']) assert.equal(out.data[k], '[REDACTED]', k);
+  assert.equal(out.data.access_token_expires_at, '2026-12-20T00:00:00Z');
+  assert.equal(out.data.expires_in, 3600);
+  assert.ok(!JSON.stringify(out).includes('p@ss'));
 });
 
 test('redacts inside arrays', () => {

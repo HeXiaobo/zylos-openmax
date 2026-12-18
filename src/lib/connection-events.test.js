@@ -150,6 +150,13 @@ test('acquireCredential: declares request_signing.v1 on the existing X-Connect-C
   assert.equal(calls[0].body, undefined);
 });
 
+test('acquireCredential: hides the [rpc] request/response bodies by default (the answer carries secrets under connector-chosen names)', async () => {
+  const calls = [];
+  const post = async (orgId, urlPath, body, opts) => { calls.push(opts); return {}; };
+  await acquireCredential('org-1', 'conn-1', { post });
+  assert.equal(calls[0].sensitiveBody, true);
+});
+
 test('acquireCredential: CONNECT_CLIENT_UPGRADE_REQUIRED → upgrade hint (426, code kept); other errors unchanged', async () => {
   const upgrade = async () => { throw Object.assign(new Error('this connection requires request signing'), { status: 422, body: { error: { code: 'CONNECT_CLIENT_UPGRADE_REQUIRED' } } }); };
   await assert.rejects(() => acquireCredential('org-1', 'conn-1', { post: upgrade }),

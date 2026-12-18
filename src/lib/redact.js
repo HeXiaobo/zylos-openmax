@@ -10,10 +10,10 @@
  * circular import it explicitly avoids with client.js.
  */
 
-// Exact-match (not substring) on purpose: a substring match on /token/ or
-// /secret/ would also catch access_token_expires_at/refresh_token_expires_at
-// (plain timestamps, useful for debugging expiry — not secrets) and any
-// unrelated field that merely contains those words in its name.
+// Exact names first; the name-shape rules below (isSensitiveKey) catch the
+// connector-specific variants. A plain substring match on /token/ or /secret/
+// is avoided: it would also catch access_token_expires_at /
+// refresh_token_expires_at (plain timestamps, useful for debugging expiry).
 const SENSITIVE_KEYS = new Set([
   'access_token', 'refresh_token', 'id_token', 'token',
   'upload_token', 'verify_token',
@@ -35,10 +35,32 @@ const SENSITIVE_KEYS = new Set([
   'sign', 'signature', 'signed_params',
 ]);
 
+// Name-shape rules, for secrets whose exact field names vary by connector.
+// A direct-mode / MCP Acquire answer carries user-chosen names (an MCP server's
+// env `DB_PASSWORD`, a header `X-Api-Key`, a channel `bot_token`) that the
+// exact-name set above cannot list. The key is normalized (camelCase and
+// dashes → snake_case, lower-case) and then:
+//   - `password` / `passwd` / `passphrase` anywhere in the name (also the
+//     one-word env names `PGPASSWORD`, `MYSQL_PASSWORD`), or a `pwd` word →
+//     redacted;
+//   - a name ENDING in a secret noun (`…_token`, `…_secret`, `…_api_key`,
+//     `…_private_key`, `authorization`, `cookie`, …) → redacted.
+// Suffix-only on purpose for token/secret: `token_type`, `credential_mode`,
+// `access_token_expires_at` (a timestamp, useful for expiry debugging) keep
+// their values.
+const PASSWORD_WORD = /password|passwd|passphrase|(^|_)pwd(_|$)/;
+const SECRET_SUFFIX = /(^|_)(secret|token|apikey|api_key|access_key|secret_key|private_key|signing_key|encrypt_key|encryption_key|credential|credentials|authorization|cookie|dsn|connection_string)$/;
+
+function normalizeKey(k) {
+  return k.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/-/g, '_').toLowerCase();
+}
+
 // Prefix rule, for signature families whose exact names vary (sign_*).
 function isSensitiveKey(k) {
   const lower = k.toLowerCase();
-  return SENSITIVE_KEYS.has(lower) || lower.startsWith('sign_');
+  if (SENSITIVE_KEYS.has(lower) || lower.startsWith('sign_')) return true;
+  const norm = normalizeKey(k);
+  return SENSITIVE_KEYS.has(norm) || PASSWORD_WORD.test(norm) || SECRET_SUFFIX.test(norm);
 }
 
 export function redactSecrets(value) {

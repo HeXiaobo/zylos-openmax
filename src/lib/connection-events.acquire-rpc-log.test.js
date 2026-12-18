@@ -2,7 +2,7 @@
 // refresh_token and, for connections like Shopee, signature url_placeholders
 // (sign_*). Drive acquireCredential through the REAL client.js postForOrg (RPC
 // logging on, as by default, plus the file sink) and assert none of those
-// values reaches an [rpc] log line, while non-secret placeholders still do.
+// values reaches an [rpc] log line: the answer body is not logged at all.
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,7 +47,7 @@ after(() => {
   }
 });
 
-test('Acquire through the real client.js: token and sign_* url_placeholders are returned but never logged', async () => {
+test('Acquire through the real client.js: token, sign_* url_placeholders (and the rest of the answer) are returned but never logged', async () => {
   const credential = {
     credential_mode: 'direct', token_type: 'bearer',
     access_token: SECRETS.access_token, refresh_token: SECRETS.refresh_token,
@@ -71,6 +71,9 @@ test('Acquire through the real client.js: token and sign_* url_placeholders are 
     assert.equal(stdout.includes(value), false, `${name} not in stdout/stderr log`);
     assert.equal(file.includes(value), false, `${name} not in the RPC log file`);
   }
-  // Non-secret placeholders stay visible for debugging.
-  assert.ok(stdout.includes('228020652') && stdout.includes('1763600000'), 'shop_id / timestamp still logged');
+  // The whole Acquire answer is hidden (sensitiveBody, default since the
+  // OPENM-1444 PROD smoke found an MCP env DB_PASSWORD in error.log): only the
+  // method, URL and status are logged.
+  assert.match(stdout, /\[rpc\] ← POST \S+\/connect\/connections\/conn-1\/credential resp 200: \[REDACTED\]/);
+  assert.ok(!stdout.includes('228020652'), 'the answer body is not logged at all');
 });
