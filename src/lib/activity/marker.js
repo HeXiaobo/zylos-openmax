@@ -205,7 +205,14 @@ export function splitInputSegments(content) {
  *     nothing else. Text inside a C4 message body after a `reply via`-looking
  *     line is a later segment that still runs to its own message's real
  *     `reply via` line, so it is never taken for a notice.
- * The line is read up to STOP_ALL_NOTICE_MAX_CHARS only.
+ * The line is read up to STOP_ALL_NOTICE_MAX_CHARS only. A C4 message puts
+ * its ` ---- reply via:` suffix at the end of its last line, so a one-line
+ * message body that copies the notice is not one either.
+ *
+ * Not recognised: a notice in the middle of a merged input with more
+ * messages after it (its message is not that one line). Such a merged input
+ * is the runtime taking queued prompts together, i.e. an echo of a notice
+ * whose enqueue was already seen and acted on, so no stop is lost.
  *
  * @returns {string|null} the notice line (trimmed)
  */

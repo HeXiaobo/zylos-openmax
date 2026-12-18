@@ -116,10 +116,17 @@
  *     later are not touched. One notice acts once: an enqueue and its echoes
  *     (absorbed / queued_command, or the dequeued user input) are one sighting,
  *     a record read twice is ignored; any other sighting is a new stop, even
- *     with the same text.
- *   - A runtime restart (noteRuntimeRestart) ends the running turn's
- *     unanswered owners failed / runtime_restarted, and runs in their no-reply
- *     grace failed / interrupted; runs not started yet keep their timers.
+ *     with the same text (one accepted limit: see noteStopAll).
+ *   - A runtime restart, detected by the collector per runtime log
+ *     (collector.checkRuntimeRestart, a heuristic): (a) the running turn's
+ *     log silent RUNTIME_RESTART_IDLE_MS while another log grew later → the
+ *     turn's unanswered owners end failed / runtime_restarted (a replied one
+ *     done) and that log's runs in their no-reply grace failed / interrupted;
+ *     (b) a log created after the last write of a log whose runs wait for
+ *     their no-reply grace → those runs end failed / interrupted at once, a
+ *     turn running in that log keeps rule (a). Runs of other logs and runs not
+ *     started yet keep their timers. A new session of another conversation in
+ *     the same project directory looks like (b) as well.
  */
 
 import { classifyTool } from './classify.js';
@@ -417,6 +424,7 @@ export function createAttribution({
       else {
         run.turn_ended_at = t;
         run._awaitNoReply = true;
+        run._waitFile = ended.file || null;   // the log a runtime restart is detected on
         run.focus = false;
         emitter.setState(run, 'thinking');
         persist(run);
@@ -471,6 +479,17 @@ export function createAttribution({
    * input with nothing pending, Codex's inputs, a second enqueue) is a new
    * notice and acts, even in the same minute. The same record seen again
    * (same key / time / form) is ignored.
+   *
+   * Known limit (accepted): the log links no echo to its enqueue (no shared
+   * id; the text carries the minute only), so an echo is matched by log and
+   * text. If an enqueued notice never gets its echo (the runtime dropped it)
+   * and a second stop all with the same text then reaches this log as a plain
+   * user input (an idle runtime), that input is taken for the first notice's
+   * echo and does not act: in practice only within the same minute, since
+   * the text changes with it. Its runs then end by the no-reply rule. Binding
+   * on Claude Code's `promptSource: "queued"` of a dequeued input would avoid
+   * this, but it is not on every Claude Code version, and without it every
+   * dequeued echo would act again and stop runs that arrived after the stop.
    */
   function noteStopAll(text, file, input) {
     const t = now();
@@ -1054,24 +1073,35 @@ export function createAttribution({
     },
 
     /**
-     * The turn's log stopped and another one took over: the runtime restarted.
-     * The running turn's owners end failed / runtime_restarted (a replied one
-     * done); a run whose turn already ended unanswered (waiting for its
-     * no-reply grace) can no longer be answered: failed / interrupted now.
-     * Runs not started yet keep their timers.
+     * The runtime of `file` restarted (collector.checkRuntimeRestart). The
+     * running turn of that log (unless `turn: false`) ends: its owners
+     * failed / runtime_restarted (a replied one done). A run of that log whose
+     * turn already ended unanswered (waiting for its no-reply grace) can no
+     * longer be answered: failed / interrupted now. Runs of other logs and runs
+     * not started yet are not touched. No `file`: every log (tests).
      */
-    noteRuntimeRestart() {
-      const ended = turn;
-      turn = null;
-      cutTurn = null;
-      for (const run of ended ? ended.owners : []) {
-        if (!isOpen(run)) continue;
-        if (run.state === 'replied') closeRun(run, 'done');
-        else closeRun(run, 'failed', 'runtime_restarted');
+    noteRuntimeRestart(file = null, { turn: withTurn = true } = {}) {
+      const ofLog = (f) => !file || f === file;
+      if (cutTurn && ofLog(cutTurn.file)) cutTurn = null;
+      if (withTurn && turn && ofLog(turn.file)) {
+        const ended = turn;
+        turn = null;
+        for (const run of ended.owners) {
+          if (!isOpen(run)) continue;
+          if (run.state === 'replied') closeRun(run, 'done');
+          else closeRun(run, 'failed', 'runtime_restarted');
+        }
       }
       for (const run of [...runs.values()]) {
-        if (run._awaitNoReply && unreplied(run)) closeRun(run, 'failed', 'interrupted');
+        if (run._awaitNoReply && unreplied(run) && ofLog(run._waitFile)) closeRun(run, 'failed', 'interrupted');
       }
+    },
+
+    /** The logs that runs waiting for their no-reply grace ended their turn in. */
+    waitingLogs() {
+      const logs = new Set();
+      for (const run of runs.values()) if (run._awaitNoReply && run._waitFile) logs.add(run._waitFile);
+      return logs;
     },
 
     /** Process one normalised log input. */

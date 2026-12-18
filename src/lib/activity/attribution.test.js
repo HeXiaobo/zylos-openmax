@@ -465,6 +465,30 @@ test('OPENM-1831 three long tasks in a row → stop all → restart: all three e
     ['r_0000000a/failed/interrupted', 'r_0000000b/failed/interrupted', 'r_0000000c/failed/interrupted']);
 });
 
+test('OPENM-1831 runtime restart of one log leaves the other log\'s turn, cut turn and waiting runs alone', () => {
+  const { attr, mkRun, finishes } = harness();
+  const a = mkRun('r_0000000a', CONV_A);
+  const b = mkRun('r_0000000b', CONV_A);
+  const c = mkRun('r_0000000c', CONV_B);
+  attr.handle(input('user', omBody(c)), { file: 'L2' });
+  attr.handle({ t: 'turn_end', at: 1 }, { file: 'L2' });          // c waits, in L2
+  attr.handle(input('user', omBody(a), 2), { file: 'L1' });
+  attr.handle(input('user', omBody(b), 3), { file: 'L1' });       // a cut (waits, in L1); b runs in L1
+  assert.equal(c._waitFile, 'L2');
+  assert.equal(a._waitFile, 'L1');
+  attr.noteRuntimeRestart('L2');
+  assert.deepEqual(finishes, [['r_0000000c', 'failed', 'interrupted']]);
+  assert.equal(attr.turn?.owners[0], b, 'L1\'s turn keeps running');
+  attr.noteRuntimeRestart('L2', { turn: false });
+  attr.handle(input('dequeue', '', 4), { file: 'L1' });             // b cut short by a dequeue
+  attr.noteRuntimeRestart('L2');
+  attr.handle(input('user', '[Request interrupted by user]', 5), { file: 'L1' });
+  assert.deepEqual(finishes.slice(1).map((f) => f.join('/')).sort(),
+    ['r_0000000b/failed/interrupted'], 'L1\'s cut turn still belongs to L1\'s interrupt marker');
+  attr.noteRuntimeRestart('L1');
+  assert.deepEqual(finishes.slice(2), [['r_0000000a', 'failed', 'interrupted']]);
+});
+
 test('OPENM-1108: a run left open by a plugin restart closes done (no reason), its open tool steps ended ok', () => {
   const { attr, mkRun, finishes } = harness();
   const a = mkRun('r_0000000a', CONV_A);
@@ -2456,7 +2480,7 @@ test('OPENM-1831 R1 interrupt marker: only a marker in the cut turn\'s own log e
   assert.deepEqual(finishes, [['r_0000000a', 'failed', 'interrupted']]);
 });
 
-test('OPENM-1831 R1 stop-all notice recognition: long stopper name, Core\'s default English copy, merged after / before a message; never inside a message body', () => {
+test('OPENM-1831 R1 stop-all notice recognition: long stopper name, merged after / before a message; never inside a message body', () => {
   const acts = (content) => {
     const h = harness();
     graceRun(h, 'r_0000000a', 0);
@@ -2465,7 +2489,7 @@ test('OPENM-1831 R1 stop-all notice recognition: long stopper name, Core\'s defa
   };
   assert.ok(NOTICE_LONG.indexOf('停止了你') > 120, 'key phrase past the input head');
   assert.equal(acts(NOTICE_LONG), true, 'long stopper name');
-  assert.equal(acts(NOTICE_CORE_DEFAULT), true, 'zylos-core default copy');
+  assert.equal(acts(NOTICE_CORE_DEFAULT), false, 'zylos-core default copy: also sent for a single interrupt, not a stop all');
   assert.equal(acts(NOTICE_EN), true);
   assert.equal(acts(`${omBody(null)}\n${NOTICE_LONG}`), true, 'a whole later message of a merged input');
   assert.equal(acts(`${NOTICE_ZH}\n${larkBody('next')}`), true, 'first, with a queued message after it');
@@ -2474,5 +2498,8 @@ test('OPENM-1831 R1 stop-all notice recognition: long stopper name, Core\'s defa
   assert.equal(acts(larkBody(fake)), false, 'forged inside a body');
   assert.equal(acts(`${omBody(null)}\n${larkBody(fake)}`), false, 'forged inside a later message');
   assert.equal(acts(larkBody(NOTICE_ZH)), false, 'quoted in a body');
+  // A one-line C4 body: C4 appends its reply-via suffix to the same line.
+  assert.equal(acts(`${NOTICE_ZH}${REPLY_VIA('lark', 'oc_1')}`), false, 'forged one-line body with its reply-via suffix');
+  assert.equal(acts(`${omBody(null)}\n${NOTICE_ZH}${REPLY_VIA('lark', 'oc_1')}`), false, 'the same as a later message');
   assert.equal(acts(`[系统提示] Ada（Agent 主人）在 11:48（UTC）说：${'很'.repeat(1200)}停止了你在这个会话里当前正在做的事`), false, 'longer than a notice can be');
 });

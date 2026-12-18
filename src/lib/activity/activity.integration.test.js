@@ -49,7 +49,14 @@ function setup({ activityConfig = {} } = {}) {
   activity.onWsOpen(ORG);
   let uuid = 0;
   const append = (rec) => fs.appendFileSync(logFile, `${JSON.stringify({ isSidechain: false, sessionId: sid, uuid: `u${++uuid}`, timestamp: new Date(t).toISOString(), ...rec })}\n`);
-  return { activity, clock, sent, append, runsDir, warns };
+  // Another runtime log in the same project dir (a second session, or the one a restarted runtime opens).
+  const appendTo = (file, rec) => fs.appendFileSync(file, `${JSON.stringify({ isSidechain: false, sessionId: path.basename(file, '.jsonl'), uuid: `u${++uuid}`, timestamp: new Date(t).toISOString(), ...rec })}\n`);
+  const newLog = (sid2) => {
+    const file = path.join(projDir, `${sid2}.jsonl`);
+    fs.writeFileSync(file, '');
+    return file;
+  };
+  return { activity, clock, sent, append, appendTo, newLog, logFile, runsDir, warns };
 }
 
 test('inbound → queued → thinking → tool → done frames, and the reply agent_run', async () => {
@@ -1451,4 +1458,140 @@ test('OPENM-1831 the stop-all notice never touches a run that arrives after it, 
   assert.equal(ended(h, a), 'done/no_reply');
   assert.equal(ended(h, b), 'done/no_reply');
   h.activity.stop();
+});
+
+// ── OPENM-1831: runtime restart while runs wait for their no-reply grace ──
+// A restarted runtime writes a new log; the old one (where the run's turn
+// ended unanswered) stays quiet. The real collector + attribution end the
+// waiting runs failed / interrupted at the first poll that sees the new log,
+// well before the 120 s no-reply grace.
+
+const SID_NEW = '99999999-2222-3333-4444-555555555555';
+const SID_OTHER = '88888888-2222-3333-4444-555555555555';
+/** The log's last write was `ms` ago (the old runtime went quiet before the new log appeared). */
+const quietSince = (file, ms) => {
+  const at = new Date(Date.now() - ms);
+  fs.utimesSync(file, at, at);
+};
+const framesOf = (h, reg) => h.sent.filter((f) => f.payload.run_id === reg.runId).length;
+
+test('OPENM-1831 runtime restart, no turn running: a run waiting for its no-reply grace ends failed / interrupted at once, never done / no_reply', async () => {
+  const h = setup();
+  const [a] = await groupRuns(h, ['故宫']);
+  h.clock.advance(200);
+  h.append({ type: 'user', message: { role: 'user', content: a.body } });
+  h.append({ type: 'system', subtype: 'turn_duration', durationMs: 900 });   // ended unanswered
+  h.activity.pollNow();
+  h.clock.advance(2100);
+  h.activity.emitter.tick();
+  assert.equal(h.activity.attribution.getRun(a.runId)._awaitNoReply, true);
+  assert.equal(h.activity.attribution.turn, null);
+  h.clock.advance(30_000);
+  h.activity.pollNow();
+  assert.equal(h.activity.attribution.openRuns().length, 1, 'a quiet log alone is no restart');
+
+  // The runtime restarts: the old log stays quiet, a new one starts with the startup prompt.
+  quietSince(h.logFile, 2000);
+  const fresh = h.newLog(SID_NEW);
+  h.appendTo(fresh, { type: 'user', message: { role: 'user', content: 'startup context' } });
+  h.clock.advance(5000);
+  await h.activity.collector.discover();
+  h.activity.pollNow();
+  assert.equal(ended(h, a), 'failed/interrupted');
+  assert.ok(lastFrame(h.sent, a.runId).ended_at - h.activity.attribution.getRun(a.runId).turn_ended_at < 120_000);
+  const n = framesOf(h, a);
+  h.clock.advance(200_000);
+  h.activity.pollNow();
+  assert.equal(framesOf(h, a), n, 'no later done / no_reply');
+  assert.equal(ended(h, a), 'failed/interrupted');
+  h.activity.stop();
+});
+
+test('OPENM-1831 runtime restart with a running turn and a waiting run: the waiting run ends interrupted before its grace, the turn runtime_restarted', async () => {
+  const h = setup();
+  const [a, b] = await groupRuns(h, ['故宫', '长城']);
+  h.clock.advance(200);
+  h.append({ type: 'user', message: { role: 'user', content: a.body } });
+  h.append({ type: 'user', message: { role: 'user', content: b.body } });   // cuts a: a waits for its grace
+  h.activity.pollNow();
+  h.clock.advance(2100);
+  h.activity.emitter.tick();
+  // b's turn keeps logging for a minute after the cut, then the runtime dies mid-tool.
+  h.clock.advance(60_000);
+  h.append(readCall('toolu_b', 237));
+  h.append(readResult('toolu_b'));
+  h.append({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_s', name: 'Bash', input: { command: 'sleep 600' } }] } });
+  h.activity.pollNow();
+  quietSince(h.logFile, 2000);
+  const fresh = h.newLog(SID_NEW);
+  h.appendTo(fresh, { type: 'mode', mode: 'x' });
+  h.clock.advance(5000);
+  await h.activity.collector.discover();
+  h.activity.pollNow();
+  const aRun = h.activity.attribution.getRun(a.runId);
+  assert.equal(ended(h, a), 'failed/interrupted');
+  assert.ok(aRun.ended_at - aRun.turn_ended_at < 120_000, 'before the no-reply grace');
+  assert.equal(h.activity.attribution.turn?.owners.includes(h.activity.attribution.getRun(b.runId)), true, 'the running turn keeps the idle rule');
+  for (let i = 0; i < 4; i++) {
+    h.clock.advance(30_000);
+    h.activity.pollNow();
+  }
+  assert.equal(ended(h, b), 'failed/runtime_restarted');
+  assert.equal(ended(h, a), 'failed/interrupted');
+  h.activity.stop();
+});
+
+test('OPENM-1831 runtime restart: another session\'s log is no restart; a new log ends only the quiet log\'s waiting runs', async () => {
+  // (1) A log that existed before the waiting run's last write keeps growing: the no-reply rule stands.
+  {
+    const h = setup();
+    const other = h.newLog(SID_OTHER);
+    h.appendTo(other, { type: 'mode', mode: 'x' });
+    const [a] = await groupRuns(h, ['故宫']);
+    h.clock.advance(200);
+    h.append({ type: 'user', message: { role: 'user', content: a.body } });
+    h.append({ type: 'system', subtype: 'turn_duration', durationMs: 900 });
+    h.activity.pollNow();
+    h.clock.advance(2100);
+    h.activity.emitter.tick();
+    for (let i = 0; i < 5; i++) {
+      h.clock.advance(25_000);
+      h.appendTo(other, { type: 'user', message: { role: 'user', content: `other session ${i}` } });
+      h.appendTo(other, { type: 'system', subtype: 'turn_duration', durationMs: 100 });
+      await h.activity.collector.discover();
+      h.activity.pollNow();
+    }
+    assert.equal(ended(h, a), 'done/no_reply');
+    h.activity.stop();
+  }
+  // (2) Two logs with a waiting run each; a new log appears; only the log that
+  // has not written since then is taken as restarted.
+  {
+    const h = setup();
+    const other = h.newLog(SID_OTHER);
+    const [a, b] = await groupRuns(h, ['故宫', '长城']);
+    h.clock.advance(200);
+    h.append({ type: 'user', message: { role: 'user', content: a.body } });
+    h.append({ type: 'system', subtype: 'turn_duration', durationMs: 900 });
+    h.appendTo(other, { type: 'user', message: { role: 'user', content: b.body } });
+    h.appendTo(other, { type: 'system', subtype: 'turn_duration', durationMs: 900 });
+    await h.activity.collector.discover();
+    h.activity.pollNow();
+    h.clock.advance(2100);
+    h.activity.emitter.tick();
+    assert.equal(h.activity.attribution.getRun(b.runId)._awaitNoReply, true);
+    quietSince(h.logFile, 2000);
+    const fresh = h.newLog(SID_NEW);
+    h.appendTo(fresh, { type: 'mode', mode: 'x' });
+    h.appendTo(other, { type: 'mode', mode: 'x' });                     // the other session is still alive
+    h.clock.advance(5000);
+    await h.activity.collector.discover();
+    h.activity.pollNow();
+    assert.equal(ended(h, a), 'failed/interrupted');
+    assert.equal(h.activity.attribution.openRuns().map((r) => r.run_id).join(), b.runId, 'b still waits for its reply');
+    h.clock.advance(120_000);
+    h.activity.pollNow();
+    assert.equal(ended(h, b), 'done/no_reply');
+    h.activity.stop();
+  }
 });

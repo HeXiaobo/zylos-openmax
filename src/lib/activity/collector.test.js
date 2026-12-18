@@ -181,3 +181,40 @@ test('runtime restart: the turn\'s log stops while another grows for 120 s', asy
   col.poll();
   assert.equal(flags.restarts, 1);
 });
+
+test('runtime restart, waiting runs: a log born after the waiting log\'s last write is the signal; a tie or the log itself is not', async () => {
+  // Birth / modification times are set by hand: the real fs ties them within a clock tick.
+  const times = new Map();
+  const T = Date.now();
+  const fsImpl = { ...fs, statSync: (p) => Object.assign(fs.statSync(p), times.get(p) || {}) };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'om-col-'));
+  const zylos = path.join(home, 'zylos');
+  fs.mkdirSync(zylos, { recursive: true });
+  const dir = path.join(home, '.claude/projects', encodeProjectDir(fs.realpathSync(zylos)));
+  fs.mkdirSync(dir, { recursive: true });
+  const L = path.join(dir, 'aaaaaaaa-2222-3333-4444-555555555555.jsonl');
+  const N = path.join(dir, 'bbbbbbbb-2222-3333-4444-555555555555.jsonl');
+  fs.writeFileSync(L, '{}\n');
+  const restarts = [];
+  const attribution = {
+    turn: null,
+    openRuns: () => [{ created_at: Date.now() - 1000 }],
+    handle() {},
+    waitingLogs: () => new Set([L]),
+    noteRuntimeRestart: (...a) => restarts.push(a),
+  };
+  const col = createCollector({ homeDir: home, zylosDir: zylos, attribution, stats: { parse_errors: 0, parse_unknown_shape: 0 }, fsImpl });
+  times.set(L, { birthtimeMs: T + 2000, mtimeMs: T + 1000 });               // ctime-like birth after the last write: not a new log
+  await col.discover();
+  col.poll();
+  assert.deepEqual(restarts, [], 'the waiting log itself is never the signal');
+  fs.writeFileSync(N, '{}\n');
+  times.set(L, { birthtimeMs: T + 500, mtimeMs: T + 1000 });
+  times.set(N, { birthtimeMs: T + 1000, mtimeMs: T + 1000 });
+  await col.discover();
+  col.poll();
+  assert.deepEqual(restarts, [], 'born in the same instant as the last write: no restart');
+  times.set(N, { birthtimeMs: T + 1001, mtimeMs: T + 1001 });
+  col.poll();
+  assert.deepEqual(restarts, [[L, { turn: false }]]);
+});

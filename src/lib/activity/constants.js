@@ -77,12 +77,14 @@ export const NO_REPLY_GRACE_MS = 120_000;
  *     "[系统提示] {stopper}在 {HH:MM（UTC）}停止了你在这个会话里当前正在做的事。…"
  *   - stopNoticeTemplateEN (kept for when the notice follows a locale):
  *     "[System note] {stopper} stopped what you were doing in this conversation at {HH:MM (UTC)}. …"
- *   - zylos-core's own default (used when the platform sends no notice):
- *     "[System note] The user stopped your current work in this conversation at {HH:MM (±hh:mm)}. …"
+ * Not zylos-core's own default copy ("[System note] The user stopped your
+ * current work in this conversation at …"): the Dashboard also sends it for an
+ * ordinary interrupt of a busy session, which cancels no queued prompt, so it
+ * is no sign of a stop all.
  * Matched on the notice's whole line (marker.stopAllNoticeOf), not on the
  * input head, so a long stopper name cannot push the key phrase out of view.
  */
-export const STOP_ALL_NOTICE_RE = /^\[(?:系统提示\] .+?在 .+?停止了你在这个会话里当前正在做的事|System note\] (?:.+? stopped what you were doing in this conversation at |The user stopped your current work in this conversation at ))/;
+export const STOP_ALL_NOTICE_RE = /^\[(?:系统提示\] .+?在 .+?停止了你在这个会话里当前正在做的事|System note\] .+? stopped what you were doing in this conversation at )/;
 // A notice is one line of at most 500 code points (Core's limit): a longer
 // line (UTF-16 units, with margin) is not one. Bounds the scan.
 export const STOP_ALL_NOTICE_MAX_CHARS = 1_100;
