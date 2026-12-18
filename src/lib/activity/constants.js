@@ -70,6 +70,18 @@ export const CODEX_SQLITE_TIMEOUT_MS = 1_500;
 // ── attribution ────────────────────────────────────────────────────────────
 export const NO_REPLY_GRACE_MS = 120_000;
 /**
+ * OPENM-1831 (AC-14): the platform's stop-all notice, as Core types it into the
+ * stopped conversation's session after the Esc (cws-core stopall.go
+ * stopNoticeTemplate; Chinese is sent today, the English copy is kept for
+ * when the notice follows a locale). Core sends it for a stop all only, never
+ * for a single-run stop. It is matched on an input's first characters
+ * (INPUT_HEAD_CHARS), where it starts: "[系统提示] {stopper}在 {HH:MM（UTC）}停止了你…".
+ */
+export const STOP_ALL_NOTICE_RE = /^\[(?:系统提示\][^\n]*停止了你在这个会话里当前正在做的事|System note\][^\n]* stopped what you were doing in this conversation)/;
+// The same notice is logged several times (enqueue, then absorbed /
+// queued_command or a dequeued user input): only its first sighting acts.
+export const STOP_ALL_NOTICE_DEDUPE_MS = 10 * 60 * 1000;
+/**
  * A run closed on its delivered reply stays selectable for a later reply's
  * reference form until its turn ends, and never longer than this (send.js
  * checks it too: runs/active.json is not rewritten once nothing is open).

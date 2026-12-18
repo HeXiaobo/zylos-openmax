@@ -109,7 +109,7 @@ import { parseEndpoint } from '../message.js';
 import { CLAUDE_INTERRUPT_RE } from './adapters/claude-jsonl.js';
 import {
   NO_REPLY_GRACE_MS, ACTIVE_IDLE_TIMEOUT_MS, QUEUED_NO_START_TIMEOUT_MS, REPLY_REF_WINDOW_MS,
-  MAX_CONTINUATIONS_PER_TURN, CONTINUATION_HOLD_MS,
+  MAX_CONTINUATIONS_PER_TURN, CONTINUATION_HOLD_MS, STOP_ALL_NOTICE_RE, STOP_ALL_NOTICE_DEDUPE_MS,
 } from './constants.js';
 
 const MAX_RUN_EVENTS = 2000;
@@ -136,6 +136,12 @@ function foreignItem(seg) {
 }
 /** The turn's opening input was never seen (collector joined mid-turn). */
 const unknownItem = () => ({ foreign: true, reply: null, spill: null, answered: false });
+
+/** The stop-all notice text of an input (it or one of its merged messages), or null. */
+function stopAllNotice(input) {
+  const heads = [input.head, ...(Array.isArray(input.segments) ? input.segments.map((s) => s?.head) : [])];
+  return heads.find((h) => typeof h === 'string' && STOP_ALL_NOTICE_RE.test(h)) || null;
+}
 
 export function createAttribution({
   now = Date.now,
@@ -182,6 +188,18 @@ export function createAttribution({
    */
   const sendCalls = new Map();
   let turn = null;
+  /**
+   * OPENM-1831: the turn the last runtime input cut short (a dequeue / user
+   * input ended it, not its own turn_end), while no new turn has started.
+   * Claude Code that is stopped (Esc) with prompts queued logs the dequeues
+   * of those prompts BEFORE its「[Request interrupted by user]」record, so the
+   * interrupt marker finds no turn: it belongs to this one.
+   */
+  let cutTurn = null;
+  // OPENM-1831: stop-all notices already acted on (text → first seen), so the
+  // same notice logged again (enqueue, then absorbed / queued_command) does
+  // not reach runs that started after the stop.
+  const stopNotices = new Map();
   // Arrival order of merged-in foreign messages (the queue reorders them).
   let itemSeq = 0;
   const newForeignItem = (seg) => {
@@ -351,7 +369,7 @@ export function createAttribution({
     onRunClosed(run);
   }
 
-  function endTurn({ interrupted = false } = {}) {
+  function endTurn({ interrupted = false, cut = false } = {}) {
     if (!turn) return;
     const t = now();
     const ended = turn;
@@ -359,7 +377,8 @@ export function createAttribution({
     for (const run of ended.owners) {
       if (!isOpen(run)) continue;
       if (run.state === 'replied') closeRun(run, 'done');
-      else if (interrupted) closeRun(run, 'failed', 'interrupted');
+      // A stop all reached the run while it ran (noteStopAll): stopped too.
+      else if (interrupted || run._stopped) closeRun(run, 'failed', 'interrupted');
       // A continuation nobody answered (e.g. memory work after the reply): its
       // parent was answered — done, no no-reply grace. Still held (never shown
       // live): dropped without a frame, so no orphan card sits above the reply.
@@ -377,6 +396,7 @@ export function createAttribution({
     for (const run of runs.values()) {
       if (run.state === 'replied' && !ended.owners.includes(run)) closeRun(run, 'done');
     }
+    cutTurn = cut && !interrupted ? { owners: ended.owners.filter((r) => r._awaitNoReply), file: ended.file } : null;
     for (const [id, c] of calls) if (ended.owners.some((r) => r.run_id === c.runId)) calls.delete(id);
     sendCalls.clear();
     // Runs closed on their reply stay listed for later replies' reference
@@ -389,7 +409,51 @@ export function createAttribution({
     }
   }
 
+  /**
+   * Claude Code's interrupt marker (OPENM-1831): the running turn ends
+   * interrupted; with no turn, the runs of the turn a dequeue just cut short
+   * (still waiting for their no-reply grace) do.
+   */
+  function interruptTurn() {
+    if (turn) endTurn({ interrupted: true });
+    else if (cutTurn) {
+      for (const run of cutTurn.owners) if (run._awaitNoReply && unreplied(run)) closeRun(run, 'failed', 'interrupted');
+    }
+    cutTurn = null;
+  }
+
+  /**
+   * The platform's stop-all notice reached this runtime log (OPENM-1831,
+   * AC-14). Core sends it only for a stop all, after the Esc, into the stopped
+   * conversation's session. Every unanswered run of that log still in flight
+   * at this moment is stopped: one waiting for its no-reply grace ends
+   * failed / interrupted now; an owner of the running turn, or one still in
+   * the runtime's own queue (the Esc does not cancel those: Claude Code runs
+   * them right after it), ends failed / interrupted when its turn ends
+   * unanswered. A reply still ends it done. Runs that arrive after the stop are
+   * not touched: only the first sighting of a notice acts.
+   */
+  function noteStopAll(text, file) {
+    const t = now();
+    for (const [k, at] of stopNotices) if (t - at >= STOP_ALL_NOTICE_DEDUPE_MS) stopNotices.delete(k);
+    if (stopNotices.has(text)) return;
+    stopNotices.set(text, t);
+    stats.stop_all_notices = (stats.stop_all_notices || 0) + 1;
+    const ofLog = (run) => !file || (typeof run.turn_id === 'string' && run.turn_id.startsWith(`${file}:`));
+    for (const run of [...runs.values()]) {
+      if (!unreplied(run) || run.continues) continue;
+      if (run._awaitNoReply) {
+        if (ofLog(run)) closeRun(run, 'failed', 'interrupted');
+      } else if (turn && turn.owners.includes(run)) {
+        if (!file || turn.file === file) run._stopped = true;
+      } else if ((run.state === 'queued' || run.state === 'created') && run._queuedFile && run._queuedFile === file) {
+        run._stopped = true;
+      }
+    }
+  }
+
   function newTurn(foreign, file) {
+    cutTurn = null;
     turn = {
       id: `${file || 'log'}:${now()}`, owners: [], queue: [], foreign, focus: null, sticky: null, blocked: false, file,
       lastAnswered: null, continuations: 0,
@@ -958,11 +1022,15 @@ export function createAttribution({
           // Claude Code stopped with Esc (OPENM-1831): its interrupt marker is
           // logged as user input and ends the turn interrupted (Codex: turn_end).
           if (input.form === 'user' && CLAUDE_INTERRUPT_RE.test(input.head || '')) {
-            endTurn({ interrupted: true });
+            interruptTurn();
             return;
           }
+          // A stop all's notice (any form): stop the runs in flight, then
+          // handle the input as usual (an unmarked, foreign input).
+          const notice = stopAllNotice(input);
+          if (notice) noteStopAll(notice, file);
           if (input.form === 'user' || input.form === 'dequeue') {
-            endTurn();
+            endTurn({ cut: true });
             if (input.form === 'dequeue') return;
             const items = resolveSegments(input, { count: true });
             const fresh = (it) => it.run && it.run.state !== 'replied';
@@ -999,7 +1067,10 @@ export function createAttribution({
           }
           if (input.form === 'enqueue') {
             for (const { run } of resolveSegments(input, { count: false })) {
-              if (run && (run.state === 'queued' || run.state === 'created')) emitter.setState(run, 'queued');
+              if (run && (run.state === 'queued' || run.state === 'created')) {
+                emitter.setState(run, 'queued');
+                if (file) run._queuedFile = file;
+              }
             }
             return;
           }

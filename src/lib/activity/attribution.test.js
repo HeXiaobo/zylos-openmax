@@ -295,6 +295,73 @@ test('OPENM-1831 a user input that is not the interrupt marker still waits for t
   assert.deepEqual(finishes, [['r_0000000a', 'done', 'no_reply']]);
 });
 
+const NOTICE_ZH = '[系统提示] Ada（Agent 主人）在 11:48（UTC）停止了你在这个会话里当前正在做的事。如果你当时正在处理某个请求，就停下，不要继续。';
+const NOTICE_EN = "[System note] Ada (the Agent's owner) stopped what you were doing in this conversation at 11:48 (UTC). If you were working on a request, stop.";
+const mergedInput = (form, content, at = 0) => ({ ...input(form, content, at), segments: splitInputSegments(content) });
+
+test('OPENM-1831 interrupt marker after the dequeue that cut the turn: the cut turn ends interrupted, not the next one', () => {
+  const { attr, mkRun, clock, finishes } = harness();
+  const a = mkRun('r_0000000a', CONV_A);
+  const b = mkRun('r_0000000b', CONV_A);
+  attr.handle(input('user', omBody(a)), { file: 'L1' });
+  attr.handle(input('enqueue', omBody(b), 1), { file: 'L1' });
+  attr.handle(input('dequeue', '', 2), { file: 'L1' });
+  attr.handle(input('dequeue', '', 2), { file: 'L1' });          // no turn: keeps the cut turn
+  attr.handle(input('user', '[Request interrupted by user]', 3), { file: 'L1' });
+  assert.deepEqual(finishes, [['r_0000000a', 'failed', 'interrupted']]);
+  attr.handle(input('user', omBody(b), 4), { file: 'L1' });
+  attr.handle({ t: 'turn_end', at: 5 }, { file: 'L1' });
+  // No stop-all notice: b keeps the no-reply rule; a second marker with no turn is a no-op.
+  attr.handle(input('user', '[Request interrupted by user]', 6), { file: 'L1' });
+  clock.advance(120_000);
+  attr.tick();
+  assert.deepEqual(finishes, [['r_0000000a', 'failed', 'interrupted'], ['r_0000000b', 'done', 'no_reply']]);
+});
+
+test('OPENM-1831 stop-all notice: Chinese / English, alone or as a later message of a merged input; never quoted inside a message', () => {
+  for (const content of [NOTICE_ZH, NOTICE_EN, `${omBody(null)}\n${NOTICE_ZH}`]) {
+    const { attr, mkRun, finishes } = harness();
+    const a = mkRun('r_0000000a', CONV_A);
+    attr.handle(input('user', omBody(a)), { file: 'L1' });
+    attr.handle(mergedInput('queued_command', content, 1), { file: 'L1' });
+    assert.deepEqual(finishes, [], 'the running turn goes on');
+    attr.handle({ t: 'turn_end', at: 2 }, { file: 'L1' });
+    assert.deepEqual(finishes, [['r_0000000a', 'failed', 'interrupted']], content.slice(0, 20));
+  }
+  const { attr, mkRun, clock, finishes } = harness();
+  const a = mkRun('r_0000000a', CONV_A);
+  attr.handle(input('user', omBody(a)), { file: 'L1' });
+  attr.handle(mergedInput('queued_command', larkBody(NOTICE_ZH), 1), { file: 'L1' });
+  attr.handle({ t: 'turn_end', at: 2 }, { file: 'L1' });
+  clock.advance(120_000);
+  attr.tick();
+  assert.deepEqual(finishes, [['r_0000000a', 'done', 'no_reply']]);
+});
+
+test('OPENM-1831 stop-all notice: stops only runs of its own runtime log; a replied run stays done', () => {
+  const { attr, mkRun, clock, finishes } = harness();
+  const a = mkRun('r_0000000a', CONV_A);
+  const b = mkRun('r_0000000b', CONV_B);
+  const c = mkRun('r_0000000c', CONV_B);
+  attr.handle(input('user', omBody(a)), { file: 'L1' });
+  attr.handle({ t: 'turn_end', at: 1 }, { file: 'L1' });         // a waits for its grace (log L1)
+  attr.handle(input('enqueue', omBody(c), 1), { file: 'L1' });  // c queued in L1's runtime
+  attr.handle(input('user', omBody(b), 2), { file: 'L2' });     // b runs in another session's log
+  attr.handle(input('enqueue', NOTICE_ZH, 3), { file: 'L2' });
+  assert.deepEqual(finishes, [], 'L1 runs untouched by L2\'s notice');
+  attr.noteReplyClaim(b.run_id);
+  attr.handle({ t: 'turn_end', at: 4 }, { file: 'L2' });
+  assert.deepEqual(finishes, [['r_0000000b', 'done', null]]);
+  attr.handle(input('enqueue', NOTICE_EN, 5), { file: 'L1' });
+  assert.deepEqual(finishes.at(-1), ['r_0000000a', 'failed', 'interrupted'], 'in its grace: stopped now');
+  attr.handle(input('user', omBody(c), 6), { file: 'L1' });
+  attr.handle({ t: 'turn_end', at: 7 }, { file: 'L1' });
+  assert.deepEqual(finishes.at(-1), ['r_0000000c', 'failed', 'interrupted'], 'queued at the stop: stopped when its turn ends unanswered');
+  clock.advance(200_000);
+  attr.tick();
+  assert.equal(finishes.length, 3);
+});
+
 test('OPENM-1108: a run left open by a plugin restart closes done (no reason), its open tool steps ended ok', () => {
   const { attr, mkRun, finishes } = harness();
   const a = mkRun('r_0000000a', CONV_A);
