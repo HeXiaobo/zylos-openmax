@@ -64,6 +64,7 @@
  */
 
 import { redactSecrets } from './redact.js';
+import { isUnsafeIntegerLiteral, parseJsonLossless, rawifyUnsafeIntegers } from './lossless-json.js';
 import { errorCodeOf, requestSigningOf, signWithRetry } from './request-signing.js';
 import { specError } from './request-spec/errors.js';
 import { parseRequestSpec, validateRequestSpec } from './request-spec/spec.js';
@@ -140,8 +141,10 @@ export function unknownActionError(actionSlug) {
 function typeMatches(value, type) {
   switch (type) {
     case 'string':  return typeof value === 'string';
-    case 'number':  return typeof value === 'number';
-    case 'integer': return typeof value === 'number' && Number.isInteger(value);
+    // An integer beyond the safe range arrives as its exact digits, a string
+    // (lossless-json.js): it is still that integer.
+    case 'number':  return typeof value === 'number' || isUnsafeIntegerLiteral(value);
+    case 'integer': return (typeof value === 'number' && Number.isInteger(value)) || isUnsafeIntegerLiteral(value);
     case 'boolean': return typeof value === 'boolean';
     case 'array':   return Array.isArray(value);
     case 'object':  return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -478,6 +481,14 @@ export function assembleRequest(actionDef, params = {}, token, urlPlaceholders =
   }
   const out = { method, url, headers, body };
   if (body !== undefined && encoding === 'form') out.encoding = 'form';
+  // JSON bodies: an integer param beyond the safe range is held as its exact
+  // digits (a string); encodeAssembledBody sends it as a raw JSON number where
+  // the input_schema declares integer / number. Non-enumerable so the
+  // assembled shape (and anything that inspects or logs it) is unchanged.
+  if (body !== undefined && encoding === 'json') {
+    const bodySchema = parseSchema(actionDef.input_schema);
+    if (bodySchema) Object.defineProperty(out, 'bodySchema', { value: bodySchema, enumerable: false });
+  }
   return out;
 }
 
@@ -1108,6 +1119,10 @@ function isTextualContentType(contentType) {
   if (!t) return true; // no content-type → default to textual (preserve prior behavior)
   const mime = t.split(';', 1)[0].trim();
   if (!mime) return true;
+  // Not a type/subtype at all (e.g. Shopee's shop APIs answer
+  // "content-type: CONTENT_TYPE_JSON", INT 2026-12-17): malformed, so treat
+  // it like an absent content-type (textual) instead of base64-ing JSON.
+  if (!mime.includes('/')) return true;
   if (mime.startsWith('text/')) return true;              // text/*
   if (mime === 'application/json') return true;
   if (mime.endsWith('+json')) return true;                // *+json (e.g. application/ld+json)
@@ -1153,7 +1168,9 @@ async function normalizeResponse(res) {
   if (isTextualContentType(contentType)) {
     const text = buf.toString('utf8');
     let body;
-    try { body = JSON.parse(text); } catch { body = text; }
+    // Lossless: an integer beyond 2^53 (e.g. a Shopee task_id) keeps its exact
+    // digits as a string instead of being rounded to a different ID.
+    try { body = parseJsonLossless(text); } catch { body = text; }
     return { status_code: res.status, headers, body };
   }
 
@@ -1277,7 +1294,7 @@ function encodeAssembledBody(assembled) {
   if (assembled.rawBody !== undefined) return assembled.rawBody;
   if (assembled.body === undefined) return undefined;
   if (assembled.encoding === 'form') return formEncode(assembled.body);
-  return JSON.stringify(assembled.body);
+  return JSON.stringify(rawifyUnsafeIntegers(assembled.body, assembled.bodySchema));
 }
 
 // ---------------------------------------------------------------------------

@@ -39,10 +39,12 @@ import { upsertMcpServer, removeMcpServer, isMcpConnection } from './mcp-config.
 // connection that requires server-side request signing is only handed to a
 // client that declares it. CONNECT_CLIENT_UPGRADE_REQUIRED (an older build, or
 // a server expecting a newer signing version) becomes an upgrade hint.
-// sensitiveBody hides the [rpc] request / response bodies entirely (conn.shops:
-// the answer carries the token and, for other connection kinds, secrets that
-// key-name redaction does not catch).
-export async function acquireCredential(orgId, connectionId, { post = postForOrg, sensitiveBody = false } = {}) {
+// sensitiveBody hides the [rpc] request / response bodies entirely. It is ON
+// by default for every caller: the answer carries the token and, for other
+// connection kinds, secrets under connector-chosen names (an MCP server's env
+// DB_PASSWORD, raw_config args) that key-name redaction cannot be trusted to
+// catch. Only the method, URL and status reach the log.
+export async function acquireCredential(orgId, connectionId, { post = postForOrg, sensitiveBody = true } = {}) {
   try {
     const opts = { extraHeaders: acquireCapabilityHeaders() };
     if (sensitiveBody) opts.sensitiveBody = true;

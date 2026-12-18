@@ -83,8 +83,8 @@ function makeConnector({
   const logs = [];
   const fetches = [];
 
-  const getForOrgWithHeaders = async (orgId, path, extraHeaders) => {
-    pulls.push({ orgId, path, extraHeaders });
+  const getForOrgWithHeaders = async (orgId, path, extraHeaders, query, opts) => {
+    pulls.push({ orgId, path, extraHeaders, query, opts });
     if (pullResp instanceof Error) throw pullResp;
     return pullResp;
   };
@@ -148,6 +148,9 @@ test('connect feishu (not installed): pulls, zylos add, writes .env + config, re
   assert.equal(h.pulls.length, 1);
   assert.equal(h.pulls[0].path, '/api/v1/connect/channel-bindings/bind-1/credential');
   assert.deepEqual(h.pulls[0].extraHeaders, { 'X-Channel-Bind-Token': 'tok-1' });
+  // The bind config is all secrets under channel-specific names: the pull keeps
+  // the whole response body out of the [rpc] log.
+  assert.equal(h.pulls[0].opts?.sensitiveBody, true);
 
   // not installed → add (not upgrade) → restart
   assert.deepEqual(h.execCalls[0], ['zylos', 'info', 'feishu', '--json']);

@@ -125,3 +125,98 @@ export function verifiedExcerptText(excerpt, parentText) {
   const needle = stripMarkers(excerpt.text);
   return needle !== '' && renderedText(parentText ?? '').includes(needle) ? excerpt.text : null;
 }
+
+// ── Multi-quote (cws-fe SPEC message-excerpt-quote AC-43..AC-57) ────────────
+//
+// A message can carry up to 10 `quote` items (audience=agent), each with an
+// optional note, from a chat message or another source (kb-doc, issue, ...):
+//
+//   { type: 'quote', audience: 'agent',
+//     attrs: { 'message-id'?, 'source-kind'?, 'source-id'?, n?, offset?, truncated?, recalled? },
+//     data:  { text?, note?, title?, href? } }
+//
+// <replying-to> shows at most the one excerpt quoting parent_id, so every
+// other quote and every note would be lost. quoteItemsOf reads them all, in
+// order, for the <quotes> block (message.js). The one-quote shape of phase 1
+// (exactly one item, quoting parent_id, no note) gives [] so that envelope
+// stays byte-identical.
+
+export const MAX_QUOTE_ITEMS = 10;
+export const MAX_NOTE_CODE_POINTS = 500;
+const MAX_TITLE_CODE_POINTS = 200;
+const MAX_HREF_CODE_POINTS = 2000;
+const KIND_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+const nonBlank = (v) => typeof v === 'string' && v.trim() !== '';
+const capCodePoints = (s, max) => {
+  const chars = [...s];
+  return chars.length > max ? chars.slice(0, max).join('') : s;
+};
+
+// An in-app route only (same rule as cws-fe isQuoteHref in spirit): starts
+// with one `/`, no backslash, whitespace or control characters.
+function inAppHref(v) {
+  if (typeof v !== 'string' || !v.startsWith('/') || v.startsWith('//')) return undefined;
+  if (/[\\\s\p{Cc}\p{Cf}]/u.test(v) || [...v].length > MAX_HREF_CODE_POINTS) return undefined;
+  return v;
+}
+
+function readQuoteItem(item) {
+  const { attrs } = item;
+  const data = item.data && typeof item.data === 'object' ? item.data : {};
+  const messageId = typeof attrs['message-id'] === 'string' && attrs['message-id'] ? attrs['message-id'] : undefined;
+  const sourceId = typeof attrs['source-id'] === 'string' && attrs['source-id'] ? attrs['source-id'] : undefined;
+  // No source-kind but a message-id: an older chat-message writer / tombstone.
+  let kind = attrs['source-kind'];
+  if (kind === undefined && messageId) kind = 'chat-message';
+  if (typeof kind !== 'string' || !KIND_RE.test(kind)) return null;
+  const id = kind === 'chat-message' ? (messageId ?? sourceId) : sourceId;
+  if (!id) return null;
+
+  const out = { kind, id };
+  if (Number.isSafeInteger(attrs.n) && attrs.n > 0) out.n = attrs.n;
+  if (nonBlank(data.note)) out.note = capCodePoints(data.note, MAX_NOTE_CODE_POINTS);
+  // A tombstone keeps its place, number and note; never any leftover text,
+  // title or link.
+  if (attrs.recalled === true) {
+    out.recalled = true;
+    return out;
+  }
+  if (!nonBlank(data.text)) return null;
+  out.text = capExcerpt(data.text);
+  if (attrs.truncated === true) out.truncated = true;
+  if (nonBlank(data.title)) out.title = capCodePoints(data.title, MAX_TITLE_CODE_POINTS);
+  const href = inAppHref(data.href);
+  if (href) out.href = href;
+  return out;
+}
+
+/**
+ * Every quote of a message (audience=agent `quote` items, in order, at most
+ * MAX_QUOTE_ITEMS), or [] when there is none or the message has the phase-1
+ * one-quote shape, which <replying-to> already shows. Malformed items are
+ * dropped on their own.
+ *
+ * Each entry: { kind, id, n?, text?, truncated?, note?, title?, href?,
+ * recalled?, parent? } — `parent` marks a chat-message quote of parent_id.
+ * Numbering follows the read-side rule (AC-54): when no item carries `n`,
+ * items are numbered by position; otherwise only items with their own `n`
+ * are numbered.
+ *
+ * @returns {Array<object>}
+ */
+export function quoteItemsOf(msg, parentId) {
+  const items = [];
+  for (const raw of agentContextItems(msg, 'quote')) {
+    const it = readQuoteItem(raw);
+    if (!it) continue;
+    if (it.kind === 'chat-message' && parentId !== undefined && parentId !== null
+      && it.id === String(parentId)) it.parent = true;
+    items.push(it);
+    if (items.length >= MAX_QUOTE_ITEMS) break;
+  }
+  if (items.length === 0) return [];
+  if (items.length === 1 && items[0].parent && !items[0].note) return [];
+  if (!items.some((it) => it.n !== undefined)) items.forEach((it, i) => { it.n = i + 1; });
+  return items;
+}

@@ -2679,3 +2679,70 @@ test('conn.action_describe (subprocess): 缺 action / applicationId → 400，�
     assert.equal(seen.length, 0);
   });
 });
+
+// Big integers (taskboard #382, INT 2026-12-17): a Shopee task_id above 2^53
+// was rounded to another shop's task. conn.invoke must parse its params and
+// the response losslessly and send / print the exact digits.
+function runConnRawParams(home, command, rawParams, apiUrl) {
+  return new Promise((resolve) => {
+    const env = { ...process.env, HOME: home, COCO_API_URL: apiUrl, COCO_AUTH_TOKEN: 'test-token', COCO_RPC_LOG: '0' };
+    delete env.OPENMAX_TEST_FORCE_GROUP_GUARD;
+    execFile(process.execPath, [cliPath, command, rawParams], { env }, (error, stdout, stderr) => {
+      resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr });
+    });
+  });
+}
+
+async function bigIntProxyRun(inputSchema) {
+  const BIG = '202612170000131371';
+  const home = setupHome({ connections: {
+    c1: { id: 'c1', applicationId: 'app-1', slug: 'notion', name: 'Notion', status: 'active', credentialMode: 'proxy', credentialSource: 'composio' },
+  } });
+  let executeRaw = null;
+  const server = createServer((req, res) => {
+    if (req.url.includes('/connect/connections/c1/actions/execute')) {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        executeRaw = body;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(`{"data":{"status_code":200,"body":{"response":{"task_id":${BIG}}}},"request_id":"r1"}`);
+      });
+      return;
+    }
+    if (req.method === 'GET' && req.url.includes('/connect/applications/app-1/actions/')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: { name: 'notion/task', input_schema: inputSchema }, request_id: 'r2' }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end('{"error":{"detail":"unexpected"},"request_id":"r0"}');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  try {
+    const out = await runConnRawParams(
+      home, 'conn.invoke',
+      `{"connectionId":"c1","action":"notion/task","params":{"task_id":${BIG},"note":"n"}}`,
+      `http://127.0.0.1:${port}`,
+    );
+    return { ...out, executeRaw, BIG };
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+}
+
+test('conn.invoke big integer: an integer param above 2^53 is sent exactly (raw number where the schema says integer) and the response prints it exactly', async () => {
+  const { code, stdout, executeRaw, BIG } = await bigIntProxyRun({ type: 'object', properties: { task_id: { type: 'integer' }, note: { type: 'string' } } });
+  assert.equal(code, 0, stdout);
+  assert.ok(executeRaw.includes(`"task_id":${BIG}`), `exact raw number expected in the request: ${executeRaw}`);
+  assert.ok(stdout.includes(BIG), `exact digits expected in the output: ${stdout}`);
+  assert.ok(!stdout.includes('202612170000131360') && !executeRaw.includes('202612170000131360'), 'never the rounded value');
+});
+
+test('conn.invoke big integer: without an integer schema the exact digits go as a string (never rounded)', async () => {
+  const { code, stdout, executeRaw, BIG } = await bigIntProxyRun(null);
+  assert.equal(code, 0, stdout);
+  assert.ok(executeRaw.includes(`"task_id":"${BIG}"`), `exact digits expected as a string: ${executeRaw}`);
+  assert.ok(stdout.includes(BIG));
+});

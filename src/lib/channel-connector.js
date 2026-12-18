@@ -1279,6 +1279,10 @@ export function createChannelInstaller({
             orgId,
             apiPath(`/connect/channel-bindings/${binding_id}/credential`),
             { 'X-Channel-Bind-Token': credential_pull_token || '' },
+            undefined,
+            // The bind config is all secrets (bot tokens, app secrets under
+            // channel-specific names): keep the whole body out of the [rpc] log.
+            { sensitiveBody: true },
           );
           config = resp?.config ?? resp?.data?.config ?? null;
         } catch (e) {
