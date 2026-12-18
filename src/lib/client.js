@@ -35,6 +35,7 @@ import { loadConfig, resolveDefaultOrgId } from './config.js';
 import { getAccessToken, invalidate as invalidateToken, exchange as exchangeToken } from './token.js';
 import { cfAccessHeaders } from './cf-access.js';
 import { redactSecrets } from './redact.js';
+import { parseJsonLossless } from './lossless-json.js';
 import { fetchFollowingRedirects } from './follow-redirects.js';
 
 // 401 → refresh-and-retry throttle. Keyed by effective orgId (default-org
@@ -312,7 +313,9 @@ async function doRequest(baseUrl, method, path, { body, query, extraHeaders, org
       throw err;
     }
     let data;
-    try { data = JSON.parse(text); } catch { data = text; }
+    // Lossless: integers beyond 2^53 in a response (e.g. a provider ID relayed
+    // by cws-connect) keep their exact digits as strings.
+    try { data = parseJsonLossless(text); } catch { data = text; }
 
     logRpcResponse(method, url, res.status, data, quietOnSuccess, quietStatuses, logRedactKeys, sensitiveBody);
     return { res, data, text };
