@@ -448,8 +448,9 @@ export const postForOrg  = (orgId, path, body, { timeoutMs, quietOnSuccess, quie
 // a route needs a one-shot bearer that is NOT the org JWT (e.g. cws-connect's
 // X-Channel-Bind-Token, a short-lived credential-pull token). Same org-scoped
 // JWT resolution + D8 envelope unwrapping as getForOrg.
-export const getForOrgWithHeaders = (orgId, path, extraHeaders, query) =>
-  request('GET', path, { query, orgId, extraHeaders });
+// `sensitiveBody` (optional) as for getForOrg (a channel credential pull).
+export const getForOrgWithHeaders = (orgId, path, extraHeaders, query, { sensitiveBody } = {}) =>
+  request('GET', path, { query, orgId, extraHeaders, sensitiveBody });
 // Org-scoped GET for cursor-paged endpoints: same JWT resolution as getForOrg,
 // but resolves to `{ data, next_cursor }` (next_cursor undefined when the server
 // omits it — e.g. the last page, or an older backend without cursor paging).
