@@ -103,6 +103,36 @@ export const CONTINUATION_HOLD_MAX_MS = 10 * 60 * 1000;
 // delay that arbitrarily), widened by this much for timestamp rounding.
 export const REPLY_SKIP_SLACK_MS = 1_000;
 
+// ── session events (multi-session hosts, #497) ─────────────────────────────
+// Steps come from Core's per-session-group events API (session-events.js):
+// one read per session group with an open run, at most this often; a group
+// with no open run is never read.
+export const SESSION_EVENTS_POLL_MS = 1_500;
+// A failed read is retried after 1.5 s, doubling up to this.
+export const SESSION_EVENTS_RETRY_MAX_MS = 60_000;
+// Pages (≤ 100 rows each) read per group per poll when there is a backlog.
+export const SESSION_EVENTS_PAGES_PER_READ = 5;
+// Core's events route is slow (seconds to the first byte on a busy host) and
+// its cost grows with the rows of a page. Once a stream has a cursor every
+// read asks only for the rows after it; a stream without one (first read of a
+// group, or a cursor Core no longer accepts) starts with this many of the
+// newest rows and goes back further, a page of this size at a time, only
+// until it reaches what it must cover (the delivery / the last row handled).
+export const SESSION_EVENTS_START_LIMIT = 20;
+export const SESSION_EVENTS_LOOKBACK_PAGES = 3;
+// Deadline of one events read, headers and body (the Dashboard client's
+// default 5 s stays for every other call). A read still running when the
+// next poll is due is not doubled: that group's poll is skipped.
+export const SESSION_EVENTS_READ_TIMEOUT_MS = 20_000;
+// Event ids kept per group to drop rows seen again after a re-read.
+export const SESSION_EVENTS_SEEN_IDS = 2_000;
+// Core records a delivery after the runtime reported the prompt for it (about
+// half a second later; Core's chat activity pairs them within 2 s).
+export const PROMPT_DELIVERY_LAG_MS = 2_000;
+// A queued message taken this long before the stop hook it follows was taken
+// after that stop (Core workbench/working.js STOP_HOOK_LAG_MS).
+export const STOP_HOOK_LAG_MS = 5_000;
+
 // ── emitter ────────────────────────────────────────────────────────────────
 export const EMIT_TICK_MS = 250;
 export const MERGE_WINDOW_MS = 500;

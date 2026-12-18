@@ -13,6 +13,15 @@
  * the runtime log → attribution decides which run each step belongs to →
  * the emitter sends lossy agent_activity frames over the org's WS → send.js
  * attaches the compacted agent_run (top-level field) to the reply.
+ *
+ * Step source (#497), chosen once at creation from the host's session mode:
+ *   - multi-session (zylos-core 1.x `session_mode: "multi"`, or a mode that
+ *     cannot be read): session-events.js reads Core's events of each run's own
+ *     session group (`readGroupEvents`);
+ *   - single-session 1.x and 0.9.x (no session mode): the runtime-log
+ *     collector + attribution.js, unchanged.
+ * A host switched to multi-session after start shows status only for new
+ * runs until openmax restarts.
  */
 
 import fs from 'fs';
@@ -22,6 +31,8 @@ import { createRunStore } from './run-store.js';
 import { createEmitter } from './emitter.js';
 import { createAttribution } from './attribution.js';
 import { createCollector, readRuntimeName } from './collector.js';
+import { createSessionEvents } from './session-events.js';
+import { sessionMode } from '../../market/zylos-mode.js';
 import { createThrottledLogger } from './throttled-log.js';
 import TaskRegistry from '../task-registry.js';
 import { newRunId, formatMarker, readSpillHead } from './marker.js';
@@ -45,6 +56,16 @@ export const ACTIVITY_TASKS = Object.freeze({
   cleanup: 'activity-cleanup',
 });
 const HOT_TASKS = [ACTIVITY_TASKS.emit, ACTIVITY_TASKS.poll, ACTIVITY_TASKS.discovery];
+
+/**
+ * Where steps come from (#497): 'events' (Core's per-session-group events) on a
+ * multi-session host or when the mode cannot be read (fail closed), 'log'
+ * (the runtime logs) on single-session 1.x and 0.9.x.
+ */
+export function resolveStepSource(zylosDir) {
+  const mode = sessionMode(zylosDir);
+  return mode === 'single' || mode === 'legacy' ? 'log' : 'events';
+}
 
 /** OPENMAX_ACTIVITY wins; otherwise config.activity.enabled === true. Default off. */
 export function resolveActivityEnabled({ env = process.env, config } = {}) {
@@ -149,6 +170,13 @@ export function createActivity({
   runtime,
   codexQuery,
   tasks = new TaskRegistry(),
+  // Multi-session hosts: (group, query) → group-events.js result (comm-bridge
+  // binds it to the shared Dashboard client).
+  readGroupEvents,
+  // Core refused a group read with 403 (no `groups.read` grant): comm-bridge
+  // tells the owner (once per plugin version).
+  onGroupsReadDenied,
+  stepSource,
 } = {}) {
   if (!resolveActivityEnabled({ env, config })) {
     // Disabled: nothing is registered on `tasks`, so no timer ever runs.
@@ -159,6 +187,7 @@ export function createActivity({
   }
 
   const zDir = zylosDir || path.join(homeDir, 'zylos');
+  const source = stepSource || resolveStepSource(zDir);
   const store = createRunStore(runsDir ? { dir: runsDir } : {});
   const stats = newStats();
   const throttle = createThrottledLogger({ warn, now });
@@ -311,43 +340,59 @@ export function createActivity({
     persist: persistRun,
     onGateChange: (orgId, gate) => { gates[orgId] = gate; syncActive(); },
   });
-  const attribution = createAttribution({
-    now,
-    emitter,
-    stats,
-    throttle,
-    persist: persistRun,
-    readSpillHead,
-    spawnContinuation,
-    replySkipped,
-    continuationHoldMs: resolveContinuationHoldMs({ config }),
-    // Called only when the guard-skipped reply acknowledged ONE smart-mode
-    // message seen in the runtime log, identified by its server message id:
-    // only THAT arrival record goes (none without an id, or for an id never
-    // recorded). The guard stays at the latest outstanding arrival and is
-    // lifted only when none is left.
-    onAmbiguousReply: (conv, { msgId } = {}) => {
-      const list = conv ? unregArrivals[conv] : null;
-      if (!list || msgId == null) return;
-      const i = list.findIndex((a) => a.id === String(msgId));
-      if (i === -1) return;
-      list.splice(i, 1);
-      if (!list.length) delete unregArrivals[conv];
-      // A record was evicted unanswered: no proof every outstanding message
-      // was answered — the guard stays as it is.
-      if (unregistered[conv] == null || unregEvicted[conv]) return;
-      if (list.length) unregistered[conv] = Math.max(...list.map((a) => a.at));
-      else delete unregistered[conv];
-      syncActive();
-    },
-    onRunClosed: (run) => {
-      const form = replyForm(run);
-      stats.run_reply_form[form] = (stats.run_reply_form[form] || 0) + 1;
-      syncActive();
-    },
-  });
+  const onRunClosed = (run) => {
+    const form = replyForm(run);
+    stats.run_reply_form[form] = (stats.run_reply_form[form] || 0) + 1;
+    syncActive();
+  };
+  const attribution = source === 'events'
+    ? createSessionEvents({
+      now,
+      emitter,
+      stats,
+      throttle,
+      persist: persistRun,
+      spawnContinuation,
+      // A guard-skipped reply (OPENM-1089 ②) probably answered the run too.
+      hasSkip: (run) => !store.claimExists(run.run_id) && store.readSkip(run.run_id) != null,
+      continuationHoldMs: resolveContinuationHoldMs({ config }),
+      readEvents: readGroupEvents,
+      onAccessDenied: onGroupsReadDenied,
+      onRunClosed,
+    })
+    : createAttribution({
+      now,
+      emitter,
+      stats,
+      throttle,
+      persist: persistRun,
+      readSpillHead,
+      spawnContinuation,
+      replySkipped,
+      continuationHoldMs: resolveContinuationHoldMs({ config }),
+      // Called only when the guard-skipped reply acknowledged ONE smart-mode
+      // message seen in the runtime log, identified by its server message id:
+      // only THAT arrival record goes (none without an id, or for an id never
+      // recorded). The guard stays at the latest outstanding arrival and is
+      // lifted only when none is left.
+      onAmbiguousReply: (conv, { msgId } = {}) => {
+        const list = conv ? unregArrivals[conv] : null;
+        if (!list || msgId == null) return;
+        const i = list.findIndex((a) => a.id === String(msgId));
+        if (i === -1) return;
+        list.splice(i, 1);
+        if (!list.length) delete unregArrivals[conv];
+        // A record was evicted unanswered: no proof every outstanding message
+        // was answered — the guard stays as it is.
+        if (unregistered[conv] == null || unregEvicted[conv]) return;
+        if (list.length) unregistered[conv] = Math.max(...list.map((a) => a.at));
+        else delete unregistered[conv];
+        syncActive();
+      },
+      onRunClosed,
+    });
   const runtimeName = runtime || readRuntimeName(zDir);
-  const collector = createCollector({
+  const collector = source === 'events' ? null : createCollector({
     runtime: runtimeName,
     homeDir,
     zylosDir: zDir,
@@ -377,6 +422,19 @@ export function createActivity({
   }
 
   function pollTick() {
+    if (!collector) {
+      // Session events: claims and timers every tick; each group is read at
+      // most every SESSION_EVENTS_POLL_MS, in the background.
+      if (trackedRuns().length === 0) return;
+      try {
+        checkClaims();
+        attribution.tick();
+      } catch (err) {
+        throttle.warn('session_events_tick', err.message);
+      }
+      void attribution.poll();
+      return;
+    }
     try {
       if (trackedRuns().length === 0) {
         collector.poll();          // lets the collector note it is idle
@@ -392,7 +450,7 @@ export function createActivity({
 
   /** Returned promise: TaskRegistry serializes overlapping discovery ticks. */
   async function discoveryTick() {
-    if (trackedRuns().length === 0) return;
+    if (!collector || trackedRuns().length === 0) return;
     try {
       await collector.discover();
     } catch (err) {
@@ -419,7 +477,7 @@ export function createActivity({
     if (!hotRunning()) return;
     for (const n of HOT_TASKS) tasks.stop(n);
     // The next poll after a restart skips what the log gathered meanwhile.
-    collector.markIdle();
+    collector?.markIdle();
   }
 
   function emitTick() {
@@ -487,6 +545,8 @@ export function createActivity({
 
   return {
     enabled: true,
+    /** 'events' (multi-session: Core's session-group events) or 'log' (runtime logs). */
+    stepSource: source,
     stats,
     store,
     attribution,
@@ -498,6 +558,12 @@ export function createActivity({
       try {
         const run = newRun({ orgId, conversationId, contextConversationId, sourceMessageId, endpoint });
         const runId = run.run_id;
+        // Started single-session, the host is multi-session now: status only
+        // until openmax restarts and takes the session-events source.
+        if (source === 'log' && resolveStepSource(zDir) !== 'log') {
+          run.status_only = true;
+          throttle.warn('session_mode_changed', 'the host switched to multi-session mode; restart openmax to show progress steps');
+        }
         attribution.addRun(run);
         store.writeRun(run);
         stats.runs_registered += 1;
@@ -513,17 +579,20 @@ export function createActivity({
     confirmRun(runId, c4Stdout) {
       const run = attribution.getRun(runId);
       if (!run || run.state !== 'created') return;
+      let out = null;
       try {
-        const out = typeof c4Stdout === 'string' ? JSON.parse(c4Stdout.trim().split('\n').pop()) : c4Stdout;
+        out = typeof c4Stdout === 'string' ? JSON.parse(c4Stdout.trim().split('\n').pop()) : c4Stdout;
         if (out && out.id != null) run.c4_id = out.id;
       } catch {}
+      if (source === 'events') attribution.bindRun(run, out?.sessionGroup);
       run.state = 'queued';
       if (attribution.degraded) run.status_only = true;
       emitter.track(run);
       emitter.setState(run, 'queued');
       emitter.emitNow(run);
       persistRun(run);
-      if (collector.files.size === 0) void tasks.tickNow(ACTIVITY_TASKS.discovery);
+      if (collector && collector.files.size === 0) void tasks.tickNow(ACTIVITY_TASKS.discovery);
+      if (!collector) void attribution.poll();
     },
 
     /** C4 did not take the message: forget the run, send nothing. */
@@ -594,7 +663,7 @@ export function createActivity({
       started = true;
       tasks.start(ACTIVITY_TASKS.cleanup);
       if (openRuns().length > 0) startHot();
-      log(`[activity] agent activity reporting enabled (runtime=${runtimeName})`);
+      log(`[activity] agent activity reporting enabled (runtime=${runtimeName}, steps=${source === 'events' ? 'session events' : 'runtime log'})`);
     },
 
     stop() {
@@ -616,6 +685,7 @@ export function createActivity({
       const send = store.readSendStats();
       return [
         `runs_active=${openRuns().length}`,
+        `steps=${source}`,
         `timers=${hotRunning() ? 'on' : 'off'}`,
         `runs_registered=${stats.runs_registered}`,
         `runs_skipped_not_mentioned=${stats.runs_skipped_not_mentioned}`,
@@ -640,6 +710,13 @@ export function createActivity({
         `runs_closed=${fmtCounts(stats.runs_closed)}`,
         `run_reply_form=${fmtCounts(stats.run_reply_form)}`,
         `server_errors=${fmtCounts(stats.server_errors)}`,
+        ...(source === 'events' ? [
+          `group_reads=${stats.session_events_reads || 0}`,
+          `group_anchored=${stats.session_events_anchored || 0}`,
+          `group_reanchored=${stats.session_events_reanchored || 0}`,
+          `group_read_errors=${fmtCounts(stats.session_events_errors || {})}`,
+          `group_read_busy=${stats.session_events_busy || 0}`,
+        ] : []),
         `send=${fmtCounts(send)}`,
         `gate=${fmtCounts(Object.fromEntries(Object.entries(gates).map(([k, v]) => [k.slice(0, 8), v])))}`,
       ].join(' ');

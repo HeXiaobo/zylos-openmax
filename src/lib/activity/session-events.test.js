@@ -1,0 +1,777 @@
+/**
+ * Multi-session step source (#497): steps come only from Core's events of the
+ * run's own session group. A fake Core keeps one event store for every group
+ * (event_seq allocated across groups, as Core does), serves the plain and the
+ * technical view with signed-like cursors, and can invalidate them (a
+ * Dashboard restart) or fail.
+ *
+ * R1–R4: tool steps (R1) and thinking text (R2–R4) of another session group
+ * must never show on a run.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createActivity, resolveStepSource } from './index.js';
+import { cmpKey, classifyEventTool } from './session-events.js';
+import { createRunStore } from './run-store.js';
+import {
+  NO_REPLY_GRACE_MS, QUEUED_NO_START_TIMEOUT_MS, ACTIVE_IDLE_TIMEOUT_MS, SESSION_EVENTS_POLL_MS,
+} from './constants.js';
+
+const ORG = 'org-1';
+const GA = 'openmax:group-aaaa:topic-1111';     // this message's session group
+const GB = 'openmax:group-bbbb';                // another session on the same host
+const CONV = '019f0000-aaaa-7bbb-8ccc-00000000000a';
+
+// Core 1.1.x plain view: labelled types + transcript tools + commentary turn boundaries.
+const PLAIN_TYPES = new Set([
+  'session_start', 'session_end', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'post_tool_failure',
+  'permission_request', 'stop', 'idle', 'turn_complete', 'assistant_message', 'subagent_start', 'subagent_stop',
+  'reclaim_done', 'crash_detected', 'rotate_done', 'manual_restart_done', 'restart_done', 'wait_health',
+  'no_response_nudge', 'no_response_restart', 'tool_timeout_nudge', 'tool_timeout_restart',
+  'tool_call', 'tool_result', 'input_dequeue', 'dashboard_interrupt',
+]);
+
+function fakeCore(clock) {
+  let seq = 5000;
+  let epoch = 1;
+  const rows = [];
+  const reads = [];
+  let failWith = null;
+  let gate = null;
+  const key = (r) => [r.event_seq, r.id];
+  const enc = (level, group, k) => JSON.stringify({ epoch, level, group, k });
+
+  function add(group, type, { summary = null, metadata = {}, activity = null, role } = {}) {
+    seq += 1;
+    const row = {
+      id: `0000-${String(seq).padStart(8, '0')}`, event_seq: seq, timestamp: new Date(clock.now()).toISOString(),
+      runtime: 'claude', session_id: 's', session_group: group, run_id: 'core-run', event_type: type,
+      category: 'x', summary, duration_ms: null, metadata, source: 'hook', confidence: 'actual', activity,
+      ...(role ? { commentaryRole: role } : {}),
+    };
+    rows.push(row);
+    return row;
+  }
+
+  async function read(group, { level = 'plain', cursor = null, direction = null, limit = 100 } = {}) {
+    reads.push({ group, level, cursor: cursor != null, direction, limit });
+    if (gate) await gate;
+    if (failWith) return typeof failWith === 'function' ? failWith() : failWith;
+    const view = rows.filter((r) => r.session_group === group && (level === 'technical' || PLAIN_TYPES.has(r.event_type)))
+      .map((r) => {
+        if (level !== 'technical') return { ...r };
+        const { activity, commentaryRole, ...rest } = r;
+        return rest;
+      });
+    const page = (items, hasOlder) => ({
+      ok: true,
+      items,
+      nextCursor: hasOlder && items.length ? enc(level, group, key(items[0])) : null,
+      afterCursor: enc(level, group, items.length ? key(items.at(-1)) : (cursor ? JSON.parse(cursor).k : [0, ''])),
+    });
+    if (!cursor) {
+      const items = view.slice(-limit);
+      return page(items, view.length > items.length);
+    }
+    const c = JSON.parse(cursor);
+    if (c.epoch !== epoch || c.level !== level || c.group !== group) return { ok: false, reason: 'invalid_cursor', status: 400 };
+    if (direction === 'before') {
+      const older = view.filter((r) => cmpKey(key(r), c.k) < 0);
+      const items = older.slice(-limit);
+      return page(items, older.length > items.length);
+    }
+    const items = view.filter((r) => cmpKey(key(r), c.k) > 0).slice(0, limit);
+    return { ...page(items, false), nextCursor: null };
+  }
+
+  return {
+    rows, reads, read, add,
+    restartDashboard() { epoch += 1; },
+    fail(res) { failWith = res; },
+    heal() { failWith = null; },
+    /** Reads answer only once the returned function is called (a slow Core). */
+    slow() {
+      let release;
+      gate = new Promise((r) => { release = r; });
+      return () => { gate = null; release(); };
+    },
+    // Claude-shaped rows
+    deliver: (g, c4Id, extra = {}) => add(g, 'deliver', { summary: 'deliver', metadata: { v: 1, decision: 'deliver', pasted_at: clock.now(), conversation_id: c4Id, ...extra } }),
+    prompt: (g) => add(g, 'user_prompt_submit', { summary: 'Prompt received', role: 'boundary' }),
+    dequeue: (g) => add(g, 'input_dequeue', { role: 'boundary' }),
+    text: (g, summary) => add(g, 'assistant_message', { summary, role: 'candidate' }),
+    tool: (g, id, detail, name = 'Bash') => add(g, 'pre_tool_use', {
+      summary: `${name}: ${detail}`, role: 'tool',
+      metadata: { tool_name: name, tool_use_id: id, tool_detail: detail, detail_source: 'description' },
+      activity: { kind: 'tool', label: { key: 'described', arg: detail }, status: 'running', start: true, duration: null },
+    }),
+    toolEnd: (g, id, detail, { failed = false, name = 'Bash' } = {}) => add(g, failed ? 'post_tool_failure' : 'post_tool_use', {
+      summary: `${name}: ${detail}`,
+      metadata: { tool_name: name, tool_use_id: id, tool_detail: detail, detail_source: 'description' },
+      activity: { kind: 'tool', label: { key: 'described', arg: detail }, status: failed ? 'failed' : 'done', start: false, duration: 5 },
+    }),
+    stop: (g) => add(g, 'stop', { summary: 'Stop', role: 'boundary' }),
+    interrupt: (g) => add(g, 'dashboard_interrupt', { role: 'boundary' }),
+    noise: (g) => add(g, 'runtime_health:prompt_submit', { summary: 'prompt_submit' }),
+  };
+}
+
+function setup({ activityConfig = {}, onGroupsReadDenied } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'om-se-'));
+  const runsDir = path.join(home, 'runs');
+  let t = Date.now();
+  const clock = { now: () => t, advance: (ms) => { t += ms; } };
+  const core = fakeCore(clock);
+  const sent = [];
+  const warns = [];
+  const a = createActivity({
+    config: { activity: { enabled: true, ...activityConfig } }, env: {}, now: clock.now, runsDir, homeDir: home, zylosDir: home,
+    stepSource: 'events', readGroupEvents: core.read, warn: (...x) => warns.push(x.join(' ')), onGroupsReadDenied,
+  });
+  a.bindOrgWs(ORG, { lastSentType: null, lastSentAt: 0, trySend(f) { sent.push(JSON.parse(JSON.stringify(f))); return true; } });
+  a.onWsOpen(ORG);
+  const store = createRunStore({ dir: runsDir });
+  let c4 = 100;
+  function newRun(group = GA, conv = CONV, msgId = '7383920118271') {
+    const reg = a.registerRun({ orgId: ORG, conversationId: conv, contextConversationId: conv, sourceMessageId: msgId, endpoint: conv });
+    const id = ++c4;
+    a.confirmRun(reg.runId, `${JSON.stringify({ ok: true, action: 'queued', id, sessionGroup: group })}\n`);
+    return { runId: reg.runId, c4Id: id, run: a.attribution.getRun(reg.runId) };
+  }
+  /** One poll after the read interval: claims, timers, then the group reads. */
+  async function poll() {
+    await a.attribution.idle();          // let a read already in flight (confirmRun starts one) finish
+    clock.advance(SESSION_EVENTS_POLL_MS);
+    a.pollNow();                         // starts the reads that are due
+    await a.attribution.idle();
+    a.emitter.tick();
+  }
+  function replied(runId) {
+    store.createClaim(runId, { state: 'delivered', kind: 'text' });
+  }
+  const titles = (run) => (run.events || []).filter((e) => e.kind === 'tool').map((e) => e.title);
+  const thoughts = (run) => (run.events || []).filter((e) => e.kind === 'commentary').map((e) => e.text);
+  const wire = () => JSON.stringify(sent);
+  return { a, core, clock, sent, warns, store, newRun, poll, replied, titles, thoughts, wire };
+}
+
+test('step source: multi-session (or an unreadable mode) reads session events; single-session 1.x and 0.9.x keep the runtime log', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-se-mode-'));
+  assert.equal(resolveStepSource(dir), 'log', '0.9.x: no .zylos/config.json');
+  fs.mkdirSync(path.join(dir, '.zylos'));
+  const cfg = (v) => fs.writeFileSync(path.join(dir, '.zylos/config.json'), v);
+  cfg(JSON.stringify({ runtime: 'claude' }));
+  assert.equal(resolveStepSource(dir), 'log', '0.9.x / 1.x not migrated: no session_mode');
+  cfg(JSON.stringify({ session_mode: 'single' }));
+  assert.equal(resolveStepSource(dir), 'log');
+  cfg(JSON.stringify({ session_mode: 'multi' }));
+  assert.equal(resolveStepSource(dir), 'events');
+  cfg('{not json');
+  assert.equal(resolveStepSource(dir), 'events', 'fail closed: never the shared logs when the mode is unknown');
+
+  const multi = createActivity({ config: { activity: { enabled: true } }, env: {}, homeDir: dir, zylosDir: dir, runsDir: path.join(dir, 'r1') });
+  assert.equal(multi.collector, null, 'multi-session: no runtime-log collector at all');
+  assert.match(multi.statsLine(), /steps=events/);
+  cfg(JSON.stringify({ session_mode: 'single' }));
+  const single = createActivity({ config: { activity: { enabled: true } }, env: {}, homeDir: dir, zylosDir: dir, runsDir: path.join(dir, 'r2') });
+  assert.ok(single.collector, 'single-session: the runtime-log collector as before');
+  assert.match(single.statsLine(), /steps=log/);
+});
+
+test('step source: a host switched to multi-session after openmax started shows status only for new runs', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-se-switch-'));
+  fs.mkdirSync(path.join(dir, '.zylos'));
+  fs.writeFileSync(path.join(dir, '.zylos/config.json'), JSON.stringify({ session_mode: 'single' }));
+  const warns = [];
+  const a = createActivity({ config: { activity: { enabled: true } }, env: {}, homeDir: dir, zylosDir: dir, runsDir: path.join(dir, 'r'), warn: (...x) => warns.push(x.join(' ')) });
+  const before = a.registerRun({ orgId: ORG, conversationId: CONV, endpoint: CONV });
+  assert.equal(a.attribution.getRun(before.runId).status_only, false);
+  fs.writeFileSync(path.join(dir, '.zylos/config.json'), JSON.stringify({ session_mode: 'multi' }));
+  const after = a.registerRun({ orgId: ORG, conversationId: CONV, endpoint: CONV });
+  assert.equal(a.attribution.getRun(after.runId).status_only, true);
+  assert.ok(warns.some((w) => /restart openmax/.test(w)));
+});
+
+test('R1: tool steps of another session group never reach the run', async () => {
+  const h = setup();
+  const { core } = h;
+  const { runId, c4Id, run } = h.newRun();
+  // The other session works at the same time; its rows interleave with ours in event_seq.
+  core.tool(GB, 'tb1', 'Other session: inspect a table');
+  core.prompt(GA);
+  core.deliver(GA, c4Id);
+  core.toolEnd(GB, 'tb1', 'Other session: inspect a table');
+  core.tool(GA, 'ta1', 'Read current message');
+  core.tool(GB, 'tb2', 'Other session: check an install');
+  core.toolEnd(GA, 'ta1', 'Read current message');
+  await h.poll();
+  core.toolEnd(GB, 'tb2', 'Other session: check an install');
+  await h.poll();
+  assert.deepEqual(h.titles(run), ['Read current message']);
+  assert.equal(run.step_count, 1);
+  assert.equal(run.session_group, GA);
+  h.replied(runId);
+  await h.poll();
+  assert.equal(run.state, 'closed');
+  assert.equal(h.sent.at(-1).payload.state, 'done');
+  assert.doesNotMatch(h.wire(), /Other session/);
+  assert.ok(core.reads.every((r) => r.group === GA), 'only the run\'s own session group is ever read');
+});
+
+test('R2 / R3: commentary written by another session never reaches the run; its own does', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.text(GB, 'Other session thinking: relay this elsewhere.');
+  core.tool(GB, 'tb1', 'Other session relay step');
+  core.text(GA, 'Checking the pricing doc first.');
+  core.text(GB, 'Other session thinking: private notes.');
+  core.tool(GA, 'ta1', 'Read pricing doc');
+  core.toolEnd(GA, 'ta1', 'Read pricing doc');
+  core.tool(GB, 'tb2', 'Other session notes step');
+  await h.poll();
+  await h.poll();
+  assert.deepEqual(h.thoughts(run), ['Checking the pricing doc first.']);
+  assert.deepEqual(h.titles(run), ['Read pricing doc']);
+  assert.doesNotMatch(h.wire(), /Other session/);
+});
+
+test('R4: another session\'s thinking and tool step stay out of a run that only reads and replies', async () => {
+  const h = setup();
+  const { core } = h;
+  const { runId, run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.text(GB, 'Other session thinking: nothing running.');
+  core.tool(GB, 'tb1', 'Other session ack step');
+  core.tool(GA, 'ta1', 'Read current message', 'Read');
+  core.toolEnd(GA, 'ta1', 'Read current message', { name: 'Read' });
+  core.toolEnd(GB, 'tb1', 'Other session ack step');
+  await h.poll();
+  h.replied(runId);
+  core.stop(GA);
+  await h.poll();
+  assert.equal(run.state, 'closed');
+  assert.deepEqual((run.events || []).map((e) => e.kind), ['tool']);
+  assert.equal(run.events[0].category, 'read');
+  assert.doesNotMatch(h.wire(), /Other session/);
+});
+
+test('anchoring: only rows after the message\'s own delivery count (earlier work of the same session is not the run\'s)', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  // The previous turn of this session, before the delivery.
+  core.prompt(GA);
+  core.text(GA, 'Old turn thinking');
+  core.tool(GA, 'old1', 'Previous message work');
+  core.toolEnd(GA, 'old1', 'Previous message work');
+  core.stop(GA);
+  await h.poll();
+  assert.equal(run.state, 'queued', 'not delivered yet: waits');
+  assert.equal((run.events || []).length, 0);
+  // Now the delivery (Core records it after the prompt it caused).
+  core.prompt(GA);
+  core.noise(GA);
+  core.deliver(GA, run.c4_id + 1000);       // another message's delivery: not ours
+  core.deliver(GA, run.c4_id);
+  core.tool(GA, 'a1', 'Our work');
+  await h.poll();
+  assert.equal(run.state, 'active');
+  assert.ok(Number.isFinite(run.exec_started_at));
+  assert.deepEqual(h.titles(run), ['Our work']);
+  assert.doesNotMatch(h.wire(), /Previous message work|Old turn thinking/);
+});
+
+test('anchoring: a prompt recorded after the delivery does not end the run\'s own turn', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.deliver(GA, run.c4_id);
+  core.prompt(GA);        // the prompt of this very delivery, recorded just after it
+  core.tool(GA, 'a1', 'Work');
+  await h.poll();
+  assert.equal(run.state, 'active');
+  assert.equal(run._awaitNoReply, false);
+  assert.deepEqual(h.titles(run), ['Work']);
+});
+
+test('anchoring: a delivery older than the first read (already in Core when the group is first read) is still found', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  for (let i = 0; i < 150; i++) core.noise(GA);        // technical-only rows push it off the newest page
+  core.tool(GA, 'a1', 'Work after a burst');
+  await h.poll();
+  assert.equal(run.state, 'active');
+  assert.deepEqual(h.titles(run), ['Work after a burst']);
+});
+
+test('one read per session group per interval, shared by its runs; plain only once a run is anchored; idle groups are not read', async () => {
+  const h = setup();
+  const { core } = h;
+  const r1 = h.newRun();
+  const r2 = h.newRun();
+  await h.poll();
+  assert.deepEqual(core.reads.map((r) => r.level), ['technical', 'technical'],
+    'nothing delivered yet: only the delivery lookup — once at the first confirm (shared by the second), once per interval');
+  core.reads.length = 0;
+  core.prompt(GA);
+  core.deliver(GA, r1.c4Id);
+  core.deliver(GA, r2.c4Id);
+  core.tool(GA, 'a1', 'First');
+  await h.poll();
+  assert.deepEqual(core.reads.map((r) => r.level), ['technical', 'plain']);
+  core.reads.length = 0;
+  await h.poll();
+  assert.deepEqual(core.reads.map((r) => r.level), ['plain'], 'all anchored: one plain read per poll for both runs');
+  // A poll inside the interval reads nothing.
+  core.reads.length = 0;
+  h.a.pollNow();
+  await h.a.attribution.idle();
+  assert.equal(core.reads.length, 0);
+  // Both runs answered and their turn ended: the group is no longer read.
+  h.replied(r1.runId);
+  h.replied(r2.runId);
+  core.stop(GA);
+  await h.poll();
+  await h.poll();
+  core.reads.length = 0;
+  await h.poll();
+  await h.poll();
+  assert.equal(core.reads.length, 0, 'no open run: zero reads');
+});
+
+test('two messages in one session group: the earliest unanswered run takes the steps; after its reply the next one does', async () => {
+  const h = setup();
+  const { core } = h;
+  const r1 = h.newRun(GA, CONV, '1');
+  const r2 = h.newRun(GA, CONV, '2');
+  core.prompt(GA);
+  core.deliver(GA, r1.c4Id);
+  core.deliver(GA, r2.c4Id);
+  core.tool(GA, 'a1', 'For the first');
+  await h.poll();
+  h.replied(r1.runId);
+  await h.poll();
+  core.tool(GA, 'a2', 'For the second');
+  await h.poll();
+  assert.deepEqual(h.titles(r1.run), ['For the first']);
+  assert.deepEqual(h.titles(r2.run), ['For the second']);
+});
+
+test('a message delivered while the session works on another is queued behind it: it starts at the next input', async () => {
+  const h = setup();
+  const { core } = h;
+  const r1 = h.newRun(GA, CONV, '1');
+  core.prompt(GA);
+  core.deliver(GA, r1.c4Id);
+  core.tool(GA, 'a1', 'Long work');
+  await h.poll();
+  h.clock.advance(10_000);
+  const r2 = h.newRun(GA, CONV, '2');
+  core.deliver(GA, r2.c4Id);
+  core.toolEnd(GA, 'a1', 'Long work');
+  await h.poll();
+  h.replied(r1.runId);
+  await h.poll();
+  core.stop(GA);
+  await h.poll();
+  assert.equal(r1.run.state, 'closed');
+  assert.equal(r2.run.state, 'active', 'waiting for its turn, not ended');
+  core.dequeue(GA);
+  core.tool(GA, 'b1', 'Second message work');
+  await h.poll();
+  assert.deepEqual(h.titles(r2.run), ['Second message work']);
+  assert.equal(r2.run._awaitNoReply, false);
+});
+
+test('turn end: an answered run closes done; an unanswered one gets the no-reply grace, then done / no_reply', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.tool(GA, 'a1', 'Work');
+  core.toolEnd(GA, 'a1', 'Work');
+  core.stop(GA);
+  await h.poll();
+  assert.equal(run._awaitNoReply, true);
+  assert.notEqual(run.state, 'closed');
+  h.clock.advance(NO_REPLY_GRACE_MS);
+  await h.poll();
+  assert.equal(run.state, 'closed');
+  assert.equal(h.sent.at(-1).payload.state, 'done');
+  assert.equal(run.reason, 'no_reply');
+});
+
+test('continuation: steps after the reply in the same turn open a held continuation run', async () => {
+  const h = setup();
+  const { core } = h;
+  const { runId, run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.tool(GA, 'a1', 'Acknowledge');
+  core.toolEnd(GA, 'a1', 'Acknowledge');
+  await h.poll();
+  h.replied(runId);
+  await h.poll();
+  assert.equal(run.state, 'closed');
+  core.tool(GA, 'a2', 'Keep working after the ack');
+  await h.poll();
+  const cont = [...h.a.attribution.runs.values()].find((r) => r.continues === runId);
+  assert.ok(cont, 'a continuation of the answered run');
+  assert.deepEqual(h.titles(cont), ['Keep working after the ack']);
+  assert.equal(cont.session_group, GA);
+  core.stop(GA);
+  await h.poll();
+  assert.equal(cont.state, 'closed');
+  assert.equal(cont.discarded, true, 'ended unanswered while held: dropped, no orphan card');
+});
+
+test('stop / stop all (dashboard_interrupt) ends the turn\'s unanswered runs at once as interrupted (#499)', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.tool(GA, 'a1', 'Work');
+  await h.poll();
+  core.interrupt(GA);
+  await h.poll();
+  assert.equal(run.state, 'closed');
+  assert.equal(run.reason, 'interrupted');
+  assert.equal(h.sent.at(-1).payload.state, 'failed');
+});
+
+test('a restart lifecycle event ends the turn\'s runs failed / runtime_restarted; an answered one done', async () => {
+  for (const type of ['crash_detected', 'no_response_restart', 'reclaim_done', 'session_end']) {
+    const h = setup();
+    const { core } = h;
+    const r1 = h.newRun(GA, CONV, '1');
+    const r2 = h.newRun(GA, CONV, '2');
+    core.prompt(GA);
+    core.deliver(GA, r1.c4Id);
+    core.deliver(GA, r2.c4Id);
+    core.tool(GA, 'a1', 'Work');
+    await h.poll();
+    h.store.createClaim(r1.runId, { state: 'pending' });
+    await h.poll();
+    core.add(GA, type, { summary: type });
+    await h.poll();
+    assert.equal(r1.run.state, 'closed', type);
+    assert.equal(r1.run.reason, null, `${type}: answered → done`);
+    assert.equal(r2.run.state, 'closed', type);
+    assert.equal(r2.run.reason, 'runtime_restarted', type);
+  }
+});
+
+test('timeouts: a message never delivered ends done / no_reply after QUEUED_NO_START; an idle started run ends interrupted', async () => {
+  const h = setup();
+  const { core } = h;
+  const never = h.newRun(GA, CONV, '1');
+  h.clock.advance(QUEUED_NO_START_TIMEOUT_MS);
+  await h.poll();
+  assert.equal(never.run.state, 'closed');
+  assert.equal(never.run.reason, 'no_reply');
+
+  const idle = h.newRun(GA, CONV, '2');
+  core.prompt(GA);
+  core.deliver(GA, idle.c4Id);
+  core.tool(GA, 'a1', 'Hangs');
+  await h.poll();
+  assert.equal(idle.run.state, 'active');
+  h.clock.advance(ACTIVE_IDLE_TIMEOUT_MS);
+  await h.poll();
+  assert.equal(idle.run.state, 'closed');
+  assert.equal(idle.run.reason, 'interrupted');
+});
+
+test('fail closed: 401 / 403 / 404 / other 4xx / unknown shape → status only for good, no steps, read retried with backoff', async () => {
+  for (const res of [
+    { ok: false, reason: 'forbidden', status: 401 },
+    { ok: false, reason: 'forbidden', status: 403 },
+    { ok: false, reason: 'forbidden' },
+    { ok: false, reason: 'not_found', status: 404 },
+    { ok: false, reason: 'http_400', status: 400 },
+    { ok: false, reason: 'unknown_shape', status: 200 },
+  ]) {
+    const h = setup();
+    const { core } = h;
+    const { runId, run } = h.newRun();
+    core.prompt(GA);
+    core.deliver(GA, run.c4_id);
+    core.tool(GA, 'a1', 'Secret work title');
+    core.fail(res);
+    await h.poll();
+    const label = res.reason + (res.status || '');
+    assert.equal(run.status_only, true, label);
+    assert.equal((run.events || []).length, 0, label);
+    assert.ok(h.warns.some((w) => /status only/.test(w)), label);
+    // Backoff: the next read waits longer than one interval.
+    const n = core.reads.length;
+    h.clock.advance(SESSION_EVENTS_POLL_MS);
+    h.a.pollNow();
+    await h.a.attribution.idle();
+    assert.ok(core.reads.length - n <= 1, label);
+    // Reads recover: the run stays status only (fail closed), and still ends on its reply.
+    core.heal();
+    h.clock.advance(60_000);
+    await h.poll();
+    await h.poll();
+    assert.equal((run.events || []).length, 0, `${label}: no steps after recovery either`);
+    h.replied(runId);
+    await h.poll();
+    assert.equal(run.state, 'closed', label);
+    assert.equal(h.sent.at(-1).payload.state, 'done', label);
+    assert.doesNotMatch(h.wire(), /Secret work title/, label);
+    assert.equal(JSON.stringify(h.sent.at(-1).payload.steps || []), '[]', label);
+  }
+});
+
+test('a slow or passing failure (timeout, unreachable, 5xx, throw) shows nothing new while it lasts, never the runtime logs; the next good read goes on from the same row', async () => {
+  for (const res of [
+    { ok: false, reason: 'timeout' },
+    { ok: false, reason: 'unreachable' },
+    { ok: false, reason: 'http_503', status: 503 },
+    () => { throw new Error('socket hang up'); },
+  ]) {
+    const h = setup();
+    const { core } = h;
+    const { runId, run } = h.newRun();
+    core.prompt(GA);
+    core.deliver(GA, run.c4_id);
+    core.tool(GA, 'a1', 'First step');
+    await h.poll();
+    assert.deepEqual(h.titles(run), ['First step']);
+    core.tool(GA, 'a2', 'Second step');
+    core.tool(GB, 'b1', 'Other session step');
+    core.fail(res);
+    await h.poll();
+    const label = typeof res === 'function' ? 'throws' : res.reason;
+    assert.equal(run.status_only, false, label);
+    assert.deepEqual(h.titles(run), ['First step'], `${label}: nothing new while reads fail`);
+    assert.ok(h.warns.some((w) => /no new steps until a read succeeds/.test(w)), label);
+    // Backoff.
+    const n = core.reads.length;
+    h.clock.advance(SESSION_EVENTS_POLL_MS);
+    h.a.pollNow();
+    await h.a.attribution.idle();
+    assert.ok(core.reads.length - n <= 1, label);
+    core.heal();
+    h.clock.advance(60_000);
+    await h.poll();
+    assert.deepEqual(h.titles(run), ['First step', 'Second step'], `${label}: the cursor was kept`);
+    h.replied(runId);
+    core.stop(GA);
+    await h.poll();
+    assert.equal(run.state, 'closed', label);
+    assert.doesNotMatch(h.wire(), /Other session step/, label);
+  }
+});
+
+test('a read still in flight is never doubled: the group\'s next polls are skipped until it ends', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  await h.a.attribution.idle();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.tool(GA, 'a1', 'Own step');
+  // Core answers slowly: the next read hangs until released.
+  const release = core.slow();
+  h.clock.advance(SESSION_EVENTS_POLL_MS);
+  h.a.pollNow();
+  const reads = core.reads.length;
+  assert.ok(reads > 0);
+  for (let i = 0; i < 5; i++) {
+    h.clock.advance(SESSION_EVENTS_POLL_MS);
+    h.a.pollNow();                   // the service's poll tick
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(core.reads.length, reads, 'one read in flight, the polls meanwhile skipped');
+  assert.match(h.a.statsLine(), /group_read_busy=5/);
+  release();
+  await h.a.attribution.idle();
+  h.clock.advance(SESSION_EVENTS_POLL_MS);
+  await h.poll();
+  assert.deepEqual(h.titles(run), ['Own step'], 'after the slow read, reading goes on');
+});
+
+test('fail closed: a run whose group cannot be read is not ended by the 5-minute no-start rule; its reply ends it', async () => {
+  const h = setup();
+  const { core } = h;
+  core.fail({ ok: false, reason: 'forbidden', status: 403 });
+  const { runId, run } = h.newRun();
+  await h.poll();
+  h.clock.advance(QUEUED_NO_START_TIMEOUT_MS + 1000);
+  await h.poll();
+  assert.notEqual(run.state, 'closed', 'still being worked on, as far as anyone can tell');
+  h.replied(runId);
+  await h.poll();
+  assert.equal(run.state, 'closed');
+  assert.equal(run.reason, null);
+  // Never answered: done / no_reply after ACTIVE_IDLE_TIMEOUT_MS.
+  const lost = h.newRun(GA, CONV, '9');
+  h.clock.advance(ACTIVE_IDLE_TIMEOUT_MS);
+  await h.poll();
+  assert.equal(lost.run.state, 'closed');
+  assert.equal(lost.run.reason, 'no_reply');
+});
+
+test('fail closed: a C4 answer without a session group → status only, nothing read', async () => {
+  const h = setup();
+  const reg = h.a.registerRun({ orgId: ORG, conversationId: CONV, endpoint: CONV });
+  h.a.confirmRun(reg.runId, '{"ok":true,"id":5}\n');
+  await h.poll();
+  assert.equal(h.a.attribution.getRun(reg.runId).status_only, true);
+  assert.equal(h.core.reads.length, 0);
+});
+
+test('cursor invalidation (Dashboard restart): the stream is read again past the anchor and rows are not handled twice', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.tool(GA, 'a1', 'Before restart');
+  core.toolEnd(GA, 'a1', 'Before restart');
+  await h.poll();
+  core.restartDashboard();
+  core.tool(GA, 'a2', 'After restart');
+  await h.poll();
+  core.tool(GA, 'a3', 'Later');
+  await h.poll();
+  assert.deepEqual(h.titles(run), ['Before restart', 'After restart', 'Later']);
+  assert.equal(run.step_count, 3);
+  assert.equal(run.status_only, false, 'an invalidated cursor is not an error');
+  assert.match(h.a.statsLine(), /group_reanchored=1/);
+});
+
+test('cursor invalidation while waiting for the delivery: the delivery is still found', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  await h.poll();
+  core.restartDashboard();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.tool(GA, 'a1', 'Work');
+  await h.poll();
+  assert.equal(run.state, 'active');
+  assert.deepEqual(h.titles(run), ['Work']);
+});
+
+test('subagent rows and wait / poll calls are not steps; a failed tool ends as error', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.add(GA, 'pre_tool_use', {
+    metadata: { tool_name: 'Bash', tool_use_id: 'sub1', tool_detail: 'Subagent command', detail_source: 'description', agent_id: 'a01' },
+    activity: { kind: 'tool', label: { key: 'described', arg: 'Subagent command' }, status: 'running', start: true, duration: null }, role: 'tool',
+  });
+  core.add(GA, 'pre_tool_use', {
+    metadata: { tool_name: 'TaskOutput', tool_use_id: 'w1' },
+    activity: { kind: 'tool', label: { key: 'tool' }, status: 'running', start: true, duration: null }, role: 'tool',
+  });
+  core.tool(GA, 'a1', 'Breaks');
+  core.toolEnd(GA, 'a1', 'Breaks', { failed: true });
+  await h.poll();
+  assert.deepEqual(h.titles(run), ['Breaks']);
+  assert.equal(run.events[0].error, true);
+  assert.doesNotMatch(h.wire(), /Subagent command/);
+});
+
+test('commentary shows only before a step of the same turn (as Core\'s own page): a final text with no step after it is not shown', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.text(GA, 'Looking it up.');
+  core.tool(GA, 'a1', 'Look up');
+  core.toolEnd(GA, 'a1', 'Look up');
+  core.text(GA, 'Here is the final answer text.');
+  core.stop(GA);
+  await h.poll();
+  assert.deepEqual(h.thoughts(run), ['Looking it up.']);
+});
+
+test('classifyEventTool: Core\'s tool detail gives the log path\'s categories, titles and objects', () => {
+  const row = (tool_name, tool_detail, extra = {}) => ({ metadata: { tool_name, tool_detail, ...extra } });
+  assert.deepEqual(classifyEventTool(row('Bash', 'List files', { detail_source: 'description' })), { category: 'command', signals: classifyEventTool(row('Bash', 'List files', { detail_source: 'description' })).signals, title: 'List files' });
+  assert.equal(classifyEventTool(row('Bash', 'rm -rf /secret', { detail_source: 'command' })).title, undefined, 'only the agent\'s own description is a title');
+  assert.equal(classifyEventTool(row('Read', 'src/lib/confirm-params.js')).object, 'confirm-params.js');
+  assert.equal(classifyEventTool(row('Read', 'src/lib/confirm-params.js')).category, 'read');
+  assert.equal(classifyEventTool(row('Edit', 'workspace/x/build.py')).category, 'edit');
+  assert.equal(classifyEventTool(row('WebFetch', 'docs.composio.dev/toolkits/outlook')).object, 'docs.composio.dev');
+  assert.equal(classifyEventTool(row('WebSearch', '"error 105001"')).category, 'search_web');
+  assert.equal(classifyEventTool(row('Skill', 'openmax-product-faq')).category, 'kb');
+  assert.equal(classifyEventTool(row('Agent', 'Fix findings')).title, 'Fix findings');
+  assert.equal(classifyEventTool(row('TaskOutput', '')).category, 'waiting');
+  assert.equal(classifyEventTool({ metadata: { tool_name: 'apply_patch' }, activity: { label: { key: 'edit', arg: 'src/a/b.js' } } }).object, 'b.js');
+});
+
+test('no groups.read grant (403): the owner-notice hook is called once per process; other failures never call it', async () => {
+  let denied = 0;
+  const h = setup({ onGroupsReadDenied: () => { denied += 1; } });
+  h.core.fail({ ok: false, reason: 'forbidden', status: 403 });
+  h.newRun(GA, CONV, '1');
+  h.newRun(GB, CONV, '2');
+  await h.poll();
+  h.clock.advance(60_000);
+  await h.poll();
+  assert.equal(denied, 1, 'two groups, several refused reads: one call');
+
+  for (const res of [
+    { ok: false, reason: 'forbidden', status: 401 },
+    { ok: false, reason: 'forbidden' },
+    { ok: false, reason: 'not_found', status: 404 },
+    { ok: false, reason: 'http_500', status: 500 },
+    { ok: false, reason: 'unknown_shape', status: 200 },
+  ]) {
+    let calls = 0;
+    const o = setup({ onGroupsReadDenied: () => { calls += 1; } });
+    o.core.fail(res);
+    o.newRun();
+    await o.poll();
+    assert.equal(calls, 0, JSON.stringify(res));
+  }
+});
+
+test('reads stay small: a stream starts from the 20 newest rows (back only as far as the run), then reads only after its cursor', async () => {
+  const h = setup();
+  const { core, clock } = h;
+  // A busy group: lots of history before the message.
+  for (let i = 0; i < 300; i++) core.noise(GA);
+  clock.advance(10_000);
+  for (let i = 0; i < 30; i++) core.noise(GA);   // newer than the run's creation minus the lag
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  core.tool(GA, 'a1', 'Own step');
+  await h.poll();
+  await h.poll();
+  core.tool(GA, 'a2', 'Next step');
+  await h.poll();
+  assert.deepEqual(h.titles(run), ['Own step', 'Next step']);
+  const starts = core.reads.filter((r) => !r.cursor);
+  assert.ok(starts.length >= 1);
+  for (const r of starts) assert.equal(r.limit, 20, 'a start read asks for 20 rows');
+  const back = core.reads.filter((r) => r.direction === 'before');
+  for (const r of back) assert.equal(r.limit, 20);
+  assert.ok(back.filter((r) => r.level === 'technical').length <= 1,
+    'paging back stops once the rows reach the run: the 300 older rows are never read');
+  const rest = core.reads.slice(core.reads.indexOf(starts.at(-1)) + 1).filter((r) => r.direction !== 'before');
+  assert.ok(rest.length >= 2);
+  for (const r of rest) assert.deepEqual([r.cursor, r.direction], [true, 'after'], 'after the start: only rows after the cursor');
+});
