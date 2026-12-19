@@ -49,7 +49,14 @@ function setup({ activityConfig = {} } = {}) {
   activity.onWsOpen(ORG);
   let uuid = 0;
   const append = (rec) => fs.appendFileSync(logFile, `${JSON.stringify({ isSidechain: false, sessionId: sid, uuid: `u${++uuid}`, timestamp: new Date(t).toISOString(), ...rec })}\n`);
-  return { activity, clock, sent, append, runsDir, warns };
+  // Another runtime log in the same project dir (a second session, or the one a restarted runtime opens).
+  const appendTo = (file, rec) => fs.appendFileSync(file, `${JSON.stringify({ isSidechain: false, sessionId: path.basename(file, '.jsonl'), uuid: `u${++uuid}`, timestamp: new Date(t).toISOString(), ...rec })}\n`);
+  const newLog = (sid2) => {
+    const file = path.join(projDir, `${sid2}.jsonl`);
+    fs.writeFileSync(file, '');
+    return file;
+  };
+  return { activity, clock, sent, append, appendTo, newLog, logFile, runsDir, warns };
 }
 
 test('inbound → queued → thinking → tool → done frames, and the reply agent_run', async () => {
@@ -1243,4 +1250,364 @@ test('OPENM-1831 a run whose reply was delivered stays done when the turn is the
   assert.equal(lastFrame(h.sent, reg.runId).end_reason, undefined);
   assert.match(h.activity.statsLine(), /runs_closed=\{done:1\}/);
   h.activity.stop();
+});
+
+// ── OPENM-1831 AC-14: stop all on a multi-session Agent ──
+// Record shapes and file order from the INT incident (Claude Code 2.1.280,
+// 4 messages, stop all while the first two ran in one turn and two more sat in
+// Claude Code's own queue).
+
+const STOP_NOTICE = '[系统提示] Ada（Agent 主人）在 11:48（UTC）停止了你在这个会话里当前正在做的事。如果你当时正在处理某个请求，就停下，不要继续，也停掉为它启动的后台任务；不要回复这条提示。只停当前这一件：之前答应以后要做的待办、定时任务和别的会话都照常进行。之后的新消息照常处理；如果新消息明确要你接着做刚才停下的事，按新消息做。';
+const groupMsg = (reg, sid, text) => `${reg.marker}[OPENMAX GROUP:群A] (org: Acme)\n<message-context conversation-id="${CONV}" source-message-id="${sid}"/>\n<current-message>\nAlice said: ${text}\n</current-message>${RV('openmax', `${CONV}|type:group|msg:${sid}`)}`;
+
+async function groupRuns(h, names) {
+  const regs = names.map((n, i) => {
+    const sid = String(1789917570006 + i);
+    const reg = h.activity.registerRun({ orgId: ORG, conversationId: CONV, contextConversationId: CONV, sourceMessageId: sid, endpoint: `${CONV}|type:group|msg:${sid}` });
+    h.activity.confirmRun(reg.runId, `{"ok":true,"id":${236 + i}}\n`);
+    return { ...reg, body: groupMsg(reg, sid, n) };
+  });
+  await h.activity.collector.discover();
+  return regs;
+}
+const readCall = (id, n) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: `/h/zylos/comm-bridge/attachments/conv-${n}/message.txt` } }] } });
+const readResult = (id) => ({ type: 'user', message: { content: [{ tool_use_id: id, type: 'tool_result', content: '…' }] } });
+const qop = (operation, content, extra = {}) => ({ type: 'queue-operation', operation, ...(content != null ? { content } : {}), ...extra });
+const ended = (h, reg) => {
+  const f = lastFrame(h.sent, reg.runId);
+  return `${f.state}/${f.end_reason ?? '-'}`;
+};
+
+/** 故宫 opens the turn, 长城1 is absorbed into it, 长城2 / 西湖 wait in Claude Code's queue. */
+function beforeStop(h, [gugong, cc1, cc2, xihu]) {
+  h.clock.advance(200);
+  h.append({ type: 'user', message: { role: 'user', content: gugong.body } });
+  h.append(readCall('toolu_g', 236));
+  h.append(readResult('toolu_g'));
+  h.append(qop('enqueue', cc1.body));
+  h.append(qop('remove', cc1.body, { reason: 'absorbed_mid_turn' }));
+  h.append(readCall('toolu_c1', 237));
+  h.append(readResult('toolu_c1'));
+  h.append(qop('enqueue', cc2.body));
+  h.append(qop('enqueue', xihu.body));
+  h.activity.pollNow();
+  h.clock.advance(2100);
+  h.activity.emitter.tick();                             // gate open
+}
+
+/** The Esc: the dequeues are logged before the interrupt marker, then the two queued prompts. */
+function escWithQueue(h, [, , cc2, xihu]) {
+  h.clock.advance(1000);
+  h.append(qop('dequeue'));
+  h.append(qop('dequeue'));
+  h.append({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] }, interruptedMessageId: 'msg_1' });
+  h.append({ type: 'user', message: { role: 'user', content: cc2.body }, promptSource: 'queued' });
+  h.append({ type: 'user', message: { role: 'user', content: xihu.body }, promptSource: 'queued' });
+  h.activity.pollNow();
+}
+
+/** The new turn reads both queued messages, absorbs the notice and stops without a reply. */
+function afterStop(h, { notice = true } = {}) {
+  h.clock.advance(1000);
+  if (notice) h.append(qop('enqueue', STOP_NOTICE));
+  h.append(readCall('toolu_c2', 238));
+  h.append(readResult('toolu_c2'));
+  h.append(readCall('toolu_x', 239));
+  h.append(readResult('toolu_x'));
+  if (notice) {
+    h.append({ type: 'attachment', attachment: { type: 'queued_command', prompt: STOP_NOTICE, commandMode: 'prompt' } });
+    h.append(qop('remove', STOP_NOTICE, { reason: 'absorbed_mid_turn' }));
+  }
+  h.append({ type: 'assistant', message: { content: [{ type: 'text', text: 'Stopping — all in-flight work is halted per the interrupt. Not replying.' }], stop_reason: 'end_turn' } });
+  h.append({ type: 'system', subtype: 'turn_duration', durationMs: 6139 });
+  h.activity.pollNow();
+}
+
+test('OPENM-1831 AC-14 stop all: the interrupted turn and the runs queued in the runtime all end failed / interrupted at once', async () => {
+  const h = setup();
+  const regs = await groupRuns(h, ['故宫', '长城', '长城', '西湖']);
+  beforeStop(h, regs);
+  escWithQueue(h, regs);
+  // The interrupt marker after the dequeues still ends the cut turn's runs.
+  assert.equal(ended(h, regs[0]), 'failed/interrupted');
+  assert.equal(ended(h, regs[1]), 'failed/interrupted');
+  afterStop(h);
+  for (const reg of regs) assert.equal(ended(h, reg), 'failed/interrupted', reg.runId);
+  assert.equal(h.activity.attribution.openRuns().length, 0, 'no 120 s no-reply wait');
+  for (const f of h.sent) assert.deepEqual(validateFrameV3(f.payload), []);
+  // Nothing re-closes them after the grace.
+  const n = h.sent.length;
+  h.clock.advance(200_000);
+  h.activity.pollNow();
+  h.activity.emitter.tick();
+  assert.equal(h.sent.length, n);
+  assert.match(h.activity.statsLine(), /runs_closed=\{failed\/interrupted:4\}/);
+  assert.match(h.activity.statsLine(), /stop_all_notices=1 /, 'one notice (enqueue + its echoes)');
+  h.activity.stop();
+});
+
+test('OPENM-1831 AC-14 stop all: notice logged while the stopped turn still runs (before the Esc lands)', async () => {
+  const h = setup();
+  const regs = await groupRuns(h, ['故宫', '长城', '西湖']);
+  const [gugong, cc, xihu] = regs;
+  h.clock.advance(200);
+  h.append({ type: 'user', message: { role: 'user', content: gugong.body } });
+  h.append(qop('enqueue', cc.body));
+  h.append(qop('enqueue', xihu.body));
+  h.append(readCall('toolu_g', 236));
+  h.activity.pollNow();
+  h.clock.advance(2100);
+  h.activity.emitter.tick();
+  h.append(qop('enqueue', STOP_NOTICE));
+  h.append(readResult('toolu_g'));
+  h.append(qop('dequeue'));
+  h.append({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+  h.append({ type: 'user', message: { role: 'user', content: cc.body }, promptSource: 'queued' });
+  h.append(readCall('toolu_c', 237));
+  h.append(readResult('toolu_c'));
+  h.append({ type: 'user', message: { role: 'user', content: xihu.body }, promptSource: 'queued' });
+  h.append(qop('remove', STOP_NOTICE, { reason: 'absorbed_mid_turn' }));
+  h.append({ type: 'assistant', message: { content: [{ type: 'text', text: '已停止。' }] } });
+  h.append({ type: 'system', subtype: 'turn_duration', durationMs: 3000 });
+  h.activity.pollNow();
+  for (const reg of regs) assert.equal(ended(h, reg), 'failed/interrupted', reg.runId);
+  h.activity.stop();
+});
+
+test('OPENM-1831 AC-14 stop all: a run that replies after the stop still ends done', async () => {
+  const h = setup();
+  const regs = await groupRuns(h, ['故宫', '长城', '长城', '西湖']);
+  beforeStop(h, regs);
+  escWithQueue(h, regs);
+  h.clock.advance(500);
+  h.append(qop('enqueue', STOP_NOTICE));
+  h.activity.pollNow();
+  // 西湖 is answered anyway (send.js's claim turns delivered).
+  h.activity.attribution.noteReplyDelivered(regs[3].runId);
+  afterStop(h, { notice: false });
+  assert.equal(ended(h, regs[3]), 'done/-');
+  assert.equal(ended(h, regs[2]), 'failed/interrupted');
+  h.activity.stop();
+});
+
+test('OPENM-1831 Esc without a stop-all notice (single stop / no notice): only the interrupted turn is stopped; the queued runs keep the no-reply rule', async () => {
+  const h = setup();
+  const regs = await groupRuns(h, ['故宫', '长城', '长城', '西湖']);
+  beforeStop(h, regs);
+  escWithQueue(h, regs);
+  afterStop(h, { notice: false });
+  assert.equal(ended(h, regs[0]), 'failed/interrupted');
+  assert.equal(ended(h, regs[1]), 'failed/interrupted');
+  assert.equal(h.activity.attribution.openRuns().length, 2, '长城2 / 西湖 wait for the grace');
+  h.clock.advance(121_000);
+  h.activity.attribution.tick();
+  h.activity.pollNow();
+  assert.equal(ended(h, regs[2]), 'done/no_reply');
+  assert.equal(ended(h, regs[3]), 'done/no_reply');
+  h.activity.stop();
+});
+
+test('OPENM-1831 a dequeue that cuts a turn short without an interrupt marker keeps the no-reply rule', async () => {
+  const h = setup();
+  const regs = await groupRuns(h, ['故宫', '长城']);
+  const [a, b] = regs;
+  h.clock.advance(200);
+  h.append({ type: 'user', message: { role: 'user', content: a.body } });
+  h.append(qop('enqueue', b.body));
+  h.append(qop('dequeue'));
+  h.append({ type: 'user', message: { role: 'user', content: b.body }, promptSource: 'queued' });
+  h.activity.pollNow();
+  h.clock.advance(2100);
+  h.activity.emitter.tick();
+  // A later interrupt marker belongs to the turn now running (b), not to a.
+  h.append({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+  h.activity.pollNow();
+  assert.equal(ended(h, b), 'failed/interrupted');
+  assert.equal(h.activity.attribution.openRuns().map((r) => r.run_id).join(), a.runId, 'a still waits for its reply');
+  h.clock.advance(121_000);
+  h.activity.attribution.tick();
+  h.activity.pollNow();
+  assert.equal(ended(h, a), 'done/no_reply');
+  h.activity.stop();
+});
+
+test('OPENM-1831 the stop-all notice never touches a run that arrives after it, nor a normal no-reply run without one', async () => {
+  const h = setup();
+  const regs = await groupRuns(h, ['故宫', '长城']);
+  const [a, b] = regs;
+  h.clock.advance(200);
+  // Idle Agent: the notice is a user input of its own; nothing is in flight.
+  const noticeRec = { type: 'user', message: { role: 'user', content: STOP_NOTICE }, uuid: 'u_notice', timestamp: new Date(h.clock.now()).toISOString() };
+  h.append(noticeRec);
+  h.append({ type: 'system', subtype: 'turn_duration', durationMs: 100 });
+  h.append(qop('enqueue', a.body));
+  h.append(qop('dequeue'));
+  h.append({ type: 'user', message: { role: 'user', content: a.body } });
+  h.activity.pollNow();
+  h.clock.advance(2100);
+  h.activity.emitter.tick();
+  // The same notice record read again (replayed) is not a new stop.
+  h.append(noticeRec);
+  h.append({ type: 'system', subtype: 'turn_duration', durationMs: 100 });
+  h.append({ type: 'user', message: { role: 'user', content: b.body } });
+  h.append({ type: 'system', subtype: 'turn_duration', durationMs: 100 });
+  h.activity.pollNow();
+  h.clock.advance(121_000);
+  h.activity.attribution.tick();
+  h.activity.pollNow();
+  assert.equal(ended(h, a), 'done/no_reply');
+  assert.equal(ended(h, b), 'done/no_reply');
+  h.activity.stop();
+});
+
+// ── OPENM-1831: runtime restart while runs wait for their no-reply grace ──
+// A restarted runtime writes a new log; the old one (where the run's turn
+// ended unanswered) stays quiet. The real collector + attribution end the
+// waiting runs failed / interrupted at the first poll that sees the new log,
+// well before the 120 s no-reply grace.
+
+const SID_NEW = '99999999-2222-3333-4444-555555555555';
+const SID_OTHER = '88888888-2222-3333-4444-555555555555';
+/**
+ * The restart tests below need real file birth times (statx). Where the file system or kernel reports none, or
+ * the runtime substitutes the change time, they are skipped; collector.test.js covers the rule with stubbed times.
+ */
+const NO_BIRTH_TIME = (() => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'om-birth-'));
+  const f = path.join(d, 'probe');
+  fs.writeFileSync(f, 'x');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);   // past the fs clock tick
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(f, old, old);
+  const st = fs.statSync(f);
+  fs.rmSync(d, { recursive: true, force: true });
+  // A real birth time predates the change time the utimes call just set; a substituted one equals it.
+  return !(st.birthtimeMs > 0 && st.birthtimeMs < st.ctimeMs) && 'no file birth time on this host';
+})();
+/** The log's last write was `ms` ago (the old runtime went quiet before the new log appeared). */
+const quietSince = (file, ms) => {
+  const at = new Date(Date.now() - ms);
+  fs.utimesSync(file, at, at);
+};
+const framesOf = (h, reg) => h.sent.filter((f) => f.payload.run_id === reg.runId).length;
+
+test('OPENM-1831 runtime restart, no turn running: a run waiting for its no-reply grace ends failed / interrupted at once, never done / no_reply', { skip: NO_BIRTH_TIME }, async () => {
+  const h = setup();
+  const [a] = await groupRuns(h, ['故宫']);
+  h.clock.advance(200);
+  h.append({ type: 'user', message: { role: 'user', content: a.body } });
+  h.append({ type: 'system', subtype: 'turn_duration', durationMs: 900 });   // ended unanswered
+  h.activity.pollNow();
+  h.clock.advance(2100);
+  h.activity.emitter.tick();
+  assert.equal(h.activity.attribution.getRun(a.runId)._awaitNoReply, true);
+  assert.equal(h.activity.attribution.turn, null);
+  h.clock.advance(30_000);
+  h.activity.pollNow();
+  assert.equal(h.activity.attribution.openRuns().length, 1, 'a quiet log alone is no restart');
+
+  // The runtime restarts: the old log stays quiet, a new one starts with the startup prompt.
+  quietSince(h.logFile, 2000);
+  const fresh = h.newLog(SID_NEW);
+  h.appendTo(fresh, { type: 'user', message: { role: 'user', content: 'startup context' } });
+  h.clock.advance(5000);
+  await h.activity.collector.discover();
+  h.activity.pollNow();
+  assert.equal(ended(h, a), 'failed/interrupted');
+  assert.ok(lastFrame(h.sent, a.runId).ended_at - h.activity.attribution.getRun(a.runId).turn_ended_at < 120_000);
+  const n = framesOf(h, a);
+  h.clock.advance(200_000);
+  h.activity.pollNow();
+  assert.equal(framesOf(h, a), n, 'no later done / no_reply');
+  assert.equal(ended(h, a), 'failed/interrupted');
+  h.activity.stop();
+});
+
+test('OPENM-1831 runtime restart with a running turn and a waiting run: the waiting run ends interrupted before its grace, the turn runtime_restarted', { skip: NO_BIRTH_TIME }, async () => {
+  const h = setup();
+  const [a, b] = await groupRuns(h, ['故宫', '长城']);
+  h.clock.advance(200);
+  h.append({ type: 'user', message: { role: 'user', content: a.body } });
+  h.append({ type: 'user', message: { role: 'user', content: b.body } });   // cuts a: a waits for its grace
+  h.activity.pollNow();
+  h.clock.advance(2100);
+  h.activity.emitter.tick();
+  // b's turn keeps logging for a minute after the cut, then the runtime dies mid-tool.
+  h.clock.advance(60_000);
+  h.append(readCall('toolu_b', 237));
+  h.append(readResult('toolu_b'));
+  h.append({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_s', name: 'Bash', input: { command: 'sleep 600' } }] } });
+  h.activity.pollNow();
+  quietSince(h.logFile, 2000);
+  const fresh = h.newLog(SID_NEW);
+  h.appendTo(fresh, { type: 'mode', mode: 'x' });
+  h.clock.advance(5000);
+  await h.activity.collector.discover();
+  h.activity.pollNow();
+  const aRun = h.activity.attribution.getRun(a.runId);
+  assert.equal(ended(h, a), 'failed/interrupted');
+  assert.ok(aRun.ended_at - aRun.turn_ended_at < 120_000, 'before the no-reply grace');
+  assert.equal(h.activity.attribution.turn?.owners.includes(h.activity.attribution.getRun(b.runId)), true, 'the running turn keeps the idle rule');
+  for (let i = 0; i < 4; i++) {
+    h.clock.advance(30_000);
+    h.activity.pollNow();
+  }
+  assert.equal(ended(h, b), 'failed/runtime_restarted');
+  assert.equal(ended(h, a), 'failed/interrupted');
+  h.activity.stop();
+});
+
+test('OPENM-1831 runtime restart: another session\'s log is no restart; a new log ends only the quiet log\'s waiting runs', { skip: NO_BIRTH_TIME }, async () => {
+  // (1) A log that existed before the waiting run's last write keeps growing: the no-reply rule stands.
+  {
+    const h = setup();
+    const other = h.newLog(SID_OTHER);
+    h.appendTo(other, { type: 'mode', mode: 'x' });
+    const [a] = await groupRuns(h, ['故宫']);
+    h.clock.advance(200);
+    h.append({ type: 'user', message: { role: 'user', content: a.body } });
+    h.append({ type: 'system', subtype: 'turn_duration', durationMs: 900 });
+    h.activity.pollNow();
+    h.clock.advance(2100);
+    h.activity.emitter.tick();
+    for (let i = 0; i < 5; i++) {
+      h.clock.advance(25_000);
+      h.appendTo(other, { type: 'user', message: { role: 'user', content: `other session ${i}` } });
+      h.appendTo(other, { type: 'system', subtype: 'turn_duration', durationMs: 100 });
+      await h.activity.collector.discover();
+      h.activity.pollNow();
+    }
+    assert.equal(ended(h, a), 'done/no_reply');
+    h.activity.stop();
+  }
+  // (2) Two logs with a waiting run each; a new log appears; only the log that
+  // has not written since then is taken as restarted.
+  {
+    const h = setup();
+    const other = h.newLog(SID_OTHER);
+    const [a, b] = await groupRuns(h, ['故宫', '长城']);
+    h.clock.advance(200);
+    h.append({ type: 'user', message: { role: 'user', content: a.body } });
+    h.append({ type: 'system', subtype: 'turn_duration', durationMs: 900 });
+    h.appendTo(other, { type: 'user', message: { role: 'user', content: b.body } });
+    h.appendTo(other, { type: 'system', subtype: 'turn_duration', durationMs: 900 });
+    await h.activity.collector.discover();
+    h.activity.pollNow();
+    h.clock.advance(2100);
+    h.activity.emitter.tick();
+    assert.equal(h.activity.attribution.getRun(b.runId)._awaitNoReply, true);
+    quietSince(h.logFile, 2000);
+    const fresh = h.newLog(SID_NEW);
+    h.appendTo(fresh, { type: 'mode', mode: 'x' });
+    h.appendTo(other, { type: 'mode', mode: 'x' });                     // the other session is still alive
+    h.clock.advance(5000);
+    await h.activity.collector.discover();
+    h.activity.pollNow();
+    assert.equal(ended(h, a), 'failed/interrupted');
+    assert.equal(h.activity.attribution.openRuns().map((r) => r.run_id).join(), b.runId, 'b still waits for its reply');
+    h.clock.advance(120_000);
+    h.activity.pollNow();
+    assert.equal(ended(h, b), 'done/no_reply');
+    h.activity.stop();
+  }
 });

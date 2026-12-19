@@ -712,6 +712,7 @@ export function createActivity({
         `continuations=${stats.continuations || 0}`,
         `runs_discarded=${stats.runs_discarded || 0}`,
         `reply_deferred_unregistered=${stats.reply_deferred_unregistered || 0}`,
+        `stop_all_notices=${stats.stop_all_notices || 0}`,
         `runs_closed=${fmtCounts(stats.runs_closed)}`,
         `run_reply_form=${fmtCounts(stats.run_reply_form)}`,
         `server_errors=${fmtCounts(stats.server_errors)}`,

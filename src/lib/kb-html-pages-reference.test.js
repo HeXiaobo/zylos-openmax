@@ -13,8 +13,19 @@ test('kb-operations.md explains page formats and HTML pages', () => {
   for (const pattern of [
     /### Page formats and HTML pages/,
     /`markdown` \(the default\), `plain_text` or `html`/,
-    /\*\*HTML\*\* when the content needs its exact layout, charts or interactivity: reports, dashboards, rich one-off documents/,
-    /\*\*Markdown\*\* when people will edit it together, search it and quote from it, or it is ordinary text/,
+    // Format choice by what the document is for (wsb#996): the person's named format first,
+    // an update keeps the page's format, a named other format makes a new page, then
+    // finished documents are HTML and maintained look-up knowledge is Markdown.
+    /always pass `format` to `kb\.page_create`, because left out the CLI sends `markdown`/,
+    /1\. \*\*The person said which one: do that\.\*\*/,
+    /2\. \*\*Updating an existing page: keep its format\.\*\*/,
+    /If the person asks for the other format for an existing page \(「把这页做成网页」\), step 1 wins: create a new page in that format with the content, send its `read_url`, and say the old page is still there unchanged/,
+    /3\. \*\*Otherwise choose by what the document is for:\*\*/,
+    /\*\*HTML\*\* for a finished document people will read, review or comment on: reports, research and investigations, PRDs, proposals and plans, retrospectives, material for readers outside the team/,
+    /\*\*Markdown\*\* for knowledge that Agents and people keep maintaining, change again and again and mainly look things up in: standards and conventions, FAQs, how-tos and manuals, meeting minutes, checklists, and the kind of page the knowledge base has always held: notes, decision records, lessons learned and distilled experience, specs kept up to date/,
+    /A weekly report sent to people to read is a finished piece: HTML\. A running page that gets a new section every week and is looked up later is maintained knowledge: Markdown\./,
+    /Markdown is not the fallback for reports: a research report or a retrospective the person gave no format for is HTML/,
+    /Use `plain_text` only for text that must not be formatted at all\./,
     /\*\*Size limit: 10 MB per page\*\*, every format: 10 × 1024 × 1024 = 10,485,760 bytes/,
     /413 `KB_PAGE_CONTENT_TOO_LARGE`/,
     /Scripts run, but they cannot call any network API: `fetch`, XHR and WebSocket are blocked/,
@@ -37,6 +48,10 @@ test('kb-operations.md explains page formats and HTML pages', () => {
     // HTML pages can always be written since 2026-12-02: cws-core no longer sends KB_HTML_DISABLED.
     /HTML switched off/,
     /KB_HTML_DISABLED/,
+    // The old rule (HTML only for exact layout, charts or interactivity; Markdown when unsure)
+    // sent research reports and retrospectives to Markdown on INT (wsb#996).
+    /When unsure, use Markdown/,
+    /HTML\*\* when the content needs its exact layout/,
   ]) assert.doesNotMatch(text, stale);
   // Sharing a KB with specific members is a separate item, not part of this guidance.
   assert.doesNotMatch(text, /share (?:a|the) (?:KB|knowledge base) with/i);
