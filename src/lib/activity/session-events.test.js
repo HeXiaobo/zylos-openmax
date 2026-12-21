@@ -927,6 +927,58 @@ test('a multi-page read that fails on a later page moves no cursor: no row of th
   assert.equal(run.status_only, false);
 });
 
+test('a plain read with no cursor whose read-back page fails moves no cursor and shows nothing; the next good read finds the run\'s delivery', async () => {
+  const h = setup();
+  const { core } = h;
+  const { run } = h.newRun();
+  core.prompt(GA);
+  core.deliver(GA, run.c4_id);
+  // More than one 20-row start page after the delivery: the delivery is only reached by paging back.
+  for (let i = 0; i < 30; i++) core.tool(GA, `t${i}`, `Step ${i}`);
+  core.fail(({ level, direction, cursor }) => (
+    level === 'plain' && direction === 'before' && cursor ? { ok: false, reason: 'timeout' } : null));
+  await h.poll();
+  await h.poll();
+  assert.ok(core.reads.some((r) => r.level === 'plain' && r.direction === 'before'), 'the read-back page was tried');
+  assert.deepEqual(h.titles(run), [], 'nothing shown while the page fails');
+  assert.equal(run.state === 'closed', false);
+  core.heal();
+  h.clock.advance(60_000);
+  await h.poll();
+  await h.poll();
+  assert.deepEqual(h.titles(run), Array.from({ length: 30 }, (_, i) => `Step ${i}`), 'every row after the delivery, once, in order');
+  assert.equal(run.status_only, false);
+});
+
+test('a stop of group A does not touch group B\'s queued run that has no reply; it still ends by the no-reply rule', async () => {
+  const h = setup();
+  const { core } = h;
+  const bRunning = h.newRun(GB, '019f0000-aaaa-7bbb-8ccc-00000000000b', '1');
+  const bQueued = h.newRun(GB, '019f0000-aaaa-7bbb-8ccc-00000000000b', '2');
+  const a = h.newRun(GA, CONV, '3');
+  core.prompt(GB);
+  core.deliver(GB, bRunning.c4Id);
+  core.tool(GB, 'b1', 'B work');
+  core.deliver(GB, bQueued.c4Id);       // queued behind B's running turn
+  core.prompt(GA);
+  core.deliver(GA, a.c4Id);
+  core.tool(GA, 'a1', 'A work');
+  await h.poll();
+  await h.poll();
+  core.interrupt(GA);
+  await h.poll();
+  assert.equal(a.run.state, 'closed');
+  assert.equal(a.run.reason, 'interrupted');
+  for (const r of [bRunning, bQueued]) assert.notEqual(r.run.state, 'closed', 'group B untouched by A\'s stop');
+  core.stop(GB);                         // B's turn ends unanswered
+  await h.poll();
+  h.clock.advance(NO_REPLY_GRACE_MS + 1000);
+  await h.poll();
+  assert.equal(bRunning.run.state, 'closed');
+  assert.notEqual(bRunning.run.reason, 'interrupted');
+  assert.equal(bQueued.run.reason === 'interrupted', false, 'B\'s queued run is never ended by A\'s stop');
+});
+
 test('a re-read after an invalidated cursor covers a backlog of up to 4 full pages; a larger one shows status only (explicit gap)', async () => {
   for (const [backlog, gap] of [[150, false], [700, true]]) {
     const h = setup();

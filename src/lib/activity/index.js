@@ -65,6 +65,13 @@ const HOT_TASKS = [ACTIVITY_TASKS.emit, ACTIVITY_TASKS.poll, ACTIVITY_TASKS.disc
  * host's .zylos/config.json is not there (its absence would read as 0.9.x)
  * and the runtime logs are not either: always 'events', read through the
  * sandbox gateway, never the runtime logs.
+ *
+ * Sandbox is deliberately not decided by the host's session mode: the mode is
+ * not readable there (no .zylos/config.json; the Dashboard API does not expose
+ * it), and the runtime logs are unreachable in any mode, so 'events' is the
+ * only source that can work. On a sandboxed single-session host the events
+ * read may therefore show status only (fail closed), never another session's
+ * steps.
  */
 export function resolveStepSource(zylosDir, { sandboxed = isSandboxed() } = {}) {
   if (sandboxed) return 'events';
