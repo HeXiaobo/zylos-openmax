@@ -66,12 +66,15 @@ const HOT_TASKS = [ACTIVITY_TASKS.emit, ACTIVITY_TASKS.poll, ACTIVITY_TASKS.disc
  * and the runtime logs are not either: always 'events', read through the
  * sandbox gateway, never the runtime logs.
  *
- * Sandbox is deliberately not decided by the host's session mode: the mode is
- * not readable there (no .zylos/config.json; the Dashboard API does not expose
- * it), and the runtime logs are unreachable in any mode, so 'events' is the
- * only source that can work. On a sandboxed single-session host the events
- * read may therefore show status only (fail closed), never another session's
- * steps.
+ * Sandbox is deliberately not decided by the host's session mode. The mode
+ * can be read there (the market module reads it from the Dashboard API,
+ * `instance.read`), but that does not help: the runtime logs are unreachable
+ * from the sandbox under any mode, so the mode is not used to pick the source
+ * and 'events' is the only source that can work. On a sandboxed single-session
+ * host the session events are read for the origin group; if Core refuses that
+ * read (no grant, or a group of another channel) this code treats it as a
+ * sticky refusal: the cards show status only (never another session's steps)
+ * and the warning is throttled.
  */
 export function resolveStepSource(zylosDir, { sandboxed = isSandboxed() } = {}) {
   if (sandboxed) return 'events';

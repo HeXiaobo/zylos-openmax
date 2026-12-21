@@ -965,13 +965,13 @@ test('a stop of group A does not touch group B\'s queued run that has no reply; 
   core.tool(GA, 'a1', 'A work');
   await h.poll();
   await h.poll();
+  core.stop(GB);                         // B's turn ends unanswered: both runs wait / are queued
+  await h.poll();
   core.interrupt(GA);
   await h.poll();
   assert.equal(a.run.state, 'closed');
   assert.equal(a.run.reason, 'interrupted');
   for (const r of [bRunning, bQueued]) assert.notEqual(r.run.state, 'closed', 'group B untouched by A\'s stop');
-  core.stop(GB);                         // B's turn ends unanswered
-  await h.poll();
   h.clock.advance(NO_REPLY_GRACE_MS + 1000);
   await h.poll();
   assert.equal(bRunning.run.state, 'closed');

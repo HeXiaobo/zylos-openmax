@@ -50,9 +50,10 @@
  * NO_REPLY_GRACE_MS grace; one delivered in the middle of the ended turn that
  * got nothing of it was queued behind it and re-enters at the next input.
  * `dashboard_interrupt` (stop / stop all) ends the group's unanswered runs
- * failed / interrupted (#499; the stop-all rule of #504, see onStop); a restart lifecycle event ends them
- * failed / runtime_restarted, and those already waiting for their no-reply grace failed / interrupted. The existing timers (QUEUED_NO_START,
- * ACTIVE_IDLE, NO_REPLY_GRACE) apply as on the log path.
+ * failed / interrupted (#499; the stop-all rule of #504, see onStop); a restart
+ * lifecycle event ends them failed / runtime_restarted, and those already
+ * waiting for their no-reply grace failed / interrupted. The existing timers
+ * (QUEUED_NO_START, ACTIVE_IDLE, NO_REPLY_GRACE) apply as on the log path.
  *
  * Fail closed. Any read that is not a well-formed page of the group's own
  * events shows nothing new for the group's runs and is retried with backoff;
