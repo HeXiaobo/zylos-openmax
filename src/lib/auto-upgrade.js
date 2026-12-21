@@ -518,6 +518,17 @@ export async function fetchLatestRelease(deps = {}) {
     throw new Error(`GitHub API ${res.status}: ${res.statusText}`);
   }
   const data = await res.json();
+  if (deps.forkTagDiscovery) {
+    // Fork Releases can lag behind the repository's numeric tags. Always use
+    // the strict fork tag set for the upgrade decision when the caller is the
+    // OpenMax auto-upgrade path; keep release notes and URL when available.
+    const tagged = await fetchLatestTagFallback(fetchFn, url, headers);
+    return {
+      ...tagged,
+      body: data.body || '',
+      url: data.html_url || tagged.url,
+    };
+  }
   return {
     tag: (data.tag_name || '').replace(/^v/, ''),
     name: data.name || data.tag_name || '',
@@ -990,7 +1001,7 @@ export async function checkForUpdates(enabledOrgConfigs, postForOrgFn, apiPathFn
   const current = readPkgVersion();
   log(`checking for updates (current: v${current})...`);
   try {
-    const latest = await fetchLatestRelease({ fetchFn });
+    const latest = await fetchLatestRelease({ fetchFn, forkTagDiscovery: true });
     if (!latest.tag) {
       warn('no release tag found');
       return;

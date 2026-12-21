@@ -598,6 +598,17 @@ describe('release discovery base resolution (issue #146)', () => {
       assert.deepEqual(fetchFn.calls.map((c) => c.url), [DEFAULT_URL, tagsUrl]);
     });
 
+    it('checks strict fork tags even when Releases returns an older version', async () => {
+      const tagsUrl = DEFAULT_URL.replace(/\/releases\/latest$/, '/tags?per_page=100');
+      const fetchFn = makeFetch({
+        [DEFAULT_URL]: { body: { tag_name: 'v2.40.301', name: 'v2.40.301' } },
+        [tagsUrl]: { body: [{ name: 'v2.40.301' }, { name: 'v2.44.101' }] },
+      });
+      const rel = await fetchLatestRelease({ fetchFn, forkTagDiscovery: true });
+      assert.equal(rel.tag, '2.44.101');
+      assert.deepEqual(fetchFn.calls.map((c) => c.url), [DEFAULT_URL, tagsUrl]);
+    });
+
     it('carries the token on the fallback request too (same boundary as the release GET)', async () => {
       process.env.GITHUB_TOKEN = 'secret-token';
       const tagsUrl = DEFAULT_URL.replace(/\/releases\/latest$/, '/tags');
