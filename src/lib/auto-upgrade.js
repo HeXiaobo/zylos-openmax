@@ -478,18 +478,24 @@ const SEMVER_RE = new RegExp(
   + `(?:-${PRERELEASE_ID}(?:\\.${PRERELEASE_ID})*)?`
   + `(?:\\+${BUILD_ID}(?:\\.${BUILD_ID})*)?$`,
 );
+// Fork tags reserve patch values >= 100. The fork repository may also contain
+// copied official tags, whose official patch values stay below that reserved
+// range. Keep this pattern separate from SEMVER_RE so prerelease/build metadata
+// can never enter fork discovery.
+const PURE_FORK_TAG_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.([1-9]\d{2,})$/;
 
-export function pickHighestTag(tags) {
+export function pickHighestTag(tags, { forkOnly = false } = {}) {
   // Validate the raw name FIRST, then normalise. Stripping a leading `v` before
   // the test let `vv2.37.1` through: it became `v2.37.1`, which the optional-v
   // pattern happily accepts.
   //
-  // The fork tag scheme is MAJOR.MINOR.(officialPatch * 100 + sequence).
-  // Accept only the plain three-number fork form with patch >= 100. This keeps
-  // official copied tags and historical `-3ai.N` tags out of discovery.
+  // Fork discovery passes forkOnly=true. The fork tag scheme is
+  // MAJOR.MINOR.(officialPatch * 100 + sequence), so only the plain three-number
+  // form with patch >= 100 is accepted there. This keeps official copied tags
+  // and historical `-3ai.N` tags out of fork discovery.
   const versions = (Array.isArray(tags) ? tags : [])
     .map((t) => String(t?.name || ''))
-    .filter((v) => SEMVER_RE.test(v) && Number(v.replace(/^v/, '').split('.')[2]) >= 100)
+    .filter((v) => SEMVER_RE.test(v) && (!forkOnly || PURE_FORK_TAG_RE.test(v)))
     .map((v) => (v.startsWith('v') ? v.slice(1) : v));
   versions.sort((x, y) => -compareSemver(x, y));
   return versions[0] || '';
@@ -527,7 +533,7 @@ async function fetchLatestTagFallback(fetchFn, releasesUrl, headers) {
   if (!tagsUrl) throw new Error('GitHub API 404: Not Found (no tags fallback for this override)');
   const res = await fetchFn(tagsUrl, { headers, signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`GitHub API ${res.status}: ${res.statusText}`);
-  const tag = pickHighestTag(await res.json());
+  const tag = pickHighestTag(await res.json(), { forkOnly: true });
   if (!tag) throw new Error('No release or tag found');
   log(`release discovery: no Releases on this repo, using highest tag (v${tag})`);
   return { tag, name: `v${tag}`, body: '', url: '' };
