@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Report final credit cap reminder delivery results. Pending reports survive a component restart.
+
 - **The owner is told once how to grant openmax the Dashboard `groups.read` permission for its own channel (#497).** The progress steps of a multi-session host (below) need it; SKILL.md declares it (`sandbox.dashboard_api`, own channel), and openmax does not grant it to itself. Without it the cards show status only. When Core first refuses an events read because the permission is not granted (403 `API_NOT_ALLOWED`; a refusal for another channel's group, `CROSS_CHANNEL_FORBIDDEN`, does not count), the openmax service sends the owner one notice (Core's owner notice, the same one-time path as the #418 grants notice; once per plugin version) with the command to run: `zylos component access openmax grant groups.read --own-channel --yes` (or enable it for openmax in Dashboard → Components, own channel). It is sent only after a refused read, so only while agent activity is on and the host is multi-session. Code: `src/lib/groups-read-notice.js`; tests: `src/lib/groups-read-notice.test.js`, `src/lib/activity/session-events.test.js`.
 
 ### Fixed
