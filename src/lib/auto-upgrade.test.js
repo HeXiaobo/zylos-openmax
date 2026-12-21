@@ -602,11 +602,17 @@ describe('release discovery base resolution (issue #146)', () => {
       const tagsUrl = DEFAULT_URL.replace(/\/releases\/latest$/, '/tags?per_page=100');
       const fetchFn = makeFetch({
         [DEFAULT_URL]: { body: { tag_name: 'v2.40.301', name: 'v2.40.301' } },
+        ['https://api.github.com/repos/zylos-ai/zylos-openmax/tags?per_page=100']:
+          { body: [] },
         [tagsUrl]: { body: [{ name: 'v2.40.301' }, { name: 'v2.44.101' }] },
       });
       const rel = await fetchLatestRelease({ fetchFn, forkTagDiscovery: true });
       assert.equal(rel.tag, '2.44.101');
-      assert.deepEqual(fetchFn.calls.map((c) => c.url), [DEFAULT_URL, tagsUrl]);
+      assert.deepEqual(fetchFn.calls.map((c) => c.url), [
+        DEFAULT_URL,
+        'https://api.github.com/repos/zylos-ai/zylos-openmax/tags?per_page=100',
+        tagsUrl,
+      ]);
     });
 
     it('carries the token on the fallback request too (same boundary as the release GET)', async () => {
@@ -1107,11 +1113,21 @@ describe('3ai fork release identity', () => {
     ], { forkOnly: true }), '2.44.101');
   });
 
-  it('returns no candidate when the fork has only official or prerelease tags', () => {
+  it('selects the first fork version after an official .0 release', () => {
     assert.equal(pickHighestTag([
-      { name: 'v2.44.0' },
-      { name: 'v2.44.1-3ai.2' },
-    ], { forkOnly: true }), '');
+      { name: 'v2.44.101', commit: { sha: 'fork-244101' } },
+      { name: 'v2.45.1', commit: { sha: 'fork-245001' } },
+    ], { forkOnly: true }), '2.45.1');
+  });
+
+  it('does not select an official copied tag with the same commit', () => {
+    assert.equal(pickHighestTag([
+      { name: 'v2.45.0', commit: { sha: 'official-2450' } },
+      { name: 'v2.44.101', commit: { sha: 'fork-244101' } },
+    ], {
+      forkOnly: true,
+      officialTags: [{ name: 'v2.45.0', commit: { sha: 'official-2450' } }],
+    }), '2.44.101');
   });
 
   it('orders a fork release above its official base version', () => {

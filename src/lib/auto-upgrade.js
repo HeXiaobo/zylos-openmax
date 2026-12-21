@@ -478,25 +478,30 @@ const SEMVER_RE = new RegExp(
   + `(?:-${PRERELEASE_ID}(?:\\.${PRERELEASE_ID})*)?`
   + `(?:\\+${BUILD_ID}(?:\\.${BUILD_ID})*)?$`,
 );
-// Fork tags reserve patch values >= 100. The fork repository may also contain
-// copied official tags, whose official patch values stay below that reserved
-// range. Keep this pattern separate from SEMVER_RE so prerelease/build metadata
-// can never enter fork discovery.
-const PURE_FORK_TAG_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.([1-9]\d{2,})$/;
+// Keep this pattern separate from SEMVER_RE so prerelease/build metadata can
+// never enter fork discovery. Official copied tags are excluded by comparing
+// their name and commit with the official repository tag list.
+const PURE_FORK_TAG_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
-export function pickHighestTag(tags, { forkOnly = false } = {}) {
+export function pickHighestTag(tags, { forkOnly = false, officialTags = [] } = {}) {
   // Validate the raw name FIRST, then normalise. Stripping a leading `v` before
   // the test let `vv2.37.1` through: it became `v2.37.1`, which the optional-v
   // pattern happily accepts.
   //
-  // Fork discovery passes forkOnly=true. The fork tag scheme is
-  // MAJOR.MINOR.(officialPatch * 100 + sequence), so only the plain three-number
-  // form with patch >= 100 is accepted there. This keeps official copied tags
-  // and historical `-3ai.N` tags out of fork discovery.
+  // Fork discovery passes forkOnly=true. It accepts every plain three-number
+  // tag, including the first fork version after an official *.0 release. A
+  // copied official tag is removed only when the official tag list confirms
+  // both the same name and the same commit.
+  const officialByName = new Map((Array.isArray(officialTags) ? officialTags : [])
+    .map((t) => [String(t?.name || ''), String(t?.commit?.sha || '')]));
   const versions = (Array.isArray(tags) ? tags : [])
-    .map((t) => String(t?.name || ''))
-    .filter((v) => SEMVER_RE.test(v) && (!forkOnly || PURE_FORK_TAG_RE.test(v)))
-    .map((v) => (v.startsWith('v') ? v.slice(1) : v));
+    .filter((t) => {
+      const v = String(t?.name || '');
+      if (!SEMVER_RE.test(v) || (forkOnly && !PURE_FORK_TAG_RE.test(v))) return false;
+      if (!forkOnly || !officialByName.has(v)) return true;
+      return String(t?.commit?.sha || '') !== officialByName.get(v);
+    })
+    .map((t) => String(t.name).replace(/^v/, ''));
   versions.sort((x, y) => -compareSemver(x, y));
   return versions[0] || '';
 }
@@ -514,7 +519,12 @@ export async function fetchLatestRelease(deps = {}) {
   const res = await fetchFn(url, { headers, signal: AbortSignal.timeout(15000) });
   if (!res.ok) {
     // A repo with tags but no Releases (the fork case) answers 404 here.
-    if (res.status === 404) return fetchLatestTagFallback(fetchFn, url, headers);
+    if (res.status === 404) {
+      const officialTags = deps.forkTagDiscovery
+        ? await fetchOfficialTags(fetchFn, headers)
+        : [];
+      return fetchLatestTagFallback(fetchFn, url, headers, officialTags);
+    }
     throw new Error(`GitHub API ${res.status}: ${res.statusText}`);
   }
   const data = await res.json();
@@ -522,7 +532,8 @@ export async function fetchLatestRelease(deps = {}) {
     // Fork Releases can lag behind the repository's numeric tags. Always use
     // the strict fork tag set for the upgrade decision when the caller is the
     // OpenMax auto-upgrade path; keep release notes and URL when available.
-    const tagged = await fetchLatestTagFallback(fetchFn, url, headers);
+    const officialTags = await fetchOfficialTags(fetchFn, headers);
+    const tagged = await fetchLatestTagFallback(fetchFn, url, headers, officialTags);
     return {
       ...tagged,
       body: data.body || '',
@@ -537,14 +548,21 @@ export async function fetchLatestRelease(deps = {}) {
   };
 }
 
-async function fetchLatestTagFallback(fetchFn, releasesUrl, headers) {
+async function fetchOfficialTags(fetchFn, headers) {
+  const url = 'https://api.github.com/repos/zylos-ai/zylos-openmax/tags?per_page=100';
+  const res = await fetchFn(url, { headers, signal: AbortSignal.timeout(15000) });
+  if (!res.ok) throw new Error(`GitHub API ${res.status}: ${res.statusText}`);
+  return res.json();
+}
+
+async function fetchLatestTagFallback(fetchFn, releasesUrl, headers, officialTags = []) {
   const tagsUrl = tagsListUrl(releasesUrl);
   // No derivable tags endpoint (the override is not a `/releases/latest` URL):
   // surface the original failure rather than guessing a URL and 404-ing twice.
   if (!tagsUrl) throw new Error('GitHub API 404: Not Found (no tags fallback for this override)');
   const res = await fetchFn(tagsUrl, { headers, signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`GitHub API ${res.status}: ${res.statusText}`);
-  const tag = pickHighestTag(await res.json(), { forkOnly: true });
+  const tag = pickHighestTag(await res.json(), { forkOnly: true, officialTags });
   if (!tag) throw new Error('No release or tag found');
   log(`release discovery: no Releases on this repo, using highest tag (v${tag})`);
   return { tag, name: `v${tag}`, body: '', url: '' };
