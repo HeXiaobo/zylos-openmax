@@ -110,3 +110,22 @@ test('groups client: provisions its own key with the groups scopes and sends POS
   assert.deepEqual(sent, [{ pathname: '/api/groups/openmax%3Adm-x/actions/start', method: 'POST',
     body: '{"model":"m","effort":"high"}', type: 'application/json' }]);
 });
+
+test('HTTP path (sandbox gateway and legacy key): a per-call timeoutMs replaces the client deadline for that call only, body included', async () => {
+  // Headers at once; the body takes 300 ms. The client deadline is 100 ms.
+  const slowBody = (url, { signal }) => Promise.resolve({
+    ok: true,
+    status: 200,
+    text: () => new Promise((resolve, reject) => {
+      const t = setTimeout(() => resolve('{"ok":true}'), 300);
+      signal.addEventListener('abort', () => { clearTimeout(t); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); });
+    }),
+  });
+  for (const opts of [{ sandboxed: true }, { sandboxed: false, dashboardApiKey: '' }]) {
+    const c = createDashboardClient({ ...opts, fetch: slowBody, fetchTimeoutMs: 100, log: () => {}, warn: () => {},
+      execFile: async () => { throw new Error('no provisioning in this test'); }, fileExists: () => false });
+    const slow = await c.get(3470, '/api/groups/openmax%3Aone/events', { readBody: true, timeoutMs: 2000 });
+    assert.deepEqual(await slow.json(), { ok: true }, JSON.stringify(opts));
+    await assert.rejects(c.get(3470, '/api/instance', { readBody: true }), /abort/i, `${JSON.stringify(opts)}: other calls keep 100 ms`);
+  }
+});
