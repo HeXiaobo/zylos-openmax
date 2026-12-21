@@ -1087,17 +1087,20 @@ describe('3ai fork release identity', () => {
     assert.equal(pickHighestTag([
       { name: 'v2.44.0' },
       { name: 'v2.44.1-3ai.2' },
+      { name: 'v2.44.99' },
       { name: 'v2.44.100' },
       { name: 'v2.44.101' },
+      { name: 'v2.44.101-alpha' },
+      { name: 'v2.44.101+build1' },
       { name: 'v2.44.102.backup' },
-    ]), '2.44.101');
+    ], { forkOnly: true }), '2.44.101');
   });
 
   it('returns no candidate when the fork has only official or prerelease tags', () => {
     assert.equal(pickHighestTag([
       { name: 'v2.44.0' },
       { name: 'v2.44.1-3ai.2' },
-    ]), '');
+    ], { forkOnly: true }), '');
   });
 
   it('orders a fork release above its official base version', () => {
@@ -1153,6 +1156,38 @@ describe('3ai fork release identity', () => {
         if (savedEnv[k] === undefined) delete process.env[k];
         else process.env[k] = savedEnv[k];
       }
+    }
+  });
+
+  it('fetches the latest release and tag fallback from the fork URL', async () => {
+    const saved = process.env.OPENMAX_RELEASES_URL;
+    delete process.env.OPENMAX_RELEASES_URL;
+    const calls = [];
+    try {
+      const latest = await fetchLatestRelease({
+        fetchFn: async (url) => {
+          calls.push(url);
+          if (url.endsWith('/releases/latest')) {
+            return { ok: false, status: 404, statusText: 'Not Found', json: async () => ({}) };
+          }
+          return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            json: async () => [
+              { name: 'v2.44.0' },
+              { name: 'v2.44.101' },
+              { name: 'v2.44.101-alpha' },
+            ],
+          };
+        },
+      });
+      assert.equal(latest.tag, '2.44.101');
+      assert.equal(calls[0], 'https://api.github.com/repos/HeXiaobo/zylos-openmax/releases/latest');
+      assert.equal(calls[1], 'https://api.github.com/repos/HeXiaobo/zylos-openmax/tags?per_page=100');
+    } finally {
+      if (saved === undefined) delete process.env.OPENMAX_RELEASES_URL;
+      else process.env.OPENMAX_RELEASES_URL = saved;
     }
   });
 });
