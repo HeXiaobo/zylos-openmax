@@ -479,13 +479,17 @@ const SEMVER_RE = new RegExp(
   + `(?:\\+${BUILD_ID}(?:\\.${BUILD_ID})*)?$`,
 );
 
-function pickHighestTag(tags) {
+export function pickHighestTag(tags) {
   // Validate the raw name FIRST, then normalise. Stripping a leading `v` before
   // the test let `vv2.37.1` through: it became `v2.37.1`, which the optional-v
   // pattern happily accepts.
+  //
+  // The fork tag scheme is MAJOR.MINOR.(officialPatch * 100 + sequence).
+  // Accept only the plain three-number fork form with patch >= 100. This keeps
+  // official copied tags and historical `-3ai.N` tags out of discovery.
   const versions = (Array.isArray(tags) ? tags : [])
     .map((t) => String(t?.name || ''))
-    .filter((v) => SEMVER_RE.test(v))
+    .filter((v) => SEMVER_RE.test(v) && Number(v.replace(/^v/, '').split('.')[2]) >= 100)
     .map((v) => (v.startsWith('v') ? v.slice(1) : v));
   versions.sort((x, y) => -compareSemver(x, y));
   return versions[0] || '';

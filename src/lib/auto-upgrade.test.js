@@ -27,6 +27,7 @@ const {
   shouldAttachToken,
   parseTrustHosts,
   compareSemver,
+  pickHighestTag,
   GRACE_START_MS,
   STALE_RUNNING_THRESHOLD_MS,
 } = mod;
@@ -1082,6 +1083,23 @@ describe('discovery trust/URL hardening (review P1/P2)', () => {
 // discovery repo is our fork, not upstream, and the shared semver comparator
 // orders releases directly.
 describe('3ai fork release identity', () => {
+  it('selects only pure numeric fork tags', () => {
+    assert.equal(pickHighestTag([
+      { name: 'v2.44.0' },
+      { name: 'v2.44.1-3ai.2' },
+      { name: 'v2.44.100' },
+      { name: 'v2.44.101' },
+      { name: 'v2.44.102.backup' },
+    ]), '2.44.101');
+  });
+
+  it('returns no candidate when the fork has only official or prerelease tags', () => {
+    assert.equal(pickHighestTag([
+      { name: 'v2.44.0' },
+      { name: 'v2.44.1-3ai.2' },
+    ]), '');
+  });
+
   it('orders a fork release above its official base version', () => {
     assert.equal(compareSemver('2.37.101', '2.37.1'), 1);
     assert.equal(compareSemver('2.37.1', '2.37.101'), -1);
