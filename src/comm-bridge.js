@@ -44,6 +44,7 @@ import { deliverySessionOf } from './lib/delivery-session.js';
 import {
   handleImOwnerNotice, createDedup, refreshOwnerEndpoint, IM_OWNER_NOTICE_TYPE,
 } from './lib/im-owner-notice.js';
+import { createImOwnerNoticeReporter } from './lib/im-owner-notice-reporter.js';
 import { classifySystemEvent, isSenderlessUpdate, routeImOwnerNotice } from './lib/system-event-routing.js';
 import { formatReceiptForModel, isReceiptRedirect, receiptFacts, resolveReplyTarget } from './lib/interaction-receipt.js';
 import { connectorPreferenceOf } from './lib/connector-preference.js';
@@ -460,12 +461,21 @@ async function rejectNoticeText(orgConfig, msg, decision) {
   });
 }
 
-// OPENM-936 IM-owner notice plumbing (dedup set; no report-back to core).
-let imOwnerNoticeDedup = null;
+let imOwnerNotices;
+function getImOwnerNotices() {
+  if (!imOwnerNotices) {
+    const dedup = createDedup();
+    imOwnerNotices = { dedup, reporter: createImOwnerNoticeReporter({ dedup, postForOrg, apiPath, warn }) };
+  }
+  return imOwnerNotices;
+}
+
 async function processImOwnerNotice(orgConfig, imNotice) {
-  if (!imOwnerNoticeDedup) imOwnerNoticeDedup = createDedup();
+  const { dedup, reporter } = getImOwnerNotices();
   await handleImOwnerNotice(imNotice, {
-    dedup: imOwnerNoticeDedup,
+    dedup,
+    resultReporter: reporter,
+    selfMemberId: orgConfig.self?.member_id,
     log: (m) => log(`[${orgConfig.slug}] ${m}`),
     warn: (m) => warn(`[${orgConfig.slug}] ${m}`),
   });
@@ -3017,6 +3027,7 @@ if (orgs.length === 0) {
     for (const orgConfig of orgs) {
       startOrgWs(orgConfig, wsBaseUrl);
     }
+    getImOwnerNotices().reporter.resume(orgs);
     // The first reconciliation runs immediately and needs the active orgs.
     tasks.start('computer-remote-unpair-reconcile');
     notifyUpgradeComplete(activeOrgConfigs, postForOrg, apiPath).catch(e =>
