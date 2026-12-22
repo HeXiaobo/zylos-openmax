@@ -136,7 +136,10 @@ test('sandbox auto-upgrade only remembers versions accepted by the host until up
   const check = (tag, postHost) => checkForUpdates(new Map(), unexpected, unexpected, {
     sandboxed: true,
     runtimeDir,
-    fetchFn: async () => Response.json({ tag_name: tag }),
+    fetchFn: async (url) => {
+      if (!String(url).includes('/tags')) return Response.json({ tag_name: tag });
+      return Response.json(String(url).includes('/zylos-ai/') ? [] : [{ name: tag }]);
+    },
     postHost,
   });
 
