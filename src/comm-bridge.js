@@ -115,6 +115,8 @@ import {
 } from './lib/diagnostics.js';
 import { isSelfAddressed, isSelfMentioned } from './lib/self-mention.js';
 import { createActivity, shouldRegisterRun } from './lib/activity/index.js';
+import { createGroupEventsReader } from './lib/activity/group-events.js';
+import { groupsReadNotice } from './lib/groups-read-notice.js';
 import { alignSkillManifest } from './market/skill-manifest.js';
 
 const LOG_PREFIX = '[comm-bridge]';
@@ -230,7 +232,21 @@ const skillUsageEnabled = config.skillUsage?.enabled === true;
 // behaviour (no marker, no collector, no frames). Read once: a change needs a
 // restart. Its timers are TaskRegistry tasks on `tasks` (activity-cleanup
 // hourly; activity-emit / -poll / -discovery only while a run is open).
-const activity = createActivity({ config, log, warn, tasks });
+// Multi-session hosts take steps from Core's events of each run's own session
+// group (#497), read through the shared Dashboard client created below (only
+// called once a run is open, long after start-up).
+let groupEventsReader = null;
+const activity = createActivity({
+  config, log, warn, tasks,
+  readGroupEvents: (group, query) => (groupEventsReader ??= createGroupEventsReader({
+    dashboard: dashboardClient, port: () => getDashboardPort(),
+  }))(group, query),
+  // No groups.read grant: cards show status only; the owner is told once per
+  // plugin version how to grant it.
+  onGroupsReadDenied: () => {
+    void processImOwnerNotice({ slug: 'openmax' }, groupsReadNotice()).catch(() => warn('groups.read notice failed'));
+  },
+});
 setLimits(
   config.message?.context_messages ?? DEFAULT_CONTEXT_MESSAGES,
   config.message?.context_max_messages ?? DEFAULT_CONTEXT_MAX_MESSAGES,

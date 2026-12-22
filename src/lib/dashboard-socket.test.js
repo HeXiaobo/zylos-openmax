@@ -336,6 +336,23 @@ test('socket deadline covers a stalled body without replay', async t => {
     /abort/i);
 });
 
+test('a per-call timeoutMs replaces the client deadline for that call only, body included', async t => {
+  const { client, listen } = fixture();
+  // Headers at once, the body after 300 ms: longer than the client's 100 ms deadline.
+  await listen(t, (req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.write('{');
+    setTimeout(() => res.end('"ok":true}'), 300);
+  });
+  const c = client({ fetchTimeoutMs: 100 });
+  const slow = await c.get(3470, '/api/groups/openmax%3Aone/events?level=plain', { readBody: true, timeoutMs: 2000 });
+  assert.deepEqual(await slow.json(), { ok: true });
+  await assert.rejects(c.get(3470, '/api/instance'), /abort/i, 'other calls keep the client deadline');
+  await assert.rejects(c.get(3470, '/api/groups/openmax%3Aone/events', { timeoutMs: 150 }), /abort/i,
+    'the longer deadline still ends a stalled body');
+});
+
 test('socket reads recover after legacy authentication goes quiet', async t => {
   const { client, listen } = fixture();
   const dashboard = client({ fetch: async () => new Response(null, { status: 401 }), fileExists: () => false });
