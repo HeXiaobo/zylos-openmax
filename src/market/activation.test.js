@@ -2382,7 +2382,7 @@ test('skills: a change at the same millisecond as the recorded one, or earlier, 
 
 test('skills: without the session-start marker a delivered request ends the record', async (t) => {
   const f = await harness(t);
-  const { a } = skillsActivation(f, { zylosDir: tmpHome() });
+  const { a } = skillsActivation(f, { zylosDir: fakeZylos({ version: '1.0.5' }) });
   changed(f, a);
   f.status({ idle_seconds: QUICK_IDLE_SECONDS });
   await a.tick();
