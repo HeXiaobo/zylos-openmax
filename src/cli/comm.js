@@ -31,7 +31,7 @@ import { formatEndpoint } from '../lib/message.js';
 import { getForOrg, postForOrg, patchForOrg, delForOrg, apiPath, reacquireToken } from '../lib/client.js';
 import { withAuthRetry } from '../lib/auth-retry.js';
 import { assertAnswerable, buildChoiceRequest, resolveInteractionType } from '../lib/interaction-request.js';
-import { askForm, assertConfirmCardShape, attachAskedOf, hasAskedOf, postDroppingAskedOf } from '../lib/card-message.js';
+import { askForm, assertConfirmCardShape, attachAskedOf, attachConfirmExpiry, hasAskedOf, postDroppingAskedOf, postDroppingExpiry } from '../lib/card-message.js';
 import { assertAllImChannels } from '../lib/onboarding-channel-guard.js';
 import { formatLocalTime } from '../lib/local-time.js';
 import { SENT_DIR, writeSentMarker, sentMessageId } from '../lib/dm-seen-watch.js';
@@ -302,6 +302,12 @@ async function askChoice(params, verb) {
   const request = buildChoiceRequest(cardParams);
   assertAnswerable(request, verb);
   await attachAskedOf(request, askedOf, params.conversationId, { conversationType: conversationTypeOf }, verb);
+  // A connector.write_confirm card never reaches here: assertConfirmCardShape
+  // above refuses it as a quick-reply card (it must be a form only the
+  // requester can answer), so the 30-minute expiry is attached on the form path
+  // (askForm). Kept so the expiry follows the kind if that refusal is lifted;
+  // for every other kind it does nothing.
+  attachConfirmExpiry(request, kind);
   // onboarding.channel: refuse a card whose options are not exactly
   // im_channels (first 15 over the cap) in order, re-read with the im_order
   // the Agent's TZ selects (visible:false is a display hint only). A failed fetch
@@ -320,7 +326,7 @@ async function askChoice(params, verb) {
   // Skills used this turn (OPENM-1396): a card can be the turn's first reply.
   const firstReply = planFirstReply({ sourceMessageId, convId: params.conversationId });
   const res = await postWithRunMetadata(
-    postDroppingAskedOf(postRecordingFirstReply((p, b) => postWithAuthRetry(p, b, verb), firstReply)),
+    postDroppingExpiry(postDroppingAskedOf(postRecordingFirstReply((p, b) => postWithAuthRetry(p, b, verb), firstReply))),
     apiPath(`/conversations/${params.conversationId}/interaction-requests`),
     request,
     plan,

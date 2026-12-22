@@ -14,7 +14,7 @@ import test from 'node:test';
 import { CARD_PREFIX, CardMessageError, parseCardMessage, sendCardMessage } from './card-message.js';
 import { findPendingQuestion } from './pending-question.js';
 import { paramsDigest } from './conn-effect.js';
-import { CONFIRM_CARD_BODY_MAX_BYTES } from './connector-confirm.js';
+import { CONFIRM_CARD_BODY_MAX_BYTES, CONNECTOR_CONFIRM_TTL_MS } from './connector-confirm.js';
 
 const action = (extra = {}) => ({
   app: 'shopify-app', action: 'shopify-app-products/update-variant', connectionId: 'c1',
@@ -167,4 +167,54 @@ test('OPENM-1668 #7: options with keys confirm / cancel are posted with their ke
   // 继续执行 / 取消 is a re-confirmation card's: without meta.reconfirmOf it is refused before posting.
   const proceed = confirmField({ options: [{ key: 'proceed', label: '继续执行' }, { key: 'cancel', label: '取消' }] });
   refused(confirmCard({ fields: [proceed] }), /needs meta\.reconfirmOf/);
+});
+
+// OPENM-1905 (wsb#1012): the confirmation card expires CONNECTOR_CONFIRM_TTL_MS after it is sent.
+test('a confirmation card is posted with expires_in_minutes = CONNECTOR_CONFIRM_TTL_MS in minutes (30)', async () => {
+  const { body } = await send(confirmCard());
+  assert.equal(body.expires_in_minutes, CONNECTOR_CONFIRM_TTL_MS / 60000);
+  assert.equal(body.expires_in_minutes, 30);
+});
+
+test('a non-confirmation form card carries no expires_in_minutes', async () => {
+  const { body } = await send({
+    kind: 'x.other', askedOf: 'u-req', answerers: ['u-req'], title: 't',
+    fields: [confirmField()], meta: {},
+  });
+  assert.equal(body.expires_in_minutes, undefined);
+});
+
+test('a server that refuses expires_in_minutes (422 at body.expires_in_minutes): sent again without it, same client_msg_id', async () => {
+  const parsed = parseCardMessage(asMessage(confirmCard()));
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'card-confirm-')), 'pending.json');
+  const calls = [];
+  const res = await sendCardMessage('cv-1', parsed, {
+    post: async (url, body) => {
+      calls.push(body);
+      if (body.expires_in_minutes !== undefined) {
+        throw Object.assign(new Error('422'), { status: 422, body: { errors: [{ location: 'body.expires_in_minutes', message: 'unexpected property' }] } });
+      }
+      return { message_id: 'msg-c', form_option_ids: { confirm: ['o1', 'o2'] } };
+    },
+    conversationType: async () => 'group',
+    now: () => '2026-11-23T10:00:00.000Z',
+    recordOptions: { file },
+  });
+  assert.equal(res.message_id, 'msg-c');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].expires_in_minutes, undefined);
+  assert.equal(calls[1].client_msg_id, calls[0].client_msg_id);
+  assert.ok(findPendingQuestion('msg-c', { file }));
+});
+
+test('any other 422 is not retried', async () => {
+  const parsed = parseCardMessage(asMessage(confirmCard()));
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'card-confirm-')), 'pending.json');
+  let n = 0;
+  await assert.rejects(sendCardMessage('cv-1', parsed, {
+    post: async () => { n += 1; throw Object.assign(new Error('422'), { status: 422, body: { errors: [{ location: 'body.form.title' }] } }); },
+    conversationType: async () => 'group',
+    recordOptions: { file },
+  }));
+  assert.equal(n, 1);
 });
