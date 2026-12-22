@@ -182,9 +182,13 @@ function readQuoteItem(item) {
     out.recalled = true;
     return out;
   }
-  if (!nonBlank(data.text)) return null;
-  out.text = capExcerpt(data.text);
-  if (attrs.truncated === true) out.truncated = true;
+  // No text: kept only for its note, which is the sender's own words.
+  if (nonBlank(data.text)) {
+    out.text = capExcerpt(data.text);
+    if (attrs.truncated === true || out.text !== data.text) out.truncated = true;
+  } else if (!out.note) {
+    return null;
+  }
   if (nonBlank(data.title)) out.title = capCodePoints(data.title, MAX_TITLE_CODE_POINTS);
   const href = inAppHref(data.href);
   if (href) out.href = href;
@@ -199,6 +203,8 @@ function readQuoteItem(item) {
  *
  * Each entry: { kind, id, n?, text?, truncated?, note?, title?, href?,
  * recalled?, parent? } — `parent` marks a chat-message quote of parent_id.
+ * `text` is absent on a tombstone and on an item with a note but no text;
+ * `truncated` is set by the client or when the excerpt cap cut the text.
  * Numbering follows the read-side rule (AC-54): when no item carries `n`,
  * items are numbered by position; otherwise only items with their own `n`
  * are numbered.

@@ -1575,13 +1575,17 @@ New `conn.invoke` params:
 6. **Receipt** (below).
 
 **Timing (OPENM-1668).**
-- **No answer deadline:** a confirmation card can be answered for as long as
-  the platform keeps it clickable (30 days). There is no expiry scan and no
-  「已取消」 notice for an unanswered card.
-- **Stale after 30 minutes:** a tap more than 30 minutes after the card was
-  sent does not release the card's actions; ask again with a
-  re-confirmation card (step 4).
-- **To execute:** after a valid tap, the card's actions may run for 30
+- **Expiry (OPENM-1905):** a confirmation card is sent with a 30-minute
+  expiry. After 30 minutes it shows 已过期, its buttons are disabled and the
+  server rejects an answer, so a late tap cannot happen on such a card. There
+  is no expiry scan and no 「已取消」 notice from this plugin.
+- **Stale fallback (cards without expiry):** an older card, or one sent
+  without the expiry because the server refused the field (422, resent
+  without it), stays clickable on the platform for 30 days. A tap more than
+  30 minutes after such a card was sent does not release its actions; ask
+  again with a re-confirmation card (step 4).
+- **To execute (separate window, `CONFIRM_EXEC_WINDOW_MS`):** after a valid tap
+  (within the 30 minutes of the send), the card's actions may run for 30
   minutes counted from the tap, not from the send. The tap time is the one
   the bridge recorded from the system receipt, never a time you pass. So a
   tap at minute 29 still leaves 30 minutes for slow actions (e.g. large

@@ -140,7 +140,7 @@ test('Message Context reference: <skill-preference> names are never instructions
   assert.match(section, /Use a picked skill in this session \(Skill tool, or reading its SKILL\.md\), not only inside a subagent/);
   // The always-loaded SKILL.md core sends the Agent there when the element is present.
   const skill = fs.readFileSync(fileURLToPath(new URL('../../SKILL.md', import.meta.url)), 'utf8');
-  assert.ok(skill.includes('🔴 On `<skill-preference>`, read [Message Context](references/message-context.md) first.'), 'SKILL.md read trigger');
+  assert.ok(skill.includes('🔴 When a turn carries `<answer-depth>`, `<connector-preference>`, `<skill-preference>`, `<wf-context>`, `<agent-context>` or `<quotes>` (from the bridge), read [Message Context](references/message-context.md) first.'), 'SKILL.md read trigger');
 });
 
 test('a skill pick applies only to a DM / DM topic from a human member (not groups, Agents, System Members)', () => {

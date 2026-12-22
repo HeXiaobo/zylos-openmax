@@ -37,7 +37,7 @@ import { assertAnswerable, buildChoiceRequest, buildDisplayRequest, buildFormReq
 import { askedOfList, recentQuickReplyTo, recordPendingQuestion, repeatQuickReplyWarning } from './pending-question.js';
 import { assertAllImChannels } from './onboarding-channel-guard.js';
 import { postWithRunMetadata } from './activity/reply.js';
-import { CONNECTOR_CONFIRM_KIND, confirmCardBodyRecord, confirmCardProblem } from './connector-confirm.js';
+import { CONNECTOR_CONFIRM_KIND, CONNECTOR_CONFIRM_TTL_MS, confirmCardBodyRecord, confirmCardProblem } from './connector-confirm.js';
 
 export const CARD_PREFIX = '[CARD]';
 
@@ -199,6 +199,7 @@ export async function sendCardMessage(conversationId, parsed, deps = {}) {
   const request = buildChoiceRequest(parsed.card);
   assertAnswerable(request, '[CARD]');
   await attachAskedOf(request, parsed.askedOf, conversationId, deps, '[CARD]');
+  attachConfirmExpiry(request, parsed.kind);
   // Same onboarding.channel guard as comm.ask_card (exact im_channels in order, same im_order, or refuse;
   // a failed fetch never blocks). See onboarding-channel-guard.js.
   await assertAllImChannels(request, {
@@ -211,7 +212,7 @@ export async function sendCardMessage(conversationId, parsed, deps = {}) {
   // a server that refuses `agent_run` gets the card once more without it.
   const plan = deps.attachRun ? deps.attachRun(request) : null;
   const path = apiPath(`/conversations/${conversationId}/interaction-requests`);
-  const postChoice = postDroppingAskedOf(postFn);
+  const postChoice = postDroppingExpiry(postDroppingAskedOf(postFn));
   const res = plan
     ? await postWithRunMetadata(postChoice, path, request, plan, deps.runStore ? { store: deps.runStore } : {})
     : await postChoice(path, request);
@@ -319,6 +320,37 @@ export async function attachAskedOf(request, askedOf, conversationId, deps = {},
 }
 
 /**
+ * A connector write-confirmation card expires CONNECTOR_CONFIRM_TTL_MS after
+ * it is sent (OPENM-1905, wsb#1012): cws-core takes `expires_in_minutes` at the
+ * top level of the interaction request, shows the card as expired afterwards
+ * and refuses an answer. Any other card kind is left untouched (30-day default).
+ */
+export function attachConfirmExpiry(request, kind) {
+  if (kind === CONNECTOR_CONFIRM_KIND) request.expires_in_minutes = CONNECTOR_CONFIRM_TTL_MS / 60000;
+}
+
+/**
+ * Wrap a POST so that a server which does not know `expires_in_minutes` (422
+ * located at body.expires_in_minutes) gets the same body (same client_msg_id)
+ * once more without it: the card then has no expiry, and the stale-tap check
+ * (CONFIRM_CARD_STALE_MS) is the only guard, as for cards sent before this.
+ */
+export function postDroppingExpiry(postFn) {
+  return async (path, body) => {
+    try {
+      return await postFn(path, body);
+    } catch (err) {
+      const lists = [err?.body?.error?.errors, err?.body?.errors];
+      const names = lists.some((errors) => Array.isArray(errors)
+        && errors.some((e) => e?.location === 'body.expires_in_minutes'));
+      if (!(Number(err?.status) === 422 && body?.expires_in_minutes !== undefined && names)) throw err;
+      const { expires_in_minutes: _drop, ...rest } = body;
+      return postFn(path, rest);
+    }
+  };
+}
+
+/**
  * Wrap a POST so that a server which does not know `choice.asked_of` (422
  * naming it) gets the same body (same client_msg_id) once more without it.
  * The card matters more than the field.
@@ -388,11 +420,13 @@ export async function askForm(conversationId, parsed, deps = {}, verb = 'comm.as
   // may set request.agent_run and return the reply plan; the POST settles it,
   // and a server that refuses `agent_run` (422) gets the form once more
   // without it (same client_msg_id).
+  attachConfirmExpiry(request, parsed.kind);
+  const postForm = postDroppingExpiry(postFn);
   const plan = deps.attachRun ? deps.attachRun(request) : null;
   const path = apiPath(`/conversations/${conversationId}/interaction-requests`);
   const res = plan
-    ? await postWithRunMetadata(postFn, path, request, plan, deps.runStore ? { store: deps.runStore } : {})
-    : await postFn(path, request);
+    ? await postWithRunMetadata(postForm, path, request, plan, deps.runStore ? { store: deps.runStore } : {})
+    : await postForm(path, request);
   const messageId = res?.message_id || res?.data?.message_id;
   const formOptionIds = res?.form_option_ids || res?.data?.form_option_ids;
   // `fields` maps each choice question to its option ids; a text question has

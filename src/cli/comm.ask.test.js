@@ -179,6 +179,7 @@ test('comm.ask: a connector confirmation form goes out with answerers = the requ
   assert.equal(r.code, 0, r.err);
   const post = r.requests.find((q) => q.method === 'POST');
   assert.deepEqual(post.body.form.answerers, ['m-req']);
+  assert.equal(post.body.expires_in_minutes, 30, 'OPENM-1905: the card expires 30 minutes after sending');
   const a = await run(home, 'comm.answered', { cardMessageId: 'cf1', selectedActionIds: 'opt_1', otherSelected: '', otherTextKeys: '', textKeys: '', actorMemberId: 'm-req' });
   assert.equal(a.code, 0, a.err);
   assert.equal(a.out.receiptOutcome, null);
@@ -193,6 +194,25 @@ test('comm.ask / comm.ask_card: a quick-reply connector confirmation card is ref
     assert.match(r.err, /not a quick-reply card/, verb);
     assert.equal(r.requests.filter((q) => q.method === 'POST').length, 0, verb);
   }
+});
+
+test('comm.ask_card (choice path): a connector confirmation card is refused with no POST, so it never carries expires_in_minutes (OPENM-1905)', async () => {
+  const { fields: _f, answerers: _a, ...rest } = CONFIRM_FORM;
+  const r = await run(tmpHome(), 'comm.ask_card', { ...rest, options: ['确认执行', '取消'] });
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /not a quick-reply card/);
+  assert.deepEqual(r.requests.filter((q) => q.method === 'POST'), []);
+});
+
+test('comm.ask_card (choice path): any other kind is posted without expires_in_minutes', async () => {
+  const r = await run(tmpHome(), 'comm.ask_card', {
+    conversationId: '019f0000-aaaa-7bbb-8ccc-000000000303', kind: 'x.other', askedOf: 'm-req', title: '选一个', text: '正文', options: ['甲', '乙'],
+  }, (req) => (req.method === 'POST'
+    ? { data: { message_id: 'q1', action_ids: ['a1', 'a2'] } }
+    : { data: { type: 'group' } }));
+  assert.equal(r.code, 0, r.err);
+  const post = r.requests.find((q) => q.method === 'POST');
+  assert.equal(post.body.expires_in_minutes, undefined);
 });
 
 test('split cards: wait for the group, remind at most once, then one complete answer', async () => {
