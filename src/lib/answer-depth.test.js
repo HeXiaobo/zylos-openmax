@@ -172,5 +172,5 @@ test('message-context.md describes the three levels; SKILL.md routes <answer-dep
     /the element's text is a short form of that level's rule below, so you have it on every such message\./,
     /send the result as a new reply in the same conversation when it is done/,
   ]) assert.ok(pattern.test(ref), `message-context.md lacks ${pattern}`);
-  assert.match(flat('../../SKILL.md'), /When a turn carries `<answer-depth>`, `<connector-preference>`, `<wf-context>` or `<agent-context>` \(from the bridge\), read \[Message Context\]\(references\/message-context\.md\) first/);
+  assert.match(flat('../../SKILL.md'), /When a turn carries `<answer-depth>`, `<connector-preference>`, `<skill-preference>`, `<wf-context>`, `<agent-context>` or `<quotes>` \(from the bridge\), read \[Message Context\]\(references\/message-context\.md\) first/);
 });
