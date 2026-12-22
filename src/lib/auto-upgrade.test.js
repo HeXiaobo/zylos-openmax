@@ -27,6 +27,7 @@ const {
   shouldAttachToken,
   parseTrustHosts,
   compareSemver,
+  pickHighestTag,
   GRACE_START_MS,
   STALE_RUNNING_THRESHOLD_MS,
 } = mod;
@@ -597,6 +598,23 @@ describe('release discovery base resolution (issue #146)', () => {
       assert.deepEqual(fetchFn.calls.map((c) => c.url), [DEFAULT_URL, tagsUrl]);
     });
 
+    it('checks strict fork tags even when Releases returns an older version', async () => {
+      const tagsUrl = DEFAULT_URL.replace(/\/releases\/latest$/, '/tags?per_page=100');
+      const fetchFn = makeFetch({
+        [DEFAULT_URL]: { body: { tag_name: 'v2.40.301', name: 'v2.40.301' } },
+        ['https://api.github.com/repos/zylos-ai/zylos-openmax/tags?per_page=100']:
+          { body: [] },
+        [tagsUrl]: { body: [{ name: 'v2.40.301' }, { name: 'v2.44.101' }] },
+      });
+      const rel = await fetchLatestRelease({ fetchFn, forkTagDiscovery: true });
+      assert.equal(rel.tag, '2.44.101');
+      assert.deepEqual(fetchFn.calls.map((c) => c.url), [
+        DEFAULT_URL,
+        'https://api.github.com/repos/zylos-ai/zylos-openmax/tags?per_page=100',
+        tagsUrl,
+      ]);
+    });
+
     it('carries the token on the fallback request too (same boundary as the release GET)', async () => {
       process.env.GITHUB_TOKEN = 'secret-token';
       const tagsUrl = DEFAULT_URL.replace(/\/releases\/latest$/, '/tags');
@@ -1082,6 +1100,36 @@ describe('discovery trust/URL hardening (review P1/P2)', () => {
 // discovery repo is our fork, not upstream, and the shared semver comparator
 // orders releases directly.
 describe('3ai fork release identity', () => {
+  it('selects only pure numeric fork tags', () => {
+    assert.equal(pickHighestTag([
+      { name: 'v2.44.0' },
+      { name: 'v2.44.1-3ai.2' },
+      { name: 'v2.44.99' },
+      { name: 'v2.44.100' },
+      { name: 'v2.44.101' },
+      { name: 'v2.44.101-alpha' },
+      { name: 'v2.44.101+build1' },
+      { name: 'v2.44.102.backup' },
+    ], { forkOnly: true }), '2.44.101');
+  });
+
+  it('selects the first fork version after an official .0 release', () => {
+    assert.equal(pickHighestTag([
+      { name: 'v2.44.101', commit: { sha: 'fork-244101' } },
+      { name: 'v2.45.1', commit: { sha: 'fork-245001' } },
+    ], { forkOnly: true }), '2.45.1');
+  });
+
+  it('does not select an official copied tag with the same commit', () => {
+    assert.equal(pickHighestTag([
+      { name: 'v2.45.0', commit: { sha: 'official-2450' } },
+      { name: 'v2.44.101', commit: { sha: 'fork-244101' } },
+    ], {
+      forkOnly: true,
+      officialTags: [{ name: 'v2.45.0', commit: { sha: 'official-2450' } }],
+    }), '2.44.101');
+  });
+
   it('orders a fork release above its official base version', () => {
     assert.equal(compareSemver('2.37.101', '2.37.1'), 1);
     assert.equal(compareSemver('2.37.1', '2.37.101'), -1);
@@ -1135,6 +1183,38 @@ describe('3ai fork release identity', () => {
         if (savedEnv[k] === undefined) delete process.env[k];
         else process.env[k] = savedEnv[k];
       }
+    }
+  });
+
+  it('fetches the latest release and tag fallback from the fork URL', async () => {
+    const saved = process.env.OPENMAX_RELEASES_URL;
+    delete process.env.OPENMAX_RELEASES_URL;
+    const calls = [];
+    try {
+      const latest = await fetchLatestRelease({
+        fetchFn: async (url) => {
+          calls.push(url);
+          if (url.endsWith('/releases/latest')) {
+            return { ok: false, status: 404, statusText: 'Not Found', json: async () => ({}) };
+          }
+          return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            json: async () => [
+              { name: 'v2.44.0' },
+              { name: 'v2.44.101' },
+              { name: 'v2.44.101-alpha' },
+            ],
+          };
+        },
+      });
+      assert.equal(latest.tag, '2.44.101');
+      assert.equal(calls[0], 'https://api.github.com/repos/HeXiaobo/zylos-openmax/releases/latest');
+      assert.equal(calls[1], 'https://api.github.com/repos/HeXiaobo/zylos-openmax/tags?per_page=100');
+    } finally {
+      if (saved === undefined) delete process.env.OPENMAX_RELEASES_URL;
+      else process.env.OPENMAX_RELEASES_URL = saved;
     }
   });
 });

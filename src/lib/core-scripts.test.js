@@ -51,7 +51,7 @@ test('an inaccessible Core script directory never triggers the legacy host upgra
   const discovered = coreScript('upgrade-request.js');
   await checkForUpdates([], null, null, {
     sandboxed: false, runtimeDir: runtime,
-    fetchFn: async () => ({ ok: true, json: async () => ({ tag_name: 'v999.0.0' }) }),
+    fetchFn: releaseAndTagsFetch('v999.0.0'),
   });
   assert.equal(fs.existsSync(pm2Calls), false, 'legacy PM2 was invoked');
   assert.equal(discovered, upgrade);
@@ -184,7 +184,7 @@ test('Core upgrade bypasses legacy marker DMs and records only accepted requests
     const accepted = path.join(runtimeDir, 'upgrade-notified-version');
     const check = () => checkForUpdates([], count, count, {
       sandboxed, runtimeDir, postHost: count,
-      fetchFn: async () => ({ ok: true, json: async () => ({ tag_name: 'v999.0.0' }) }),
+      fetchFn: releaseAndTagsFetch('v999.0.0'),
     });
     for (const output of ['bad json', '{"ok":false,"code":"AUTO_UPGRADE_DISABLED"}', '{"ok":true}']) {
       fs.writeFileSync(upgrade, `console.log('${output}'); process.exitCode = ${output === 'bad json' ? 0 : 1};`);
@@ -220,7 +220,7 @@ test('accepted Core upgrade logs only a valid operation ID', async t => {
     log.mock.resetCalls();
     await checkForUpdates([], null, null, {
       sandboxed: true, runtimeDir,
-      fetchFn: async () => ({ ok: true, json: async () => ({ tag_name: 'v999.0.0' }) }),
+      fetchFn: releaseAndTagsFetch('v999.0.0'),
     });
     assert.equal(fs.readFileSync(path.join(runtimeDir, 'upgrade-notified-version'), 'utf8'), '999.0.0');
     const suffix = index === 0 ? ' (opId: upgrade-test-123)' : '';
@@ -257,7 +257,7 @@ test('Core upgrade rejection logs valid codes and treats an active upgrade as in
     warn.mock.resetCalls();
     await checkForUpdates([], null, null, {
       sandboxed: true, runtimeDir,
-      fetchFn: async () => ({ ok: true, json: async () => ({ tag_name: 'v999.0.0' }) }),
+      fetchFn: releaseAndTagsFetch('v999.0.0'),
     });
     const requestLogs = [log, warn].flatMap(mock => mock.mock.calls
       .map(call => call.arguments[1])
@@ -267,3 +267,14 @@ test('Core upgrade rejection logs valid codes and treats an active upgrade as in
     assert.equal(fs.existsSync(path.join(runtimeDir, 'upgrade-notified-version')), false);
   }
 });
+
+// Upgrade discovery reads the release, the official tag list and the fork tag list.
+function releaseAndTagsFetch(tag) {
+  return async (url) => ({
+    ok: true,
+    json: async () => {
+      if (!String(url).includes('/tags')) return { tag_name: tag };
+      return String(url).includes('/zylos-ai/') ? [] : [{ name: tag }];
+    },
+  });
+}
