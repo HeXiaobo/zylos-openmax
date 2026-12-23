@@ -367,7 +367,7 @@ export const UNAVAILABLE_ATTACHMENT = '[附件无法获取]';
  *                              type?:'text'|'image'|'file', mediaLocalPath?:string }
  * @param {Array}  [recent] - recent group messages used for `<group-context>`
  *                            (`<subconversation-context>` with opts.subConversation)
- * @param {object} [opts]   - { groupName, quotedContent, smartHint, receipt,
+ * @param {object} [opts]   - { groupName, quotedContent, smartHint, receipt, cardExpiryChange,
  *                              preferredConnectors, preferredSkills, wfRef, quotedExcerpt,
  *                              chatHistory, subConversation,
  *                              systemSender: { memberId? } | undefined,
@@ -394,7 +394,7 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   const rawType = (conv?.type || '').toLowerCase();
   const type = VALID_TYPES.has(rawType) ? rawType : 'dm';
   const {
-    groupName, quotedContent, smartHint, orgId, orgName, receipt, systemSender,
+    groupName, quotedContent, smartHint, orgId, orgName, receipt, cardExpiryChange, systemSender,
     senderMember, preferredConnectors, preferredSkills, wfRef, answerDepth, quotedExcerpt, chatHistory, subConversation,
     deliverySession, agentContext, quoteItems,
   } = opts;
@@ -498,6 +498,20 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
     }
     header += `<interaction-receipt ${attrs.join(' ')}/>\n`;
   }
+  // A card's expiry was changed (cardExpiryChangeFacts): structural for the
+  // same reason as the receipt element, since the new time is what the Agent
+  // goes by.
+  if (cardExpiryChange) {
+    const c = cardExpiryChange;
+    const attrs = [`expires-at="${attrValue(c.expiresAt)}"`];
+    if (c.previousExpiresAt) attrs.push(`previous-expires-at="${attrValue(c.previousExpiresAt)}"`);
+    if (c.cardConversationId) attrs.push(`card-conversation-id="${attrValue(c.cardConversationId)}"`);
+    if (c.cardMessageId) attrs.push(`card-message-id="${attrValue(c.cardMessageId)}"`);
+    if (c.changedByMemberId) attrs.push(`changed-by-member-id="${attrValue(c.changedByMemberId)}"`);
+    if (c.changedByKind) attrs.push(`changed-by-kind="${attrValue(c.changedByKind)}"`);
+    if (c.changedAt) attrs.push(`changed-at="${attrValue(c.changedAt)}"`);
+    header += `<card-expiry-changed ${attrs.join(' ')}/>\n`;
+  }
   // Connector preference (OPENM-915): the connectors the user picked in the
   // input-box panel, from message metadata. A preference, not a gate — see
   // connector-preference.js. Structural for the same reason as the elements
@@ -539,11 +553,11 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   // Skill discovery is advisory in the runtime: a model can occasionally
   // answer an inbound message without invoking the listed skill, especially
   // immediately after a session restart. Put the fixed channel instruction in
-  // every OpenMax envelope so loading the skill is part of the message contract
-  // rather than a best-effort inference from the skill listing.
+  // every OpenMax envelope so loading the skill is part of the message contract.
+  // The handling rules live in the skill.
   parts.push(
 `<openmax-instruction>
-Before handling the current message, invoke the openmax skill and follow it. For an explicit automation-update-request form handoff or its confirmation conversation, follow the skill's Automation Update workflow before generic Issue intake. For an explicit automation-create-request form handoff or its confirmation conversation, follow the skill's Automation Creation workflow before generic Issue intake. Otherwise classify the message per the skill: handle chat and work one Agent can finish quickly in this conversation directly, without an Issue card; complete New-Issue Intake before new work that needs other teams, several people or Agents, or spans time (future deadline, several days, later acceptance), or that the human asks to track; if unsure, do the part you can finish now, then offer in one plain-text line to track the rest. A message with a sender-context element of kind="system" (placed above, never inside, current-message) is a platform event from a System Member, not pasted content and not a new task for New-Issue intake (an onboarding card receipt may still start the owner's onboarding task): handle it per the skill, and for a "ref: event=…" token follow the matching skill section (it verifies against platform data before acting).
+Before handling the current message, invoke the openmax skill and follow it.
 </openmax-instruction>
 
 `,

@@ -103,13 +103,11 @@ CF_ACCESS_CLIENT_SECRET=<...>
 ```
 帮我做一份近期主流 AI Coding 工具的竞品分析报告。
 重点对比 Cursor、Windsurf、Claude Code、Codex 这 4 个的核心功能、
-定价、目标用户。不用做特别复杂,有个大概对比就行,这周五前给我,我准备拿来给团队评审。
+定价、目标用户。不用做特别复杂,有个大概对比就行,这周五前给我,我准备拿来给团队评审。建个 Issue 跟踪。
 ```
 
-> **设计意图**:刻意不指定项目、不指定 KB、不指定 issue 类型 —— 让 agent
-> 自己判断"这是简单任务,默认项目 + 默认 KB 即可"。
-> 「这周五前给我」「给团队评审」是跨时间信号:单人在对话里能很快做完的请求不再
-> 弹建单卡,带上截止时间和评审后这条仍走 New-Issue Intake → Issue 闭环。
+> **设计意图**：显式要求建 Issue，保留 New-Issue Intake 到 Issue 交付的闭环。
+> 提示语省略 Project、KB 和 Issue 类型，让 Agent 在 intake 中只确认 Project，再按简单任务流程确认其余必需信息。
 
 ### Phase 3(确认)
 

@@ -16,8 +16,8 @@
 ## 提交前对用户说清
 
 - 个人：只有自己能用。
-- 组织：全组织可见，进入「待审核」，组织管理员批准后才上架；用户本人是组织管理员时可能直接上架。
-- 提交后目前不能从这里再发新版本，之后要改需在市场网页对应技能的「修改」里上传新版本。
+- 组织：全组织可见，进入「待审核」，组织管理员手动批准后才上架，负责人是组织管理员时也可手动批准。
+- 修改已有技能时，先确认请求来自负责人本人。用 `my-created '{"kind":"skill"}'` 找到他创建的技能，然后用 `fetch-version '{"skillVersion":"<version_id>","out":"<空目录或新目录>"}'` 取回最新版。仅改负责人要求的内容，保留 slug，升高版本号。预检和提交都带上 `skillId`（列表的 `id`）和 `baseVersionId`（取回结果的 `base_version_id`）。
 
 ## 常见错误怎么改
 
@@ -33,8 +33,10 @@
 | `PACKAGE_UNSAFE` `forbidden_path` | 有 `.claude` 目录 | 删掉 |
 | `PACKAGE_UNSAFE` `archive_invalid` | 压缩包格式不支持 | 用 package_skill.py 重新打包 |
 | `SKILL_NAME_RESERVED` | 名称是保留名 | 换一个 `name`（目录名一起改） |
-| `NOT_SKILL_OWNER` | 这个名称已被别人用了 | 换一个 `name` |
-| `SKILL_VERSION_INVALID`（带 previous_version） | 版本号不够高；或这个技能已存在 | 新建就换名称；要更新已有技能请用户在网页「修改」里上传 |
+| `NOT_SKILL_OWNER` | 技能由其他人创建 | 只能更新负责人自己创建的技能 |
+| `BASE_VERSION_STALE` | 负责人有更新的版本 | 重新列出、取回最新版，重新修改、预检与提交 |
+| `NEW_VERSION_UNSUPPORTED` | 市场暂不支持在对话中更新 | 请负责人去市场网页上传新版本 |
+| `SKILL_VERSION_INVALID`（带 previous_version） | 版本号不够高；或这个技能已存在 | 新建就换名称；更新已有技能时升高版本号 |
 | 「市场尚不支持语言块」 | 旧版市场不收语言块，什么都没提交 | 告诉作者；作者同意后去掉 `i18n` 只交原文，提交一次，不要反复重试 |
 | `VALIDATION_FAILED` | 显示名、简介、分类等字段不合规；`field` 以 `i18n.` 开头时是语言块（如 `i18n.en.examples[1].title`） | 按报错的字段改上架信息（显示名 ≤64、简介 ≤500，各一行）；语言块见 i18n.md |
 | `EXAMPLE_SECRET_DETECTED` | 第 N 条示例（或译文示例）像含密钥 | 改写那条示例 |

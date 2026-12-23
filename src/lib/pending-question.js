@@ -333,6 +333,15 @@ export function findPendingQuestion(cardMessageId, { file = PENDING_QUESTIONS_PA
  * Whether the answer arrived too late to act on. The caller supplies `now`,
  * again so the clock is the caller's.
  *
+ * The window is PENDING_QUESTION_TTL_MS from `askedAt`, or up to the card's
+ * `expiresAt` when that is later. A card's declared expiry can be shorter,
+ * but it is not used to refuse here: the server already refuses an answer
+ * after the expiry, so a receipt means the answer reached it in time, and
+ * that receipt can be read here a while later. Refusing it by this clock is
+ * the local-deadline-tighter-than-the-server's failure described at
+ * PENDING_QUESTION_TTL_MS. Whether the card itself is past its expiry is
+ * `isCardExpired`.
+ *
  * 🔴 This bounds the answer, it does not vouch for the action. Well inside
  * the window an answer can still be stale — a card asking "upgrade to v2?"
  * answered weeks later names a version that may no longer be the one on offer,
@@ -345,7 +354,46 @@ export function isExpired(record, now, { ttlMs = PENDING_QUESTION_TTL_MS } = {})
   if (!record?.askedAt) return true;
   const asked = Date.parse(record.askedAt);
   if (Number.isNaN(asked)) return true;
-  return now - asked > ttlMs;
+  const expires = Date.parse(record.expiresAt);
+  return now > Math.max(asked + ttlMs, Number.isNaN(expires) ? -Infinity : expires);
+}
+
+/**
+ * Whether the card can no longer be answered: past the `expiresAt` the server
+ * reported (on the send, or in a later expiry-change notice). A record from
+ * before cards carried one falls back to the window counted from `askedAt`.
+ * For listing what is still waiting, not for judging a receipt (`isExpired`).
+ */
+export function isCardExpired(record, now) {
+  const expires = Date.parse(record?.expiresAt);
+  if (!Number.isNaN(expires)) return now >= expires;
+  return isExpired(record, now);
+}
+
+/**
+ * Store a card's new expiry from an expiry-change notice. Returns whether a
+ * record was updated: a card that is not on file (another Agent's, cleared, or
+ * trimmed) has nothing to update. Notices can arrive out of order (a replay
+ * after a reconnect, two notices whose detail fetches finish in the other
+ * order), so the record keeps the time of the change it holds
+ * (`expiryChangedAt`, the notice's `changed_at`) and a notice for an older
+ * change is ignored. A notice with no readable `changedAt` cannot be ordered
+ * and is applied as it comes, leaving the kept time as it was.
+ */
+export function updatePendingExpiry(cardMessageId, expiresAt, changedAt, { file = PENDING_QUESTIONS_PATH } = {}) {
+  const at = Date.parse(expiresAt);
+  if (!cardMessageId || Number.isNaN(at)) return false;
+  const changed = Date.parse(changedAt);
+  const want = String(cardMessageId);
+  return mutatePendingQuestions((records, markChanged) => {
+    const r = records.find((x) => String(x.cardMessageId) === want);
+    if (!r) return false;
+    if (!Number.isNaN(changed) && changed < Date.parse(r.expiryChangedAt)) return false;
+    r.expiresAt = new Date(at).toISOString();
+    if (!Number.isNaN(changed)) r.expiryChangedAt = new Date(changed).toISOString();
+    markChanged();
+    return true;
+  }, { file });
 }
 
 /**
@@ -559,9 +607,9 @@ export function recordFormOutcome(cardMessageId, outcome, { file = PENDING_QUEST
  *
  * Per index: `answered` (an actionable outcome), `unusable` (settled, but not
  * by someone asked, or too late — the card cannot be answered again),
- * `expired` (no answer inside the window), `waiting`, or `notRecorded` (no
- * card on file for that index: never sent, cleared on its own, or pushed out
- * past PENDING_QUESTIONS_MAX). The group is `complete` only when every index
+ * `expired` (no answer, and past the card's expiry: isCardExpired),
+ * `waiting`, or `notRecorded` (no card on file for that index: never sent,
+ * cleared on its own, or pushed out past PENDING_QUESTIONS_MAX). The group is `complete` only when every index
  * is answered. `needsReask` lists every index that cannot complete as asked —
  * `notRecorded` included, or a group missing one record would wait forever.
  * `answers` (once complete) is each index's answers in card order, from the
@@ -582,7 +630,7 @@ export function formGroupStatus(conversationId, groupId, now, { file = PENDING_Q
     if (!r) status.notRecorded.push(i);
     else if (r.outcome?.actionable) status.answered.push(i);
     else if (r.outcome) status.unusable.push(i);
-    else if (isExpired(r, now)) status.expired.push(i);
+    else if (isCardExpired(r, now)) status.expired.push(i);
     else status.waiting.push(i);
   }
   status.complete = total > 0 && status.answered.length === total;

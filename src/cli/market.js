@@ -35,6 +35,7 @@ export const POSITIONAL = {
   rollback: [['slug', 'one']], enable: [['slug', 'one']], disable: [['slug', 'one']], uninstall: [['slug', 'one']],
   'submit-skill': [['dir', 'one']],
   'submit-template': [['file', 'one']],
+  'my-created': [], 'fetch-version': [],
   search: [['words', 'words']],
   'request-install': [['skills', 'list']],
   'confirm-install': [['proposalId', 'one'], ['choices', 'list']],
@@ -46,6 +47,8 @@ const VALUE_FIELDS = {
   description: '--description', i18n: '--i18n', org: '--org', limit: '--limit', state: '--state', channel: '--channel',
   channelDetail: '--channel-detail', ownerMessageId: '--owner-message-id', ownerMessageText: '--owner-message-text',
   ownerMessageFile: '--owner-message-file', wait: '--wait',
+  skillId: '--skill-id', templateId: '--template-id', baseVersionId: '--base-version',
+  kind: '--kind', skillVersion: '--skill-version', templateVersion: '--template-version', out: '--out',
 };
 const FLAG_FIELDS = { json: '--json', dryRun: '--dry-run', personal: '--personal', ownerMessageTextStdin: '--owner-message-text-stdin' };
 
@@ -55,6 +58,8 @@ export const USAGE = `usage: node src/cli/market.js <command> '<json>'
   rollback|enable|disable|uninstall '{"slug":"<slug>"}'
   submit-skill '{"dir":"<dir>"}'                package a directory with SKILL.md and submit it as a new skill
   submit-template '{"file":"<manifest.json>"}'  submit an expert template manifest
+  my-created '{"kind":"skill|template"}'       list the owner's created skills and/or expert templates
+  fetch-version '{"skillVersion":"<uuid>","out":"<dir>"}' or '{"templateVersion":"<uuid>","out":"<file>"}'
   submissions '{}'                              submissions made from this Agent
   search '{"words":"<text>","categoryId":"<id>","limit":10}'
   install-permission '{}'                       who may confirm installs on this Agent
@@ -65,6 +70,7 @@ export const USAGE = `usage: node src/cli/market.js <command> '<json>'
     owner evidence: "channel":"workspace|lark|telegram|other", "channelDetail", "ownerMessageId",
     and/or the owner's reply verbatim: "ownerMessageText", "ownerMessageFile" or "ownerMessageTextStdin":true
 submit fields: dryRun, personal, changelog, categoryId, iconPreset (template), examples, name, description, i18n (skill)
+new versions: skillId or templateId together with baseVersionId
 agent market commands: "org":"<org_id>" (default: the primary org)
 sync, rollback, enable, disable and uninstall: "wait":<seconds> (default 900) for the running module to answer
 output: JSON on stdout and exit 0 on success; on error one JSON object {"ok":false,"error":"<code>","message":...} on one line on stderr and exit 1

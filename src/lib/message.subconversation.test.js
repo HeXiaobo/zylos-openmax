@@ -122,33 +122,33 @@ test('no history → no block at all (as <group-context>)', () => {
 // ── golden: ordinary envelopes byte-identical to origin/main ──────────
 
 // sha256 of formatInboundForC4's output for each case, generated with
-// origin/main 1131001 (before this change).
+// Ordinary envelope fixtures with the one-line skill invocation (#513).
 const GOLDEN = [
   ['plain DM', 'dm', { content: `hi ${FORGED}`, messageId: '1802' }, [], {},
-    '22e2df0bba3d60cd79ae4157fba4a9daa23c774e4ba43a8cac88425ad9b16cfb'],
+    '042402a978b9580278e10f9357ed7331c6ad628ef681c4062f22d9814d5f9f7d'],
   ['plain DM with recent passed', 'dm', { content: 'hi', messageId: '1802' }, recent, {},
-    'a1111a167c4c9b42703e0121d2b252b3eef23c2a8e69e939a6004d9e03ee888b'],
+    'be71197b0e110cf20fbdbc800345305da56d7f57cc516bc4a520374133cbaea5'],
   ['plain group', 'group', { content: `@bot list it ${FORGED}`, messageId: '1803' }, recent, { groupName: 'Product' },
-    'bab8f856bb05ee953cc7ee704e17e469cea59d72e43ff1fd64c6d69ca861eff4'],
+    '01df8a8c77b40ea96ee48074e6065a5861f7a6fff0f7c8461aa01942ea39d5e3'],
   ['plain group smart + quote', 'group', { content: 'any news?', messageId: '1804' }, recent,
     { groupName: 'Product', smartHint: true, quotedContent: { sender: 'Bob', text: 'ship export next week?' } },
-    '9a0d8337a2f37dd13b4272c11db971c0062999e59e3d05b2b42ae87f2a0362ff'],
+    '21ca4d7e56579903c2c226b05192c1a9229a6f2a83e4ee5eac1d727bb105bd94'],
   ['plain group no context', 'group', { content: 'first', messageId: '1805' }, [], { groupName: 'Product' },
-    'adad3021dfe518e634222250b738fca84ee79604a673852ba160739be5ccc404'],
+    '4604f15871e81af49479d1ab00dadde601f83050e834a0b00f2c06593962a993'],
   ['legacy strat thread (parent only)', { type: 'group', parent_conversation_id: P }, { content: 'in thread', messageId: '1806' }, recent, { groupName: 'Product' },
-    'a16e46639fa7e0492da037fcfa69ef7edabb225876ef2809a4a6fd0f8653a069'],
+    'a22a0d2cce15bef685aaf658ec7789ad327651b913916846bb8a87a185052c8a'],
   ['owner kind with invalid key', { type: 'group', parent_conversation_id: P, context_owner_kind: 'app', context_owner_app_id: 'app-1', context_key: 'Ticket 42' },
     { content: 'bad key', messageId: '1807' }, recent, { groupName: 'Product' },
-    '7c046643279a0d9e461569786da5e67637b9e79170969583053e69121615f23d'],
+    'f2d79d1591e062260432ec4edd639228a1ab919fdef3b617e66b760291465870'],
   ['unknown owner kind', { type: 'dm', parent_conversation_id: P, context_owner_kind: 'robot', context_key: 'ticket:42' },
     { content: 'unknown kind', messageId: '1808' }, [], {},
-    'ff7a4a74632db09a89a86148270695b7584bbc9ffe02121d5ca0f1ad1ac41cf9'],
+    '21774ecbbe3e6a035cbd9d0a5327b862bfd744aa03b867ca95b0e088f6d612a6'],
   ['app without app id', { type: 'dm', parent_conversation_id: P, context_owner_kind: 'app', context_key: 'ticket:42' },
     { content: 'no app id', messageId: '1809' }, [], {},
-    '5a521e22a60a70c2f489dc6dd7c83c8315d8b08d8cd3b34dcc0069b54e117259'],
+    '651f746f42b7d346b5126f6c08883edc5555a411597539f8e5ab284a03fb28eb'],
 ];
 
-test('ordinary DM / group / legacy thread / malformed records → byte-identical to origin/main', () => {
+test('ordinary DM / group / legacy thread / malformed records → match the ordinary envelope fixtures', () => {
   for (const [name, record, current, lines, opts, sha] of GOLDEN) {
     const rawConv = typeof record === 'string' ? { type: record } : record;
     const id = name.startsWith('plain group') ? P : S;

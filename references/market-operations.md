@@ -13,7 +13,6 @@
 **Out of scope for this document**:
 
 - Installing or upgrading on your own: never. Installs run only from orders a person placed or confirmed in the workbench, or from your own install request that your owner confirmed in a direct conversation with you
-- Publishing a new version of an existing skill or template: a person uploads it in the workspace
 - Starting or stopping the module: comm-bridge runs it (pm2 `zylos-openmax`); there is no `start` command
 
 **Prerequisites**:
@@ -45,6 +44,8 @@ Invocation: `node src/cli/market.js <command> '<json>'`
 
 | Command | JSON | Does |
 |---|---|---|
+| `my-created` | `{"kind":"skill"}` / `{"kind":"template"}` / `{}` for both | List items created by the current owner, with their latest version IDs |
+| `fetch-version` | `{"skillVersion":"<uuid>","out":"<dir>"}` / `{"templateVersion":"<uuid>","out":"<file>"}` | Write a local editing copy and return `base_version_id` |
 | `status` | `{}` | Module state (mode, guard, service), orgs, last runs, installed skills, built-in skills and templates, queue, alerts |
 | `sync` | `{"wait"?}` | Ask the running module for one poll round now |
 | `rollback` / `enable` / `disable` / `uninstall` | `{"slug", "wait"?}` | Change a market skill locally, then report it |
@@ -146,7 +147,16 @@ When your owner asks you in chat to create a skill or an expert template for the
 - Tell your owner the result; the command ends with a suggested reply. Personal: on the owner's personal shelf, only the owner can use it, no review, for example 「已把「周报汇总」技能放进你的个人货架，仅你自己可用，不需要审核。」 Otherwise: submitted and pending review by an organization admin; nobody else can install it until it is approved and listed; the owner can use it from the personal shelf meanwhile. Progress is in 「我的 › 我创建的」, for example: 「已提交「周报汇总」技能，等管理员审核，通过后会在市场上架；在这之前它也在你的个人货架上，你可以先用。你可以在「我的 › 我创建的」查看进度。」
 - If `personal` is refused because the market is too old, nothing was submitted: do not retry, and do not drop `personal` on your own. Tell the owner (the command gives a reply), and submit to the organization only if the owner then says so. If the market answers without confirming personal-only, something may already be submitted: do not retry; the owner checks 「我的 › 我创建的」.
 - In JSON output, `scope` is `personal` or `org`; for templates `template_id` / `template_version_id` name the personal copy with `personal` and the organization's copy otherwise (`personal_template_*` is always the personal one).
-- On a refusal, relay the command's message. A name that already exists needs a new name; a new version of an existing skill or template is uploaded by a person in the workspace. After a rate limit, wait the time it gives. Never retry a refused submission unchanged.
+- On a refusal, relay the command's message. To update an existing item, use the flow below. After a rate limit, wait the time it gives. Never retry a refused submission unchanged.
+
+### Editing an existing version from chat
+
+1. Verify the request came from your current owner. Run `my-created` in the requested org and select the owner-created item. Keep its `id` and latest `version_id`.
+2. Run `fetch-version` with that version ID. Use a new or empty directory for a skill or a new JSON file for an expert template.
+3. Modify the requested content, keep its slug or manifest `id`, and raise its version. Run the corresponding `submit-*` command with `dryRun: true`, the selected `skillId` or `templateId`, and `baseVersionId` from the fetch result. Use the same fields on the actual submission.
+4. For an expert that references a new skill version, wait for that skill to be approved and listed before submitting the expert. An organization submission remains pending until an administrator approves it. An owner who is an organization administrator can approve their Agent's submission manually.
+
+On `BASE_VERSION_STALE`, use `my-created` and `fetch-version` to get the latest version, reapply the requested changes, and preview again. On `NEW_VERSION_UNSUPPORTED`, tell the owner they can upload a new version in the market workbench.
 
 ## Troubleshooting
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { createSkillUsageReporter, isSkillUsageTurn, forwardDropsSkillTurn, skillTurnSessionGroup } from './skill-usage-reporter.js';
 import { skillUsagePath, skillUsageBody, classifySkillUsageError, SKILL_USAGE_DISABLED_CODE } from './skill-usage-contract.js';
-import { registerSkillTurn, planFirstReply, readSkillTurn, SKILL_TURN_RETENTION_MS } from './activity/skills-used.js';
+import { registerSkillTurn, planFirstReply, readSkillTurn, dropSkillTurn, SKILL_TURN_RETENTION_MS } from './activity/skills-used.js';
 import { encodeProjectDir } from './activity/collector.js';
 import { createRunStore } from './activity/run-store.js';
 
@@ -63,6 +63,7 @@ function reporter(host, { responses = [], clockRef = { t: Date.now() }, ...opts 
     putForOrg: async (orgId, p, body, o) => {
       puts.push({ orgId, path: p, body, opts: o });
       const next = responses.shift();
+      if (next instanceof Error) throw next;
       if (next == null || next === 200) return {};
       if (next === 'off') throw Object.assign(new Error('HTTP 404'), { status: 404, body: DISABLED_BODY });
       throw Object.assign(new Error(`HTTP ${next}`), next === 'net' ? {} : { status: next, body: { error: { code: 'not_found' } } });
@@ -555,7 +556,7 @@ test('merged turn, only msg1 replied → msg1 complete with the turn\'s skills; 
   mergedTurn(host, queuedTurn(), { t: clockRef.t, selected: { [S]: ['local:weekly-report'], [S2]: ['local:weekly-report'] }, replies: { [S]: REPLY } });
   const { r, puts } = reporter(host, { clockRef });
   await r.tick();
-  assert.deepEqual(bodyOf(puts, S), { source_message_id: S, reply_message_id: REPLY, complete: true, skill_ids: ['local:weekly-report'] });
+  assert.deepEqual(bodyOf(puts, S), { source_message_id: S, reply_message_id: REPLY, complete: true, skill_ids: ['local:weekly-report'], merged_message_ids: [S2] });
   clockRef.t += 6 * 60 * 1000;
   await r.tick();
   assert.equal(puts.length, 1, 'msg2 without a reply: dropped');
@@ -576,7 +577,7 @@ test('merged turn, only msg2 replied → after the reply wait msg2 is the lead: 
   assert.equal(exists(host, S), false);
   await r.tick();
   assert.equal(puts.length, 1);
-  assert.deepEqual(puts[0].body, { source_message_id: S2, reply_message_id: REPLY2, complete: true, skill_ids: ['local:weekly-report'] });
+  assert.deepEqual(puts[0].body, { source_message_id: S2, reply_message_id: REPLY2, complete: true, skill_ids: ['local:weekly-report'], merged_message_ids: [S] });
   assert.deepEqual(fs.readdirSync(host.dir), []);
 });
 
@@ -588,7 +589,7 @@ test('merged turn, both replied → msg1 complete; msg2 (picked skills) complete
   await r.tick();
   await r.tick();
   assert.equal(puts.length, 2);
-  assert.deepEqual(bodyOf(puts, S), { source_message_id: S, reply_message_id: REPLY, complete: true, skill_ids: ['local:weekly-report'] });
+  assert.deepEqual(bodyOf(puts, S), { source_message_id: S, reply_message_id: REPLY, complete: true, skill_ids: ['local:weekly-report'], merged_message_ids: [S2] });
   assert.deepEqual(bodyOf(puts, S2), { source_message_id: S2, reply_message_id: REPLY2, complete: false, skill_ids: [] });
 });
 
@@ -601,7 +602,7 @@ test('merged turn, batched [msg1, msg2] with only msg2 replied → msg2 complete
   clockRef.t += 6 * 60 * 1000;
   await r.tick();
   await r.tick();
-  assert.deepEqual(puts.map((p) => p.body), [{ source_message_id: S2, reply_message_id: REPLY2, complete: true, skill_ids: ['local:weekly-report'] }]);
+  assert.deepEqual(puts.map((p) => p.body), [{ source_message_id: S2, reply_message_id: REPLY2, complete: true, skill_ids: ['local:weekly-report'], merged_message_ids: [S] }]);
 });
 
 test('merged turn: a message of another conversation never becomes the lead; the whole turn is incomplete', async () => {
@@ -621,7 +622,7 @@ test('merged turn: a message of another conversation never becomes the lead; the
   assert.deepEqual(fs.readdirSync(host.dir), [`${S2}.picks`], "only msg2's picks stay (swept past retention)");
 });
 
-test('merged turn: msg2 picked a skill msg1 did not → nobody leads; both replied messages report complete:false', async () => {
+test('merged turn: msg2 picked a new skill → lead reports it and covers msg2', async () => {
   const host = makeHost();
   const clockRef = { t: Date.now() };
   mergedTurn(host, queuedTurn(), {
@@ -630,6 +631,68 @@ test('merged turn: msg2 picked a skill msg1 did not → nobody leads; both repli
   const { r, puts } = reporter(host, { clockRef });
   await r.tick();
   await r.tick();
-  assert.deepEqual(bodyOf(puts, S), { source_message_id: S, reply_message_id: REPLY, complete: false, skill_ids: [] });
+  assert.deepEqual(bodyOf(puts, S), { source_message_id: S, reply_message_id: REPLY, complete: true, skill_ids: ['local:weekly-report'], merged_message_ids: [S2] });
   assert.deepEqual(bodyOf(puts, S2), { source_message_id: S2, reply_message_id: REPLY2, complete: false, skill_ids: [] });
+});
+
+test('single-message skill usage keeps the original wire body', () => {
+  const input = { sourceMessageId: S, replyMessageId: REPLY, complete: true, skillIds: ['local:weekly-report'] };
+  const original = `{"source_message_id":"${S}","reply_message_id":"${REPLY}","complete":true,"skill_ids":["local:weekly-report"]}`;
+  assert.equal(JSON.stringify(skillUsageBody(input)), original);
+  assert.equal(JSON.stringify(skillUsageBody({ ...input, mergedMessageIds: [] })), original);
+  assert.deepEqual(skillUsageBody({ ...input, complete: false, mergedMessageIds: [S2] }), {
+    source_message_id: S, reply_message_id: REPLY, complete: false, skill_ids: [],
+  });
+});
+
+test('old Core 422 retries with four fields and remembers the format per org until expiry', async () => {
+  const host = makeHost();
+  const clockRef = { t: Date.now() };
+  const unsupported = Object.assign(new Error('HTTP 422'), {
+    status: 422,
+    body: { error: { title: 'Unprocessable Entity', status: 422, errors: [
+      { location: 'body.merged_message_ids', message: 'unexpected property' },
+    ] } },
+  });
+  const { r, puts } = reporter(host, { clockRef, responses: [unsupported], routeBackoffMs: 1000 });
+  const queue = (samePicks) => mergedTurn(host, queuedTurn(), {
+    t: clockRef.t,
+    selected: { [S]: samePicks ? ['local:weekly-report'] : [], [S2]: ['local:weekly-report'] },
+    replies: { [S]: REPLY },
+  });
+  queue(false);
+  await r.tick();
+  assert.deepEqual(puts[0].body.merged_message_ids, [S2]);
+  assert.deepEqual(puts[1].body, { source_message_id: S, reply_message_id: REPLY, complete: false, skill_ids: [] });
+
+  // The head is gone. Clear the later input before reusing these fixture IDs.
+  dropSkillTurn(S2, { dir: host.dir });
+  queue(true);
+  await r.tick();
+  assert.equal(puts.length, 3);
+  assert.deepEqual(puts[2].body, { source_message_id: S, reply_message_id: REPLY, complete: true, skill_ids: ['local:weekly-report'] });
+
+  dropSkillTurn(S2, { dir: host.dir });
+  clockRef.t += 1000;
+  queue(true);
+  await r.tick();
+  assert.equal(puts.length, 4);
+  assert.deepEqual(puts[3].body.merged_message_ids, [S2]);
+});
+
+test('other Core 422 details give up the report without a legacy retry', async () => {
+  for (const detail of [
+    { location: 'body.merged_message_ids', message: 'expected array' },
+    { location: 'body.skill_ids', message: 'unexpected property' },
+  ]) {
+    const host = makeHost();
+    const clockRef = { t: Date.now() };
+    const err = Object.assign(new Error('HTTP 422'), { status: 422, body: { error: { errors: [detail] } } });
+    const { r, puts } = reporter(host, { clockRef, responses: [err] });
+    mergedTurn(host, queuedTurn(), { t: clockRef.t, replies: { [S]: REPLY } });
+    await r.tick();
+    assert.equal(puts.length, 1);
+    assert.deepEqual(puts[0].body.merged_message_ids, [S2]);
+    assert.equal(exists(host, S), false);
+  }
 });

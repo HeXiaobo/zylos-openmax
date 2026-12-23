@@ -137,5 +137,350 @@
     "file": "references/access-control.md",
     "text": "**Making your own outbound `@name` actually wake someone:** everything above is about *inbound* mention/group gating. On the way out, the platform never reads names out of the body; for plain text and `[STRUCTURED]` the plugin adds the mention of an `@name` that matches exactly one conversation member's display name (an unknown or ambiguous one stays plain text, with a warning — see `comm-operations.md`). To mention someone for sure, look up their `member_id` — `comm.member_list({conversationId})` for that conversation's roster (or `core.member_list({search:\"<name>\"})` when you don't have a conversationId yet) — and send a `[STRUCTURED]` body with `\"mentions\":[\"<member_id>\"]` (keep `@name` in the text so people see it) — or, for a file or image, a `[MENTIONS][\"<member_id>\"]` line right after the `[MEDIA:file]` / `[MEDIA:image]` path line. A broadcast is `\"mentions\":[{\"type\":\"all\"}]` (reaches the human members only) or `[{\"type\":\"all_agents\"}]` (reaches the Agent members only; pass both to reach everyone), only when the message really is for everyone. It is allowed only where the conversation's `can_mention_all` is true (groups; the group's @all policy may limit it to the owner/admins): the send checks it first and otherwise fails with `code: \"mention_all_not_allowed\"` and sends nothing — it never drops the broadcast and sends anyway. See `comm-operations.md` for the exact mechanics.",
     "why": "feat/auto-mention: plain-text and [STRUCTURED] sends now attach the mention of an @name matching exactly one conversation member, so @name in text is no longer always plain text"
+  },
+  {
+    "rule": "R-016",
+    "old": "a3bcecb378e0",
+    "file": "SKILL.md",
+    "text": "Other messages follow the classification below. For later triggered Issues, first read",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-151",
+    "old": "bdb62be07750",
+    "file": "SKILL.md",
+    "text": "**Tracking offer exception.** In any work reply, the single optional line 「需要的话我建 Issue 跟踪」",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-152",
+    "old": "88d68076d95a",
+    "removed": true,
+    "why": "#513: The offer is no longer limited to completed quick or unsure work."
+  },
+  {
+    "rule": "R-153",
+    "old": "31c207ccd7cd",
+    "removed": true,
+    "why": "#513: The offer is now described by the tracking offer exception."
+  },
+  {
+    "rule": "R-154",
+    "old": "49571b85dc56",
+    "file": "SKILL.md",
+    "text": "is plain text. Offer tracking without a question, card or list of options, and keep working without waiting for an answer.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-155",
+    "old": "c5dd13ebbc49",
+    "removed": true,
+    "why": "#513: The tracking offer exception covers the offer without restricting its timing."
+  },
+  {
+    "rule": "R-156",
+    "old": "8b8f01d40eac",
+    "removed": true,
+    "why": "#513: The fixed-options rule already covers other questions."
+  },
+  {
+    "rule": "R-166",
+    "old": "afaaa84a7d1a",
+    "file": "references/reply-cards.md",
+    "text": "  **Two or more questions for the same person at the same time go into ONE card.** When you ask one person several questions at once in a conversation, put them all in one choice form like the one above; never send several single-question cards one after another. The one exception is the New-Issue intake (confirming the Project after the human asks for an Issue): it is never merged into the content card, even when both go to the same person at the same time, and sending the two side by side is not the \"several single-question cards\" case (see \"A card asks only about its content\" below). `[CARD]` prints a `warning` when a second quick-reply card goes to the same person in the same conversation less than 10 minutes after the first (the card is still sent).",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-185",
+    "old": "531ee685840a",
+    "file": "references/reply-cards.md",
+    "text": "- **A card asks only about its content.** After the human asks for an Issue, if the Project is missing, recommend one in a separate intake choice form (`fields`) that holds only the Project question. The content card and intake card are independent and can go in either order. The repeat-card warning skips the choice form. In any work reply, the optional one-line tracking offer is plain text. Offer tracking without a question, card or list of options, and keep working without waiting for an answer.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-327",
+    "old": "c1d3ea747c8b",
+    "file": "references/message-context.md",
+    "text": "- `proj://` only confirms the Project context. It is not itself a task: classify the rest of the message by the Trigger below; if the human asks for an Issue, the Project is already explicit and there is no need to ask again about the owning Project. (「proj://X 总结一下进度」 gets a direct answer without a card.)",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-329",
+    "old": "419f2952819e",
+    "file": "SKILL.md",
+    "text": "**Trigger (do this for every message)**: after the automation routes above, apply these rules.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-330",
+    "old": "12f76a11b589",
+    "file": "SKILL.md",
+    "text": "- **Chat / Q&A** → answer directly.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-332",
+    "old": "db540255708a",
+    "file": "SKILL.md",
+    "text": "- **Work, of any size** → do it in the conversation without an intake card, including work involving other teams, several people or Agents, a future deadline, or later review. Never call `issue.create` on your own initiative.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-333",
+    "old": "7de042e36a45",
+    "file": "SKILL.md",
+    "text": "- **Tracking offer** → when work clearly spans time or several people, you may add at most one plain-text line offering to track it (「需要的话我建 Issue 跟踪」). Keep working without waiting for an answer.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-334",
+    "old": "d39b49a57936",
+    "removed": true,
+    "why": "#513: The unsure classification is retired; all work proceeds directly by default."
+  },
+  {
+    "rule": "R-336",
+    "old": "fa6e832492cb",
+    "file": "SKILL.md",
+    "text": "- **The human explicitly asks to create an Issue or to track the work** → run New-Issue Intake.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-338",
+    "old": "a8fd0f5d588e",
+    "file": "SKILL.md",
+    "text": "- Whenever anything is uncertain (which project/KnowledgeBase to choose, which agent to assign, whether approval is needed, etc.) → **consult the user first**, do not decide on your own.",
+    "why": "#513: remove the retired unsure classification reference and retain the user consultation requirement."
+  },
+  {
+    "rule": "R-339",
+    "old": "0311de5a8b94",
+    "removed": true,
+    "why": "#513: The examples now include an explicit tracking request."
+  },
+  {
+    "rule": "R-340",
+    "old": "dec56fffb976",
+    "removed": true,
+    "why": "#513: Examples now show what to do without the old work categories."
+  },
+  {
+    "rule": "R-341",
+    "old": "00c1e49354d3",
+    "file": "SKILL.md",
+    "text": "| 「阅读一下这个开发文档 <链接>」 | Read it and give the key points |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-342",
+    "old": "ae809bc689bf",
+    "file": "SKILL.md",
+    "text": "| 「总结一下这段」 | Summarize directly |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-343",
+    "old": "20c938f24343",
+    "file": "SKILL.md",
+    "text": "| 「这个功能怎么用」 | Check openmax-product-faq, then answer |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-344",
+    "old": "aaf524215636",
+    "file": "SKILL.md",
+    "text": "| 「OPENM-1200 现在什么状态」 / 「这周 credits 用了多少」 | Look it up and reply |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-345",
+    "old": "0dcd1d36988b",
+    "file": "SKILL.md",
+    "text": "| 「把这段改成更正式的语气」 | Return the rewritten text |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-346",
+    "old": "be5a882981a8",
+    "file": "SKILL.md",
+    "text": "| 「帮我写一份竞品调研」 | Write it in the conversation and hand it back |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-347",
+    "old": "44aafb0dee9d",
+    "file": "SKILL.md",
+    "text": "| 「把这个 bug 修了提个 PR」 | Fix it, open the PR and reply with the link |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-348",
+    "old": "191e3f98de87",
+    "file": "SKILL.md",
+    "text": "| 「帮我做一份竞品调研报告，周五给我」 | Do it directly, with at most the one-line tracking offer |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-349",
+    "old": "0d4d455660de",
+    "file": "SKILL.md",
+    "text": "| 「这个需求拆给几个 Agent 一起做」 | Do it directly, with at most the one-line tracking offer |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-350",
+    "old": "3cee961c9d0e",
+    "file": "SKILL.md",
+    "text": "| 「整理一份接入方案，下周评审」 | Do it directly, with at most the one-line tracking offer |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-351",
+    "old": "819783b46751",
+    "file": "SKILL.md",
+    "text": "| 「把这个 bug 修了提个 PR，要 X 团队 review」 | Do it directly, with at most the one-line tracking offer |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-352",
+    "old": "728b8ac75991",
+    "removed": true,
+    "why": "#513: The unsure classification is retired."
+  },
+  {
+    "rule": "R-354",
+    "old": "5e162a6a92b4",
+    "file": "SKILL.md",
+    "text": "Applies only after the human explicitly asks to create an Issue or track the work. Ordinary task wording never authorizes Issue creation.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-355",
+    "old": "8636fdf3b99a",
+    "removed": true,
+    "why": "#513: Only the Project can require confirmation once the human opts in."
+  },
+  {
+    "rule": "R-356",
+    "old": "9f2d4d32253b",
+    "file": "SKILL.md",
+    "text": "| Human's explicit intent | Explicit target Project | What to do |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-357",
+    "old": "bebeb07b2854",
+    "file": "SKILL.md",
+    "text": "| Create an Issue | Yes | Proceed with the explicit Project |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-359",
+    "old": "0aac01e8c567",
+    "file": "SKILL.md",
+    "text": "| Do not create an Issue | Irrelevant | Continue directly without creating Work objects |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-360",
+    "old": "c945b0ea6ef2",
+    "removed": true,
+    "why": "#513: An explicit Project does not trigger a card without an Issue request."
+  },
+  {
+    "rule": "R-361",
+    "old": "23f527adecc5",
+    "removed": true,
+    "why": "#513: Missing intent no longer triggers an intake card."
+  },
+  {
+    "rule": "R-362",
+    "old": "af3fbb12d8ff",
+    "file": "SKILL.md",
+    "text": "- **The intake is its own card.** It holds only the Project question. It and any content card are independent.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-364",
+    "old": "e509fbd7b1c6",
+    "file": "SKILL.md",
+    "text": "- **Do not ask twice.** Use the human's explicit Issue and Project decisions.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-365",
+    "old": "8b8a4b9914c8",
+    "file": "SKILL.md",
+    "text": "- An Agent recommendation, semantic match, recent Project, local cache, default Inbox, or the fact that only one Project is visible **does not** count as human confirmation.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-366",
+    "old": "79855327a229",
+    "removed": true,
+    "why": "#513: The same explicit-intent rule is carried by R-354."
+  },
+  {
+    "rule": "R-372",
+    "old": "5968f8eccfec",
+    "file": "references/task-lifecycle.md",
+    "text": "Once the human has asked for an Issue and the Project is explicit or confirmed, confirm any other missing inputs (KnowledgeBase and executing Agent), then build the Issue and Blueprint in TM. After the human accepts the plan, create Tasks per the Blueprint Steps and advance strictly along the corresponding simple or complex flow.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-376",
+    "old": "0e8b7249647f",
+    "file": "references/task-lifecycle.md",
+    "text": "1. **Confirm the entry condition**: the human asked for an Issue for work a single Agent can complete.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-377",
+    "old": "1ea914d2fabf",
+    "file": "references/task-lifecycle.md",
+    "text": "2. **Resolve new-Issue intake**: use the explicit Project or confirm a recommendation before continuing.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-386",
+    "old": "771a4515d3fc",
+    "file": "references/task-lifecycle.md",
+    "text": "1. **Confirm the entry condition**: the human asked for an Issue for work that needs orchestration.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-387",
+    "old": "3271c75a97c5",
+    "file": "references/task-lifecycle.md",
+    "text": "2. **Resolve new-Issue intake, then confirm the KnowledgeBase**: use the explicit Project or confirm a recommendation. Confirm the output KnowledgeBase only if the human has not already specified it; KnowledgeBase names are not unique, so a name that matches several is not a choice: list them (link, creator, private or org, last update) and ask which one (`references/kb-operations.md` → \"Same-named knowledge bases\"). **Never implicitly create a Project**: even if the user's message names a project and you cannot resolve it unambiguously, do not create one as a fallback; ask whether they mean an existing Project or explicitly want a new one.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-512",
+    "old": "771a87be78ef",
+    "file": "references/task-lifecycle.md",
+    "text": "1. **Resolve intake before arranging**: run intake only after the human explicitly asks for an Issue. Before `issue.create`, the target Project must be explicit or confirmed. Ask only about the missing Project. An Agent recommendation, recent Project, default Inbox, or sole visible Project does not count as confirmation. Build the Issue and Blueprint in TM, then create Tasks only after the human accepts the plan. Work without an explicit tracking request stays outside this new-Issue flow.",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-539",
+    "old": "7cc5f17018e0",
+    "file": "references/common-mistakes.md",
+    "text": "| Sending an intake card or creating an Issue the human did not ask for | Do the work directly, with at most one plain-text tracking offer |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-540",
+    "old": "29b865c59b31",
+    "file": "references/common-mistakes.md",
+    "text": "| Waiting for an answer to the tracking offer before working | Keep working |",
+    "why": "#513: align the rule with explicit Issue opt-in and direct work by default."
+  },
+  {
+    "rule": "R-375",
+    "old": "928efb0acb6e",
+    "file": "SKILL.md",
+    "text": "### Simple Task Flow (Issue-backed work a single Agent completes independently, e.g. a research report the human asked to track)",
+    "why": "#513: the research report example requires an explicit tracking request."
   }
 ]

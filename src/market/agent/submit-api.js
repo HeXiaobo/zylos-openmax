@@ -38,6 +38,7 @@ export const SCOPE_PERSONAL = 'personal';
 export const SCOPE_ORG = 'org';
 export const PERSONAL_UNSUPPORTED = 'PERSONAL_UNSUPPORTED';
 export const PERSONAL_NOT_CONFIRMED = 'PERSONAL_NOT_CONFIRMED';
+export const NEW_VERSION_UNSUPPORTED = 'NEW_VERSION_UNSUPPORTED';
 export const I18N_UNSUPPORTED = 'I18N_UNSUPPORTED';
 // The message a market without scope or i18n gives for a body with an unknown field.
 const UNKNOWN_FIELD = 'only the documented fields';
@@ -47,6 +48,26 @@ const UNKNOWN_FIELD = 'only the documented fields';
 function unknownFieldRefusal(err) {
   return err instanceof MarketError && err.status === 400 && err.code === 'VALIDATION_FAILED'
     && Array.isArray(err.errors) && err.errors.some((e) => e?.field === 'body' && typeof e.message === 'string' && e.message.includes(UNKNOWN_FIELD));
+}
+
+export function newVersionUnsupported(err) {
+  return new MarketError('the market does not support editing existing versions yet', {
+    status: err.status, code: NEW_VERSION_UNSUPPORTED, transient: false,
+  });
+}
+
+async function editing(id, fn, { prepare = false } = {}) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!id || !(err instanceof MarketError)) throw err;
+    if ((!prepare && unknownFieldRefusal(err)) ||
+        (prepare && err.status === 403 && err.code === 'AGENT_UPLOAD_DISABLED' && err.reason === 'existing_skill')) {
+      throw newVersionUnsupported(err);
+    }
+    err.versionEdit = true;
+    throw err;
+  }
 }
 
 // Only the first call that carries scope (skill prepare, template publish) can tell an old market; finalize runs after
@@ -107,12 +128,14 @@ export async function putPackage({ fetchImpl = globalThis.fetch, url, headers, b
 // prepare -> PUT -> finalize. Returns the created version with its review (null for scope personal). scope null sends
 // none (the market's default, org).
 export async function submitSkill({
-  http, orgId, zip, finalize = {}, scope = null, emulatorOrigin = null, fetchImpl, requestId = crypto.randomUUID(), sleep = realSleep,
+  http, orgId, zip, skillId, baseVersionId, finalize = {}, scope = null, emulatorOrigin = null, fetchImpl, requestId = crypto.randomUUID(), sleep = realSleep,
 }) {
   const sha256 = crypto.createHash('sha256').update(zip).digest('hex');
   const prepBody = { request_id: requestId, size_bytes: zip.length, sha256 };
   if (scope != null) prepBody.scope = scope;
-  const prep = (await scoped(scope, () => retrying(() => http.request('POST', orgId, '/skill-uploads', prepBody), sleep))).data;
+  if (skillId != null) prepBody.skill_id = skillId;
+  const prep = (await scoped(scope, () => editing(skillId,
+    () => retrying(() => http.request('POST', orgId, '/skill-uploads', prepBody), sleep), { prepare: true }))).data;
   if (!isObject(prep) || typeof prep.upload_id !== 'string' || !/^[A-Za-z0-9._~-]{1,128}$/.test(prep.upload_id)
     || typeof prep.upload_url !== 'string' || (prep.upload_headers != null && !isObject(prep.upload_headers))) {
     throw shape('market POST /skill-uploads', 'is not an upload session');
@@ -121,8 +144,10 @@ export async function submitSkill({
   const body = {};
   for (const k of ['name', 'description', 'changelog', 'category_id', 'examples', 'i18n']) if (finalize[k] != null) body[k] = finalize[k];
   if (scope != null) body.scope = scope;
+  if (baseVersionId != null) body.base_version_id = baseVersionId;
   const finalizePath = `/skill-uploads/${encodeURIComponent(prep.upload_id)}:finalize`;
-  const d = (await withI18n(body.i18n != null, () => retrying(() => http.request('POST', orgId, finalizePath, body), sleep))).data;
+  const d = (await withI18n(body.i18n != null, () => editing(skillId,
+    () => retrying(() => http.request('POST', orgId, finalizePath, body), sleep)))).data;
   if (!isObject(d) || !isCanonicalUuid(d.skill_id) || !isCanonicalUuid(d.skill_version_id)) {
     throw shape('market POST /skill-uploads:finalize', 'has no skill version');
   }
@@ -134,12 +159,14 @@ export async function submitSkill({
 }
 
 // The body templates:publish and templates:validate take; icon is {kind: "preset", preset_id} or null (none sent).
-function templateBody({ manifest, changelog, categoryId, icon, scope }) {
+function templateBody({ manifest, changelog, categoryId, icon, scope, templateId, baseVersionId }) {
   const body = { manifest };
   if (changelog != null) body.changelog = changelog;
   if (categoryId != null) body.category_id = categoryId;
   if (icon != null) body.icon = icon;
   if (scope != null) body.scope = scope;
+  if (templateId != null) body.template_id = templateId;
+  if (baseVersionId != null) body.base_version_id = baseVersionId;
   return body;
 }
 
@@ -156,6 +183,7 @@ export function manifestFailure(e, code = null) {
   return {
     code: c, reason, pointer: text(e.field, 256), index: Number.isSafeInteger(e.index) ? e.index : null,
     rule: text(e.rule, 64), rule_class: text(e.rule_class, 64), sentence: text(e.sentence, 1000),
+    ...(c === 'BASE_VERSION_STALE' ? { latest_version: text(e.latest_version, 64), latest_version_id: text(e.latest_version_id, 64) } : {}),
   };
 }
 
@@ -173,10 +201,11 @@ export function failureLine(f) {
 
 // templates:validate: every check of templates:publish, nothing written. Returns {ok, failures, manifest_sha256,
 // inject_tokens}.
-export async function validateTemplate({ http, orgId, manifest, changelog = null, categoryId = null, icon = null, scope = null, sleep = realSleep }) {
+export async function validateTemplate({ http, orgId, manifest, templateId, baseVersionId, changelog = null, categoryId = null, icon = null, scope = null, sleep = realSleep }) {
   const label = 'market POST /templates:validate';
-  const body = templateBody({ manifest, changelog, categoryId, icon, scope });
-  const d = (await scoped(scope, () => retrying(() => http.request('POST', orgId, '/templates:validate', body), sleep))).data;
+  const body = templateBody({ manifest, changelog, categoryId, icon, scope, templateId, baseVersionId });
+  const d = (await scoped(scope, () => editing(templateId,
+    () => retrying(() => http.request('POST', orgId, '/templates:validate', body), sleep)))).data;
   if (!isObject(d) || typeof d.ok !== 'boolean' || !Array.isArray(d.errors)) throw shape(label, 'is not a validation result');
   const failures = d.errors.slice(0, MAX_FAILURES).map((e) => manifestFailure(e)).filter(Boolean);
   if (d.ok !== (d.errors.length === 0) || failures.length !== Math.min(d.errors.length, MAX_FAILURES)) {
@@ -206,10 +235,11 @@ export function publishFailures(err) {
 }
 
 export async function submitTemplate({
-  http, orgId, manifest, changelog = null, categoryId = null, icon = null, scope = null, sleep = realSleep,
+  http, orgId, manifest, templateId, baseVersionId, changelog = null, categoryId = null, icon = null, scope = null, sleep = realSleep,
 }) {
-  const body = templateBody({ manifest, changelog, categoryId, icon, scope });
-  const d = (await scoped(scope, () => retrying(() => http.request('POST', orgId, '/templates:publish', body), sleep))).data;
+  const body = templateBody({ manifest, changelog, categoryId, icon, scope, templateId, baseVersionId });
+  const d = (await scoped(scope, () => editing(templateId,
+    () => retrying(() => http.request('POST', orgId, '/templates:publish', body), sleep)))).data;
   if (!isObject(d) || !isCanonicalUuid(d.template_id) || !isCanonicalUuid(d.template_version_id)) {
     throw shape('market POST /templates:publish', 'has no template version');
   }
@@ -260,7 +290,14 @@ export function explainSubmitError(err) {
   if (common !== null) return common;
   const x = err.extra ?? {};
   const at = x.field ? ` at ${x.field}` : '';
+  if (err.versionEdit && (err.status === 404 || err.code === 'NOT_SKILL_OWNER' || err.code === 'NOT_UPLOADER')) {
+    return "only the owner's own skills and templates can be edited. Nothing was submitted";
+  }
   switch (err.code) {
+    case NEW_VERSION_UNSUPPORTED:
+      return 'the market does not support editing existing versions yet. The owner can upload a new version in the workbench';
+    case 'BASE_VERSION_STALE':
+      return `a newer version is available${x.latest_version ? ` (${marketQuote(x.latest_version)})` : ''}. Run fetch-version for the latest version, apply the changes again, then submit`;
     case PERSONAL_UNSUPPORTED:
       return 'refused: this market is too old for --personal (personal-shelf-only submissions); nothing was submitted. Do not retry. '
         + 'Tell the owner it can only be submitted to the organization (pending review) for now, or that they can upload it in the workbench and keep it personal';
@@ -272,8 +309,10 @@ export function explainSubmitError(err) {
         + 'Do not retry; ask the owner to check 「我的 › 我创建的」';
     case 'AGENT_UPLOAD_DISABLED':
       if (err.reason === 'agent_owner_required') return 'refused: this Agent has no active human owner in the organization';
-      if (err.reason === 'existing_skill') return 'refused: a skill with this name already exists in the organization. An Agent can only create new skills: rename it (SKILL.md name) or ask a person to upload a new version in the workbench';
-      if (err.reason === 'existing_template') return 'refused: an expert template with this id already exists. An Agent can only create new templates: change the manifest id or ask a person to publish a new version in the workbench';
+      if (err.reason === 'existing_skill') return 'a skill with this name already exists. To create a different skill, rename it. To edit one the owner created, fetch its latest version and pass --skill-id and --base-version';
+      if (err.reason === 'existing_template') return err.versionEdit
+        ? 'this manifest matches an existing version. Apply the changes and raise the version before submitting'
+        : 'an expert template with this id already exists. To create a different expert, change the manifest id. To edit one the owner created, fetch its latest version and pass --template-id and --base-version';
       return 'refused: Agent submissions are turned off in this market';
     case 'TEMPLATE_MANIFEST_INVALID': {
       const all = publishFailures(err);
@@ -283,6 +322,9 @@ export function explainSubmitError(err) {
       return `manifest refused: ${err.reason ?? 'invalid'}${at}${x.rule ? ` (rule ${x.rule})` : ''}`;
     }
     case 'TEMPLATE_REF_INVALID':
+      if (err.reason === 'unlisted' || err.reason === 'personal_skill') {
+        return 'wait for approval of the referenced skill version before submitting the expert template';
+      }
       return `manifest refused: a referenced skill or knowledge file is not usable (${err.reason ?? 'invalid'})${at}`;
     case 'PACKAGE_UNSAFE':
       return `package refused by the market scan: ${err.reason ?? 'unsafe'}${x.skill_md_rule ? ` (${x.skill_md_rule})` : ''}${x.file ? ` in ${x.file}` : ''}`;

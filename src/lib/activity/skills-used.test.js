@@ -274,6 +274,13 @@ function resolveOf(host, id, now) {
   return resolveTurnOutcome(reg, { dir: host.stateDir, now: now ?? reg.scan.ended_at, runStore: createRunStore({ dir: host.runsDir }) });
 }
 
+function assertCompleteMerged(outcome, skills, covered) {
+  assert.equal(outcome.complete, true, JSON.stringify(outcome));
+  assert.deepEqual(outcome.skillIds, skills);
+  assert.deepEqual(outcome.reasons, []);
+  assert.deepEqual(outcome.coverage.mergedMessageIds, covered);
+}
+
 test('merged turn: skills before and after the insertion land on the first message, first-use order; the inserted one is incomplete', () => {
   const host = makeHost();
   mergedTurn(host, [
@@ -281,7 +288,7 @@ test('merged turn: skills before and after the insertion land on the first messa
   ], { selected: { [S]: ['sk_mkt_1'], [S2]: ['sk_mkt_1'] } });
   reply(host, S, '7400000000000000001');
   reply(host, S2, '7400000000000000002');
-  assert.deepEqual(resolveOf(host, S), { action: 'go', outcome: { complete: true, skillIds: ['local:weekly-report', 'sk_mkt_1'], reasons: [] } });
+  assertCompleteMerged(resolveOf(host, S).outcome, ['local:weekly-report', 'sk_mkt_1'], [S2]);
   const m = resolveOf(host, S2);
   assert.deepEqual(m, { action: 'go', outcome: { complete: false, skillIds: [], reasons: ['merged_input'] } });
 });
@@ -291,7 +298,7 @@ test('merged turn: batched input [msg1, msg2] → msg1 complete with the turn\'s
   mergedTurn(host, [userRec(`${inbound()}\n${inbound(S2)}`), skillRec('weekly-report'), turnEnd()]);
   reply(host, S, '7400000000000000001');
   reply(host, S2, '7400000000000000002');
-  assert.deepEqual(resolveOf(host, S).outcome, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+  assertCompleteMerged(resolveOf(host, S).outcome, ['local:weekly-report'], [S2]);
   assert.deepEqual(resolveOf(host, S2).outcome, { complete: false, skillIds: [], reasons: ['merged_input'] });
 });
 
@@ -351,21 +358,21 @@ test('OPENM-1740: same picks, the second DM inserted mid-turn after the Skill ca
     reply(host, S, '7400000000000000007');
     // Reported (and dropped) in either order: msg2's picks survive in its .picks file / the head's scan.
     if (dropFirst) dropSkillTurn(S2, { dir: host.stateDir });
-    assert.deepEqual(resolveOf(host, S).outcome, { complete: true, skillIds: both, reasons: [] }, `dropFirst=${dropFirst}`);
+    assertCompleteMerged(resolveOf(host, S).outcome, both, [S2]);
     if (!dropFirst) assert.deepEqual(resolveOf(host, S2).outcome, { complete: false, skillIds: [], reasons: ['merged_input'] });
   }
 });
 
-test('OPENM-1740: spilled insertion — msg1 picks, msg2 none → msg1 complete; msg1 none, msg2 picks → merged_picks', () => {
-  for (const [selected, head] of [
-    [{ [S]: ['sk_mkt_1'] }, { complete: true, skillIds: ['sk_mkt_1'], reasons: [] }],
-    [{ [S2]: ['sk_mkt_1'] }, { complete: false, skillIds: [], reasons: ['merged_picks'] }],
-  ]) {
+test('spilled insertion — msg1 picks, msg2 none → msg1 complete; msg1 none, msg2 picks → both covered by msg1', () => {
+  for (const pickedBy of [S, S2]) {
+    const selected = { [pickedBy]: ['sk_mkt_1'] };
     const host = makeHost();
     const late = spilled(host, S2);
     mergedTurn(host, [userRec(spilled(host, S)), skillRec('price-grab'), absorbed(late), queued(late), turnEnd()], { selected });
     reply(host, S, '7400000000000000001');
-    assert.deepEqual(resolveOf(host, S).outcome, head, JSON.stringify(selected));
+    const outcome = resolveOf(host, S).outcome;
+    assertCompleteMerged(outcome, ['sk_mkt_1'], [S2]);
+    assert.equal(outcome.coverage.legacyComplete, pickedBy === S);
     assert.deepEqual(resolveOf(host, S2).outcome, { complete: false, skillIds: [], reasons: ['merged_input'] });
   }
 });
@@ -429,7 +436,7 @@ test('merged turn: the activity run\'s merged_turn notice is waived only for the
   store.writeActive({ v: 1, by_conversation: { [CONV]: ['r_0000000a', 'r_0000000b'] }, gate: {}, unregistered: {} });
   store.writeRun({ run_id: 'r_0000000a', source_message_id: S, status_only: false, events: [{ kind: 'notice', code: 'merged_turn' }] });
   store.writeRun({ run_id: 'r_0000000b', source_message_id: S2, status_only: false, events: [{ kind: 'notice', code: 'merged_turn' }] });
-  assert.deepEqual(resolveOf(host, S).outcome, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+  assertCompleteMerged(resolveOf(host, S).outcome, ['local:weekly-report'], [S2]);
   assert.deepEqual(resolveOf(host, S2).outcome.reasons, ['merged_input', 'merged_turn']);
   // status_only is not waived for the lead.
   const again = makeHost();
@@ -457,7 +464,7 @@ test('merged turn: the lead is the earliest same-conversation message that has a
   assert.equal(resolveOf(host, S, end + REPLY_WAIT_MS - 1).action, 'wait');
   assert.equal(resolveOf(host, S2, end + REPLY_WAIT_MS - 1).action, 'wait');
   assert.equal(resolveOf(host, S, end + REPLY_WAIT_MS + 1).action, 'go');
-  assert.deepEqual(resolveOf(host, S2, end + REPLY_WAIT_MS + 1).outcome, { complete: true, skillIds: ['local:weekly-report', 'sk_mkt_1'], reasons: [] });
+  assertCompleteMerged(resolveOf(host, S2, end + REPLY_WAIT_MS + 1).outcome, ['local:weekly-report', 'sk_mkt_1'], [S]);
   // Three messages, only msg3 replied → msg3 lead; msg2 (no reply) is not.
   host = makeHost();
   mergedTurn(host, [userRec(inbound()), queued(inbound(S2)), skillRec('weekly-report'), queued(inbound(S3)), turnEnd()], { ids: [S, S2, S3] });
@@ -465,7 +472,7 @@ test('merged turn: the lead is the earliest same-conversation message that has a
   const e3 = readSkillTurn(S, { dir: host.stateDir }).scan.ended_at + REPLY_WAIT_MS + 1;
   resolveOf(host, S, e3);
   assert.equal(resolveOf(host, S2, e3).outcome.complete, false);
-  assert.deepEqual(resolveOf(host, S3, e3).outcome, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+  assertCompleteMerged(resolveOf(host, S3, e3).outcome, ['local:weekly-report'], [S, S2]);
   // Three messages, msg2 and msg3 both replied (msg1 not) → msg2, the earliest with a reply, is the lead; msg3 is not.
   host = makeHost();
   mergedTurn(host, [userRec(inbound()), queued(inbound(S2)), skillRec('weekly-report'), queued(inbound(S3)), turnEnd()], { ids: [S, S2, S3] });
@@ -473,7 +480,7 @@ test('merged turn: the lead is the earliest same-conversation message that has a
   reply(host, S2, '7400000000000000002');
   const e4 = readSkillTurn(S, { dir: host.stateDir }).scan.ended_at + REPLY_WAIT_MS + 1;
   resolveOf(host, S, e4);
-  assert.deepEqual(resolveOf(host, S2, e4).outcome, { complete: true, skillIds: ['local:weekly-report'], reasons: [] });
+  assertCompleteMerged(resolveOf(host, S2, e4).outcome, ['local:weekly-report'], [S, S3]);
   assert.equal(resolveOf(host, S3, e4).outcome.complete, false, 'msg3 replied too, but msg2 is earlier');
 });
 
@@ -518,7 +525,7 @@ test('merged turn: a verdict file goes with its registration; an orphan one is s
   assert.equal(fs.existsSync(path.join(host.stateDir, '9.merged')), false);
 });
 
-test('merged turn picks: a later message picking a skill the lead did not pick → the whole turn incomplete; same or fewer picks → rule unchanged', () => {
+test('merged turn picks: all selections count, with legacy completeness based on the lead’s own picks', () => {
   const A = 'local:weekly-report';
   const B = 'sk_mkt_1';
   const run = (pick1, pick2, { used = ['weekly-report', 'price-grab'], replied = [S, S2] } = {}) => {
@@ -529,26 +536,58 @@ test('merged turn picks: a later message picking a skill the lead did not pick �
     const later = readSkillTurn(S, { dir: host.stateDir }).scan.ended_at + REPLY_WAIT_MS + 1;
     return { head: resolveOf(host, S, later).outcome, member: resolveOf(host, S2, later).outcome };
   };
-  // A then A+B, A then B (B used / unused): nobody leads.
+  // A then A+B, A then B (B used or unused): the lead covers both picks.
   for (const [pick2, used] of [[[A, B], undefined], [[B], undefined], [[B], ['weekly-report']]]) {
     const r = run([A], pick2, { used });
-    assert.deepEqual(r.head, { complete: false, skillIds: [], reasons: ['merged_picks'] }, JSON.stringify([pick2, used]));
+    assertCompleteMerged(r.head, used ? [A] : [A, B], [S2]);
+    assert.deepEqual(r.head.coverage.picked, [A, B]);
+    assert.equal(r.head.coverage.legacyComplete, false);
     assert.deepEqual(r.member, { complete: false, skillIds: [], reasons: ['merged_input'] });
   }
   // A then A, A then none: msg1 leads with every skill of the turn.
   for (const pick2 of [[A], []]) {
     const r = run([A], pick2);
-    assert.deepEqual(r.head, { complete: true, skillIds: [A, B], reasons: [] }, JSON.stringify(pick2));
+    assertCompleteMerged(r.head, [A, B], [S2]);
+    assert.equal(r.head.coverage.legacyComplete, true);
     assert.deepEqual(r.member.complete, false);
   }
-  // msg2 leads (msg1 not replied): msg1's own pick A is not in msg2's picks → nobody leads; same picks → msg2 complete.
+  // With only msg2 replied, its record covers msg1 too.
   let r = run([A], [], { replied: [S2] });
-  assert.equal(r.member.complete, false);
+  assertCompleteMerged(r.member, [A, B], [S]);
+  assert.equal(r.member.coverage.legacyComplete, false);
   r = run([A], [A], { replied: [S2] });
-  assert.deepEqual(r.member, { complete: true, skillIds: [A, B], reasons: [] });
+  assertCompleteMerged(r.member, [A, B], [S]);
+  assert.equal(r.member.coverage.legacyComplete, true);
   // The lead picked more than a later message: unchanged.
   r = run([A, B], [B]);
   assert.equal(r.head.complete, true);
+});
+
+test('merged turn coverage limits retain the legacy result', () => {
+  const A = 'local:weekly-report';
+  const B = 'sk_mkt_1';
+  for (const [members, extraPicks] of [[20, 0], [21, 0], [1, 49]]) {
+    const host = makeHost();
+    const ids = Array.from({ length: members }, (_, i) => String(700000000000000100n + BigInt(i)));
+    const picked = [B, ...Array.from({ length: extraPicks }, (_, i) => `local:extra-${i}`)];
+    mergedTurn(host, [userRec(inbound()), skillRec('weekly-report'), ...ids.map((id) => queued(inbound(id))), turnEnd()],
+      { ids: [S, ...ids], selected: { [S]: [A], [ids[0]]: picked } });
+    reply(host, S, '7400000000000000001');
+    const out = resolveOf(host, S).outcome;
+    if (members === 20) assertCompleteMerged(out, [A], ids);
+    else assert.deepEqual(out, { complete: false, skillIds: [], reasons: ['merged_picks'] });
+  }
+});
+
+test('merged turn with a synchronous subagent requires evidence for later picks', () => {
+  const host = makeHost();
+  const A = 'local:weekly-report';
+  const B = 'sk_mkt_1';
+  mergedTurn(host, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)),
+    toolRec('Agent', { description: 'research', prompt: 'answer' }), turnEnd()],
+  { selected: { [S]: [A], [S2]: [B] } });
+  reply(host, S, '7400000000000000001');
+  assert.deepEqual(resolveOf(host, S).outcome, { complete: false, skillIds: [], reasons: ['delegated'] });
 });
 
 test('merged turn: a redelivery of msg1 restarts its turn and forgets the members of the first delivery', () => {
@@ -1363,7 +1402,9 @@ test('merged turn picks do not depend on the order the messages are handled in: 
   advance(host, S2);
   dropSkillTurn(S2, { dir: host.stateDir });
   advance(host, S);
-  assert.deepEqual(headOutcome(host), { complete: false, skillIds: [], reasons: ['merged_picks'] });
+  let outcome = headOutcome(host);
+  assertCompleteMerged(outcome, [A], [S2]);
+  assert.deepEqual(outcome.coverage.picked, [A, B]);
   // msg1 scanned first (picks kept in its scan), then msg2 dropped with nothing left behind.
   host = setup([S, S2], { [S]: [A], [S2]: [B] }, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), turnEnd()]);
   advance(host, S);
@@ -1371,7 +1412,9 @@ test('merged turn picks do not depend on the order the messages are handled in: 
   advance(host, S2);
   dropSkillTurn(S2, { dir: host.stateDir });
   fs.rmSync(path.join(host.stateDir, `${S2}.picks`), { force: true });
-  assert.deepEqual(headOutcome(host), { complete: false, skillIds: [], reasons: ['merged_picks'] });
+  outcome = headOutcome(host);
+  assertCompleteMerged(outcome, [A], [S2]);
+  assert.deepEqual(outcome.coverage.picked, [A, B]);
   // Three messages: msg2 the same pick, msg3 an extra one, msg3 dropped first.
   host = setup([S, S2, S3], { [S]: [A], [S2]: [A], [S3]: [B] },
     [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), queued(inbound(S3)), turnEnd()]);
@@ -1379,13 +1422,15 @@ test('merged turn picks do not depend on the order the messages are handled in: 
   dropSkillTurn(S3, { dir: host.stateDir });
   advance(host, S2);
   advance(host, S);
-  assert.deepEqual(headOutcome(host), { complete: false, skillIds: [], reasons: ['merged_picks'] });
+  outcome = headOutcome(host);
+  assertCompleteMerged(outcome, [A], [S2, S3]);
+  assert.deepEqual(outcome.coverage.picked, [A, B]);
   // Same picks, msg2 dropped first: msg1 still leads.
   host = setup([S, S2], { [S]: [A], [S2]: [A] }, [userRec(inbound()), skillRec('weekly-report'), queued(inbound(S2)), turnEnd()]);
   advance(host, S2);
   dropSkillTurn(S2, { dir: host.stateDir });
   advance(host, S);
-  assert.deepEqual(headOutcome(host), { complete: true, skillIds: [A], reasons: [] });
+  assertCompleteMerged(headOutcome(host), [A], [S2]);
 });
 
 test('dropSkillTurn leaves a .picks file only for a merged message with picks; sweepOrphans removes it past retention', () => {

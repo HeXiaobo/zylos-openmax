@@ -24,8 +24,8 @@
 ## 提交前对用户说清
 
 - 个人：只有自己能用，提交后即可在自己的 Agent 上使用。
-- 组织：全组织可见，进入「待审核」，组织管理员批准后才上架；如果用户本人是组织管理员，可能直接上架。
-- 提交后同一个 `id` 目前不能从这里再发新版本，之后要改需在市场网页的「修改」里操作。所以提交前请用户把预览看仔细。
+- 组织：全组织可见，进入「待审核」，组织管理员手动批准后才上架，负责人是组织管理员时也可手动批准。
+- 修改已有专家时，先确认请求来自负责人本人。用 `my-created '{"kind":"template"}'` 找到他创建的专家，再用 `fetch-version '{"templateVersion":"<version_id>","out":"<新 manifest 文件>"}'` 取回最新版。仅改负责人要求的部分，保留 manifest 的 `id`，升高版本号。预检和提交都带上 `templateId`（列表的 `id`）和 `baseVersionId`（取回结果的 `base_version_id`）。原来引用的知识文件可沿用 manifest 中的 sha。
 
 ## 常见错误怎么改
 
@@ -46,10 +46,13 @@
 | `i18n_shape` | 语言块为空、多了原文没有的字段、数组条数和原文不一样 | 按 `field`（如 `/i18n/en/card/tags`）对齐原文，见 i18n.md |
 | 「市场尚不支持语言块」或 `unknown_field` 指向 `/i18n` | 旧版市场还不收语言块，什么都没提交 | 告诉作者；作者同意后用 `check_template.py … --no-i18n` 重新导出，只交原文提交一次，不要反复重试 |
 | `unsafe_instruction` / `data_exfiltration` 等安全原因 | 措辞像索取或外传数据（`field` 可能在 `/i18n/<语言>/…` 里，即译文） | 按 safety-wording.md 改写 |
-| `version_not_greater`（带 previous_version） | 版本号不够高；或这个 id 已存在 | 新建换一个 `id`；要更新已有模板请用户在网页「修改」 |
-| `TEMPLATE_REF_INVALID` | 挂的技能版本已不在货架上 | 去掉该技能或换成在架版本 |
+| `version_not_greater`（带 previous_version） | 版本号不够高；或这个 id 已存在 | 新建换一个 `id`；更新已有模板时升高版本号 |
+| `TEMPLATE_REF_INVALID` | 挂的技能版本已不在货架上 | 引用新技能版本时先等该版本审核上架，再提交专家 |
 | `NOT_UPLOADER` | 这个 `id` 已被别人占用 | 换一个 `id` |
-| `AGENT_UPLOAD_DISABLED` | 当前不允许 Agent 代为提交（原因 existing_template = 这个 id 已存在，Agent 暂不能发新版本） | 告诉用户文件已备好、在哪里，请他本人在市场网页提交 |
+| `AGENT_UPLOAD_DISABLED` | 当前不允许 Agent 代为提交 | 告诉用户文件已备好、在哪里，请他本人在市场网页提交 |
+| `AGENT_UPLOAD_DISABLED` `existing_template`（带 `templateId`） | 与已有版本的 manifest 一样 | 修改内容并升高版本号 |
+| `BASE_VERSION_STALE` | 有更新的版本 | 重新列出、取回最新版，重新修改、预检与提交 |
+| `NEW_VERSION_UNSUPPORTED` | 市场暂不支持在对话中更新 | 请负责人去市场网页上传新版本 |
 | `RATE_LIMITED` | 组织额度或频率到上限 | 告诉用户稍后再试或联系组织管理员 |
 | `usage` | JSON 写错、字段名不对或值的类型不对，什么都没运行 | 按 message 改 JSON 后重跑 |
 | `manifest_invalid` | 本地或市场检查发现问题（`problems` 逐条列出） | 全部改完再预检 |
