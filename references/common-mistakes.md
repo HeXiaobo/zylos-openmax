@@ -25,8 +25,8 @@ SKILL.md "Behavioral Guardrails".
 |---|---|
 | Using Claude Code's built-in TaskCreate/TaskUpdate | All task operations go through the TM CLI; using the platform's built-in task tools is forbidden |
 | Creating an Issue before creation intent and Project are explicit/confirmed | Ask only for the missing decision; call `issue.create` only after both are settled |
-| Sending the Issue intake card for work one Agent can finish quickly in the conversation (read a doc, summarize, answer, look up, small edit, a short report, a small fix with its same-team-reviewed PR) | Do it directly; at most one plain-text line offering to track it |
-| Treating cross-team or cross-time work as quick because the first step is easy | Any collaboration or time-span signal (other teams / people / Agents, a PR another team must review, future deadline, several days, later acceptance) sends it through intake |
+| Sending an intake card or creating an Issue the human did not ask for | Do the work directly, with at most one plain-text tracking offer |
+| Waiting for an answer to the tracking offer before working | Keep working |
 | Skipping the TM flow after the human chose Issue-backed work | Every Issue-backed requirement must advance via Issue → Blueprint → Task → Attempt |
 | Worker calling issue lifecycle actions | Issue state is transitioned only by the Lead; use semantic commands like `issue.submit_plan` / `issue.accept_plan` / `issue.deliver` / `issue.resume` / `issue.accept_delivered` |
 | Creating an Issue without a leadAgentId | An Issue must have a Lead |

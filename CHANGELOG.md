@@ -7,7 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Create a Workspace Issue only when a human explicitly asks to create one or track the work. Continue other assignments in the conversation, with an optional one-line tracking offer for work that spans time or several people (#513).
+- Shorten the inbound OpenMax instruction to one line that invokes the skill. The skill defines automation routing, Issue intake and system event handling (#513).
+
+## [2.45.0] - 2026-12-23
+
+### Summary
+
+- **Owner-created marketplace skills and expert templates can be edited in chat: list them, fetch a version into a local working copy, and submit an update on its base version (#519; OPENM-1839).**
+- **Question cards take an optional expiry (`expiresIn`, 10 minutes to 30 days); `comm.pending` reports expired cards, and a `cws.card_expiry_changed.v1` notice updates the stored expiry (#515).**
+- **Connector write-confirmation cards expire 30 minutes after they are sent (#518; OPENM-1905, wsb#1012).**
+- **Agent activity on multi-session hosts: progress steps come only from the session group's own Core events, so a card no longer shows another session's activity (#497, #503).** Needs the Dashboard `groups.read` grant for openmax's own channel; the owner is told once how to grant it, and without it the cards show status only.
+- **Quotes and notes now sit inside `<current-message>`; an @-only message is answered from its quotes and notes, and recalled or text-less quotes keep their note (#509; #508, #500).**
+- **Final credit cap reminder delivery results are reported, and pending reports survive a restart (#517).**
+
 ### Added
+
+- **Edit owner-created marketplace skills and expert templates in chat (OPENM-1839).** List created items, fetch a version into a local working copy, and submit an update with its base version. The marketplace checks for a newer version before writing.
+
+- **Card expiry.** `[CARD]`, `comm.ask` and `comm.ask_card` take an optional `expiresIn` on question cards (choice and form): `"90m"`, `"2h"`, `"1d"`, sent as `expires_in_minutes`. A malformed value, or one outside 10 minutes to 30 days, fails before anything is sent, with the range in the message. A display card, and `comm.send_card`, refuse it (they are not tracked, so an expiry would go unseen); a connector confirmation card keeps its fixed 30-minute expiry and refuses it too, and a server that rejects `expires_in_minutes` on any other card fails the send instead of the field being dropped quietly. The `expires_at` the server returns is stored on the pending record as `expiresAt`; `comm.pending` now reports `expired` (and `expiresAtLocal`) for every record by it (always false once the record has an outcome), and a split group counts a card past it as expired. A record without one keeps the 30-day window from `askedAt`. `comm.answered` does not refuse a receipt for the declared expiry alone: the server already refuses an answer after it, so a receipt read later was in time. A `cws.card_expiry_changed.v1` notice (sent when someone moves a card's expiry) updates the record's `expiresAt` (the record keeps the time of the change it holds, `expiryChangedAt`, and a replayed notice for an older change is ignored), reaches the Agent as a `<card-expiry-changed/>` header element with a short reading, and is not counted as the card's answer by the lost-receipt watcher. `references/reply-cards.md` ("Card expiry") and `references/comm-operations.md` say when to set an expiry, what to do after it, and that a change made on the card has the same 10-minute floor: when the wanted deadline is closer than that, the Agent says the earliest time it can expire instead of suggesting an earlier change.
 
 - **A connector write-confirmation card expires 30 minutes after it is sent (OPENM-1905, wsb#1012).** The card (`connector.write_confirm` through `comm.ask` / `[CARD]`) is posted with `expires_in_minutes: 30` (`CONNECTOR_CONFIRM_TTL_MS`) at the top level of the interaction request, so cws-comm / cws-core show it as expired with its buttons disabled after 30 minutes and refuse an answer server-side. A server that does not know the field (422 located at `body.expires_in_minutes`) gets the card once more without it (same `client_msg_id`); the existing stale-tap rule (`CONFIRM_CARD_STALE_MS`, answer after 30 minutes releases nothing and a second card is asked) stays as the fallback for such cards and for cards sent before this. Other card kinds and external-IM text confirmations are unchanged. Code: `attachConfirmExpiry` / `postDroppingExpiry` in `src/lib/card-message.js`, used by `askForm` and `comm.ask_card`; A confirmation card cannot be sent through `comm.ask_card` (refused as a quick-reply card), so the expiry is set on the form path only. `references/conn-guardrails.md` and `references/conn-operations.md` now describe the 30-minute expiry, the stale-tap fallback for cards without expiry and the separate 30-minute execution window after a tap. Tests: `src/lib/card-message.confirm.test.js`, `src/cli/comm.ask.test.js`.
 

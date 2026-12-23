@@ -4,7 +4,7 @@
  * endpoint is here, so it can be adjusted in one place when K3 lands.
  *
  *   PUT /api/v1/agents/{member_id}/skill-usage        (Agent JWT, self-report)
- *   { source_message_id, reply_message_id, complete, skill_ids }
+ *   { source_message_id, reply_message_id, complete, skill_ids, merged_message_ids? }
  *
  *   - member_id: the Agent's own member id in the org of the conversation
  *     (cws-core authorizeAgentSelfReport: the caller must be that Agent);
@@ -18,7 +18,13 @@
  *     at most 50 (market skill_id, or `local:<dir>`); system skills included —
  *     K3 filters by the Agent's catalog and stores the names of the time.
  *
+ *   - merged_message_ids: other user messages in the same complete turn,
+ *     up to 20. Core reads the user's selections from those messages.
+ *
  * Answers the reporter relies on:
+ *   422 unexpected property at body.merged_message_ids
+ *                      → old Core. Retry once with the four-field body and
+ *                        use that format for the org for one hour.
  *   2xx                → stored (or nothing to store); the registration is removed;
  *   404 + problem+json body whose error.code is exactly "SKILL_USAGE_DISABLED"
  *     ({"error":{"type":"…/SKILL_USAGE_DISABLED","title":"Not Found","status":404,
@@ -48,12 +54,13 @@ export function skillUsagePath(memberId) {
   return `/agents/${encodeURIComponent(memberId)}/skill-usage`;
 }
 
-export function skillUsageBody({ sourceMessageId, replyMessageId, complete, skillIds }) {
+export function skillUsageBody({ sourceMessageId, replyMessageId, complete, skillIds, mergedMessageIds }) {
   return {
     source_message_id: String(sourceMessageId),
     reply_message_id: String(replyMessageId),
     complete: complete === true,
     skill_ids: complete === true ? [...skillIds] : [],
+    ...(complete === true && mergedMessageIds?.length ? { merged_message_ids: [...mergedMessageIds] } : {}),
   };
 }
 
@@ -63,11 +70,14 @@ export const SKILL_USAGE_DISABLED_CODE = 'SKILL_USAGE_DISABLED';
 /**
  * How the reporter treats an error from the PUT (client.js errors carry
  * `status` and the parsed response as `body`).
- * @returns {'disabled'|'route_missing'|'retry'|'give_up'}
+ * @returns {'disabled'|'route_missing'|'merged_unsupported'|'retry'|'give_up'}
  */
 export function classifySkillUsageError(err) {
   const s = err?.status;
   if (s === 404) return err?.body?.error?.code === SKILL_USAGE_DISABLED_CODE ? 'disabled' : 'route_missing';
+  const details = err?.body?.error?.errors;
+  if (s === 422 && Array.isArray(details) && details.some((detail) =>
+    detail?.location === 'body.merged_message_ids' && detail?.message === 'unexpected property')) return 'merged_unsupported';
   if (s == null || s === 429 || s >= 500) return 'retry';
   return 'give_up';
 }

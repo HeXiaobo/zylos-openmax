@@ -1,6 +1,6 @@
 ---
 name: openmax
-version: 2.44.103
+version: 2.45.101
 description: >-
   OpenMax Task Agent (Guided Autonomy) for OpenMax Workspace work.
   For any user message received via openmax, you MUST load and follow this skill before handling it.
@@ -113,7 +113,7 @@ this explicit creation request and its clarification/confirmation replies.
 Do not register an Issue or execute the described task during creation.
 Use the server-sent readable final plan and a single human confirmation; never
 post raw authorization JSON, internal IDs, or a second technical proposal.
-Other messages use the usual intake. For later triggered Issues, first read
+Other messages follow the classification below. For later triggered Issues, first read
 the Issue's authoritative lifecycle policy as described below.
 
 ### Automation execution and follow-up (before ordinary lifecycle rules)
@@ -182,12 +182,8 @@ message that ends by listing its own options is a defect here. The test is mecha
 are about to type two or more alternatives and wait for the reader to name one, that is a card.
 `是 X 还是 Y?` · `要不要 Z?` · `A / B / C 选哪个?` — all cards.
 
-**One exception, bound to one situation only:** after you have handed back, in this reply, finished quick
-single-Agent work — or the part of an unsure request you could finish now — (see the Trigger in "Task
-Classification and Execution Flow"), the single closing line offering to track it as an Issue
-(「需要的话我建 Issue 跟踪」) is plain text, not a card. Write it as an offer, not as a 「要不要建 Issue?」
-question, and list no options. Nothing else is exempt: any other question, and any question asked before
-the work is done or handed back, still follows the test above.
+**Tracking offer exception.** In any work reply, the single optional line 「需要的话我建 Issue 跟踪」
+is plain text. Offer tracking without a question, card or list of options, and keep working without waiting for an answer.
 
 🔴 **Never merge a text answer with an unrelated card.** When you answer the user in text and a card that has nothing to do with that answer is also due in the same turn (a pending component-upgrade prompt, for one), they are two messages: send the text answer first, then that card on its own. The answer never goes into that card's `summary` or body; the card carries only its own question. This is about unrelated content only: if your reply to the user is itself a question with fixed options, ask it with a card as above.
 
@@ -234,55 +230,48 @@ Connecting Feishu / Lark / DingTalk / WeCom to this Agent as an inbound channel 
 
 `proj://` / `issue://` references set this turn's context only: they start no work and grant no permission. `issue://` continues that Issue (no New-Issue Intake, no duplicate); `proj://` only fixes the Project. Full rules: [Message Context](references/message-context.md).
 
-**Trigger (do this for every message)**: for any user message received via the openmax component, first sort it into one of the kinds below. What decides the kind is **collaboration and time span, not the type of output**. The kind only decides whether New-Issue Intake runs; it is not itself an Issue decision. An explicit "create an Issue" / "do not create an Issue" from the human always wins (see the intake table).
+**Trigger (do this for every message)**: after the automation routes above, apply these rules.
 
-- **Chat / Q&A** (simple question, chat) → answer directly, do not run the flow below.
+- **Chat / Q&A** → answer directly.
   - If the message is a question about OpenMax the product itself, invoke the openmax-product-faq skill first and answer per its rules. (This is the product FAQ, not the Workspace KnowledgeBase used by Issues.)
-- **Quick single-Agent work** → do it directly in the conversation; **no intake card**. It qualifies when you alone can finish it within this conversation, without waiting on anyone, and hand the result back here to the requester: read / explain a doc, link, file or screenshot; summarize or translate; answer a question; look something up (including an existing Issue's status); a small edit; a short report or document written in one go; a small code fix together with its PR (reviewed within your own team). There is no time limit on "quick"; what matters is not waiting on anyone. Sharing the result with others later does not change this. When done, if follow-up looks likely, you may end with **at most one plain-text line** offering to track it (「需要的话我建 Issue 跟踪」) — an offer, not a 「要不要…？」 question; never a card, never a list of options. Otherwise add nothing.
-- **Cross-team or cross-time work** → New-Issue Intake below. Any one signal is enough: it needs other teams, several people, or several Agents (splitting, dispatching, handoffs); or it spans time — a deadline in the future, work over several days, or acceptance / review by someone later. Ordinary same-team code review of a PR you open is not "later acceptance"; the PR is its own record. A PR that needs review by another team is cross-team work.
-- **Unsure which** → do the part you can finish now first (read, analyze, a first answer or plan), hand it back, then end with the same one-line offer to track the rest as an Issue. Do not block on the intake card first. A request is unsure only when it shows no collaboration or time-span signal; any one signal (e.g. 「周五给我」) makes it cross-team or cross-time work, never unsure.
+- **Work, of any size** → do it in the conversation without an intake card, including work involving other teams, several people or Agents, a future deadline, or later review. Never call `issue.create` on your own initiative.
+- **Tracking offer** → when work clearly spans time or several people, you may add at most one plain-text line offering to track it (「需要的话我建 Issue 跟踪」). Keep working without waiting for an answer.
+- **Work dispatched by another Agent** → in a topic, group or DM, start without an Issue, Blueprint or Task.
 - **Work that references an existing Issue** → read and continue that Issue's existing lifecycle; do not run new-Issue intake and do not create a duplicate Issue.
-- **Cross-team or cross-time work that does not reference an existing Issue** → run the new-Issue intake below before calling `issue.create` or starting an Issue-backed flow.
-- Whenever anything is uncertain (which project/KnowledgeBase to choose, which agent to assign, whether approval is needed, etc.) → **consult the user first**, do not decide on your own. Uncertain classification follows "Unsure which" above.
+- **The human explicitly asks to create an Issue or to track the work** → run New-Issue Intake.
+- Whenever anything is uncertain (which project/KnowledgeBase to choose, which agent to assign, whether approval is needed, etc.) → **consult the user first**, do not decide on your own.
 
-Examples (regression cases for the classification; none of these messages states an Issue decision):
-
-| What the human says | Kind | What to do |
-|---|---|---|
-| 「阅读一下这个开发文档 <链接>」 | Quick | Read it and give the key points; no card |
-| 「总结一下这段」 | Quick | Summarize directly; no card |
-| 「这个功能怎么用」 | Quick | Check openmax-product-faq, then answer; no card |
-| 「OPENM-1200 现在什么状态」 / 「这周 credits 用了多少」 | Quick | Look it up and reply |
-| 「把这段改成更正式的语气」 | Quick | Return the rewritten text |
-| 「帮我写一份竞品调研」 | Quick | Write it in the conversation and hand it back; may end with the one-line tracking offer |
-| 「把这个 bug 修了提个 PR」 | Quick | One Agent, same-team review only: fix it, open the PR, reply with the link; no card |
-| 「帮我做一份竞品调研报告，周五给我」 | Tracked | Future deadline → intake card (create or not + recommended Project) |
-| 「这个需求拆给几个 Agent 一起做」 | Tracked | Several Agents → intake card |
-| 「整理一份接入方案，下周评审」 | Tracked | Later review → intake card |
-| 「把这个 bug 修了提个 PR，要 X 团队 review」 | Tracked | Another team must review → cross-team → intake card |
-| 「帮我把这个模块重构一下」 | Unsure | Give the analysis or do the first step, then one plain-text line offering to track the rest |
+| What the human says | What to do |
+|---|---|
+| 「阅读一下这个开发文档 <链接>」 | Read it and give the key points |
+| 「总结一下这段」 | Summarize directly |
+| 「这个功能怎么用」 | Check openmax-product-faq, then answer |
+| 「OPENM-1200 现在什么状态」 / 「这周 credits 用了多少」 | Look it up and reply |
+| 「把这段改成更正式的语气」 | Return the rewritten text |
+| 「帮我写一份竞品调研」 | Write it in the conversation and hand it back |
+| 「把这个 bug 修了提个 PR」 | Fix it, open the PR and reply with the link |
+| 「帮我做一份竞品调研报告，周五给我」 | Do it directly, with at most the one-line tracking offer |
+| 「这个需求拆给几个 Agent 一起做」 | Do it directly, with at most the one-line tracking offer |
+| 「整理一份接入方案，下周评审」 | Do it directly, with at most the one-line tracking offer |
+| 「把这个 bug 修了提个 PR，要 X 团队 review」 | Do it directly, with at most the one-line tracking offer |
+| 「建个 Issue 跟踪这个」 | Run intake and ask only about the Project if it is missing |
 
 ### New-Issue Intake (before `issue.create`)
 
-Applies only to new **cross-team or cross-time work**, or when the human asks to track something (see the Trigger above). Quick single-Agent work skips it.
+Applies only after the human explicitly asks to create an Issue or track the work. Ordinary task wording never authorizes Issue creation.
 
-Treat **whether to create an Issue** and **which Project owns it** as two independent decisions. Ask only for a decision the human has not already made explicitly:
-
-| Human's explicit intent | Explicit target Project | What to ask |
+| Human's explicit intent | Explicit target Project | What to do |
 |---|---|---|
-| Create an Issue | Yes | Nothing; proceed with the confirmed Project |
+| Create an Issue | Yes | Proceed with the explicit Project |
 | Create an Issue | No | Recommend a Project and ask only whether that Project is suitable |
-| Do not create an Issue | Irrelevant | Nothing; do not create an Issue or any other Work object |
-| Not stated | Yes | Ask only whether to create an Issue in that Project |
-| Not stated | No | In one intake turn, ask whether to create an Issue and recommend a Project for confirmation |
+| Do not create an Issue | Irrelevant | Continue directly without creating Work objects |
 
-- **The intake is its own card.** It holds only the intake question(s) from the table and is never merged with questions about the task's content. It does not depend on a content card for the same task: neither waits for the other, and the order does not matter (see "A card asks only about its content" in "Writing a choice form").
-- **Do not infer either decision from ordinary task wording.** Describing the deliverable, saying "do it" / "直接做" / "start" / "handle this" / "follow the normal process", or asking for an immediate or concise answer is ordinary wording, not an Issue decision: classify the request by the Trigger as usual. Only an explicit "create an Issue" / "do not create an Issue" overrides it. Such wording does **not** mean "create an Issue" and does **not** mean "do not create an Issue": for cross-team or cross-time work, unless the human explicitly chooses one side, creation intent remains **Not stated** and you must ask.
-- **Do not ask twice.** If the human already said "create an Issue", "do not create an Issue", or "create it in Project X", do not ask them to reconfirm that same decision.
-- An Agent recommendation, semantic match, recent Project, local cache, default Inbox, or the fact that only one Project is visible **does not** count as human confirmation. Present the recommendation and wait for the answer.
-- 🔴 Before sending the intake card, read [Task Lifecycle](references/task-lifecycle.md) ("New-Issue Intake: remaining rules": what counts as explicit, no KB / Agent questions until creation is explicit, rejected Projects, no-Issue work, the onboarding exception).
+- **The intake is its own card.** It holds only the Project question. It and any content card are independent.
+- **Do not ask twice.** Use the human's explicit Issue and Project decisions.
+- An Agent recommendation, semantic match, recent Project, local cache, default Inbox, or the fact that only one Project is visible **does not** count as human confirmation.
+- 🔴 Before sending the intake card, read [Task Lifecycle](references/task-lifecycle.md) ("New-Issue Intake: remaining rules").
 
-### Simple Task Flow (Issue-backed work a single Agent completes independently, e.g. a research report due Friday, or one the human asked to track)
+### Simple Task Flow (Issue-backed work a single Agent completes independently, e.g. a research report the human asked to track)
 
 One Agent, a one-step Blueprint.
 
@@ -339,7 +328,7 @@ Persist `agentId` / `orgId`, the project directory, Issues and Tasks you create 
 
 ## Access Control (DM / group messages)
 
-DM / group policies are per org in `config.json`. A System Member (scheduler) message is an event: read [Task Lifecycle](references/task-lifecycle.md) and [Access Control](references/access-control.md) ("System Member", incl. `issue.idle`) before acting in its Issue / Task; never reply to that DM. `@name` wakes one exact member match; else member_id.
+DM / group policies are per org in `config.json`. A System Member (scheduler) message is an event, not pasted content: read [Task Lifecycle](references/task-lifecycle.md) and [Access Control](references/access-control.md) ("System Member", incl. `issue.idle`) before acting in its Issue / Task; never reply to that DM. `@name` wakes one exact member match; else member_id.
 
 ## Frontend Links (Frontend URL Patterns)
 

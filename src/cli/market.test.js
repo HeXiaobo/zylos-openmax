@@ -50,6 +50,11 @@ test('toArgv maps flags, value fields and reasons', () => {
     ['submit-skill', 'd', '--dry-run', '--personal', '--changelog', 'c', '--category-id', 'x', '--name', 'n', '--description', 'd', '--i18n', 'i.json', '--org', 'o'],
   );
   assert.deepEqual(toArgv('submit-template', { file: 'm', iconPreset: 'p', examples: 'e' }), ['submit-template', 'm', '--icon-preset', 'p', '--examples', 'e']);
+  assert.deepEqual(toArgv('submit-skill', { dir: 'd', skillId: 's', baseVersionId: 'v' }), ['submit-skill', 'd', '--skill-id', 's', '--base-version', 'v']);
+  assert.deepEqual(toArgv('submit-template', { file: 'm', templateId: 't', baseVersionId: 'v' }), ['submit-template', 'm', '--template-id', 't', '--base-version', 'v']);
+  assert.deepEqual(toArgv('my-created', { kind: 'skill' }), ['my-created', '--kind', 'skill']);
+  assert.deepEqual(toArgv('fetch-version', { skillVersion: 'v', out: 'd' }), ['fetch-version', '--skill-version', 'v', '--out', 'd']);
+  assert.deepEqual(toArgv('fetch-version', { templateVersion: 'v', out: 'm' }), ['fetch-version', '--template-version', 'v', '--out', 'm']);
   assert.deepEqual(toArgv('search', { words: 'x', categoryId: 'c', limit: 10 }), ['search', 'x', '--category-id', 'c', '--limit', '10']);
   assert.deepEqual(toArgv('install-requests', { state: 'pending' }), ['install-requests', '--state', 'pending']);
   assert.deepEqual(toArgv('request-install', { skills: ['a'], reason: 'why' }), ['request-install', 'a', '--reason', 'why']);

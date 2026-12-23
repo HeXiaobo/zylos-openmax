@@ -218,3 +218,35 @@ test('any other 422 is not retried', async () => {
   }));
   assert.equal(n, 1);
 });
+
+test('a confirmation card refuses a caller expiresIn instead of replacing it; the post is never made', async () => {
+  let n = 0;
+  await assert.rejects(
+    sendCardMessage('cv-1', parseCardMessage(asMessage(confirmCard({ expiresIn: '2h' }))), {
+      post: async () => { n += 1; return {}; },
+      conversationType: async () => 'group',
+    }),
+    (e) => e.field === 'expiresIn' && /30 minutes/.test(e.message),
+  );
+  assert.equal(n, 0);
+});
+
+test('a caller expiresIn on another card kind that the server refuses (422) is not dropped: the send fails', async () => {
+  const parsed = parseCardMessage(asMessage({
+    kind: 'x.other', askedOf: 'u-req', answerers: ['u-req'], title: 't',
+    fields: [confirmField()], meta: {}, expiresIn: '2h',
+  }));
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'card-confirm-')), 'pending.json');
+  const calls = [];
+  await assert.rejects(sendCardMessage('cv-1', parsed, {
+    post: async (url, body) => {
+      calls.push(body);
+      throw Object.assign(new Error('422'), { status: 422, body: { errors: [{ location: 'body.expires_in_minutes' }] } });
+    },
+    conversationType: async () => 'group',
+    recordOptions: { file },
+  }), (e) => e.status === 422);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].expires_in_minutes, 120);
+  assert.ok(!findPendingQuestion('msg-c', { file }));
+});

@@ -37,8 +37,8 @@ async function run(home, command, params, response = {}) {
     req.on('end', () => {
       const raw = Buffer.concat(chunks).toString('utf8');
       requests.push({ method: req.method, url: req.url, body: raw ? JSON.parse(raw) : undefined });
-      res.writeHead(200, { 'content-type': 'application/json' });
       const body = typeof response === 'function' ? response(req) : response;
+      res.writeHead(body?.__status ?? 200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(req.url.startsWith('/api/v1/onboarding/') ? { data: {} } : body));
     });
   });
@@ -201,6 +201,29 @@ test('comm.ask_card (choice path): a connector confirmation card is refused with
   const r = await run(tmpHome(), 'comm.ask_card', { ...rest, options: ['确认执行', '取消'] });
   assert.notEqual(r.code, 0);
   assert.match(r.err, /not a quick-reply card/);
+  assert.deepEqual(r.requests.filter((q) => q.method === 'POST'), []);
+});
+
+test('comm.ask_card (choice path): a caller expiresIn the server refuses (422) is not dropped and retried: one POST, nothing recorded', async () => {
+  const home = tmpHome();
+  const r = await run(home, 'comm.ask_card', {
+    conversationId: '019f0000-aaaa-7bbb-8ccc-000000000304', kind: 'x.other', askedOf: 'm-req', title: '选一个', text: '正文', options: ['甲', '乙'], expiresIn: '2h',
+  }, (req) => (req.method === 'POST'
+    ? { __status: 422, errors: [{ location: 'body.expires_in_minutes', message: 'unexpected property' }] }
+    : { data: { type: 'group' } }));
+  assert.notEqual(r.code, 0);
+  const posts = r.requests.filter((q) => q.method === 'POST');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body.expires_in_minutes, 120);
+  assert.equal(fs.existsSync(pendingFile(home)), false);
+});
+
+test('comm.send_card refuses expiresIn: it records no pending question, so the expiry would go unseen; nothing is posted', async () => {
+  const r = await run(tmpHome(), 'comm.send_card', {
+    conversationId: '019f0000-aaaa-7bbb-8ccc-000000000305', title: '选一个', text: '正文', options: ['甲', '乙'], expiresIn: '2h',
+  });
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /expiresIn/);
   assert.deepEqual(r.requests.filter((q) => q.method === 'POST'), []);
 });
 
@@ -588,4 +611,41 @@ test('comm.answered on a form: a prototype key (constructor) is not a question, 
   assert.equal(typed.code, 0, typed.err);
   assert.equal(typed.out.actionable, false);
   assert.match(typed.out.reason, /question keys not on this card: constructor/);
+});
+
+test('card expiry: expiresIn is sent, the server\'s expires_at is recorded, comm.pending marks a card past it expired', async () => {
+  const home = tmpHome();
+  const r = await run(home, 'comm.ask', { ...FORM, interactionType: 'form', askedOf: 'm-kevin', expiresIn: '90m' },
+    { data: { ...FORM_RES.data, expires_at: '2026-12-20T10:00:00Z' } });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.requests.find((q) => q.method === 'POST').body.expires_in_minutes, 90);
+  assert.equal(JSON.parse(fs.readFileSync(pendingFile(home), 'utf8'))[0].expiresAt, '2026-12-20T10:00:00.000Z');
+
+  const now = Date.now();
+  seed(home, [
+    formRec({ cardMessageId: 'past', expiresAt: new Date(now - 60_000).toISOString() }),
+    formRec({ cardMessageId: 'live', expiresAt: new Date(now + 3600_000).toISOString() }),
+    formRec({ cardMessageId: 'old', askedAt: new Date(now - 31 * 24 * 3600 * 1000).toISOString() }),
+    // Answered in time, read after its expiry: not reported expired (formGroupStatus reads the outcome first too).
+    formRec({ cardMessageId: 'done', expiresAt: new Date(now - 60_000).toISOString(), outcome: { actionable: true, answers: {} } }),
+  ]);
+  const pending = await run(home, 'comm.pending', {});
+  const expired = Object.fromEntries(pending.out.map((p) => [p.cardMessageId, p.expired]));
+  assert.deepEqual(expired, { past: true, live: false, old: true, done: false });
+  assert.equal(typeof pending.out.find((p) => p.cardMessageId === 'live').expiresAtLocal, 'string');
+
+  // A receipt read after the declared expiry was accepted by the server in time: not refused.
+  const answered = await run(home, 'comm.answered', { cardMessageId: 'past', selectedActionIds: 'opt_1', otherSelected: '', otherTextKeys: '', textKeys: '', actorMemberId: 'm-kevin' });
+  assert.equal(answered.out.expired, false);
+  assert.equal(answered.out.actionable, true);
+});
+
+test('card expiry: comm.ask_card records the server\'s expires_at too', async () => {
+  const home = tmpHome();
+  const r = await run(home, 'comm.ask_card', {
+    conversationId: '019f0000-aaaa-7bbb-8ccc-000000000302', kind: 'upgrade', askedOf: 'm-owner', title: '要升级吗', text: 'x', options: ['升级', '先不升'], expiresIn: '1d',
+  }, { data: { message_id: 'c1', action_ids: ['opt_1', 'opt_2'], expires_at: '2026-12-21T00:00:00Z' } });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.requests.at(-1).body.expires_in_minutes, 1440);
+  assert.equal(JSON.parse(fs.readFileSync(pendingFile(home), 'utf8'))[0].expiresAt, '2026-12-21T00:00:00.000Z');
 });

@@ -9,7 +9,7 @@ import { EXIT } from '../commands.js';
 import { SubmitError, packSkill } from './pack.js';
 import { presetIcon, readManifest } from './template.js';
 import {
-  I18N_UNSUPPORTED, PERSONAL_NOT_CONFIRMED, PERSONAL_UNSUPPORTED, SCOPE_PERSONAL, explainSubmitError, failureLine, isRefusal, publishFailures,
+  I18N_UNSUPPORTED, NEW_VERSION_UNSUPPORTED, PERSONAL_NOT_CONFIRMED, PERSONAL_UNSUPPORTED, SCOPE_PERSONAL, explainSubmitError, failureLine, isRefusal, publishFailures,
   submitSkill, submitTemplate, validateTemplate, validateUnavailable,
 } from './submit-api.js';
 import {
@@ -17,13 +17,14 @@ import {
   confirmProposal, declineProposal, explainProposalError, getProposal, installPermission, proposeInstall, searchSkills,
   manualInstallPages, manualInstallWhere,
 } from './proposals-api.js';
+import { myCreated, fetchVersion } from './versions.js';
 import { isCanonicalUuid } from '../ids.js';
 import { addWatch, dropWatch, dropWatchesExcept } from './proposal-watch.js';
 import { validSlug } from '../pkg/frontmatter.js';
 
 export const SUBMIT_COMMANDS = new Set(['submit-skill', 'submit-template', 'submissions']);
 export const MARKET_COMMANDS = new Set(['search', 'install-permission', 'request-install', 'install-requests', 'confirm-install', 'decline-install']);
-export const AGENT_COMMANDS = new Set([...SUBMIT_COMMANDS, ...MARKET_COMMANDS]);
+export const AGENT_COMMANDS = new Set([...SUBMIT_COMMANDS, ...MARKET_COMMANDS, 'my-created', 'fetch-version']);
 export const MAX_LOG_ENTRIES = 200;
 const MAX_CHANGELOG = 2000;
 
@@ -115,10 +116,77 @@ function pickOrg(config, org) {
 
 // What the Agent tells its owner after a --personal or --i18n submission the market did not take or confirm.
 const FAILURE_REPLY = {
+  [NEW_VERSION_UNSUPPORTED]: '市场暂不支持在对话里修改已有版本，请到市场网页上传新版本。',
   [I18N_UNSUPPORTED]: '市场尚不支持语言块，这次没有提交。要不带语言块提交吗？',
   [PERSONAL_UNSUPPORTED]: '市场版本还不支持只放个人货架，这次没有提交。要提交到组织（需要管理员审核）吗？',
   [PERSONAL_NOT_CONFIRMED]: '市场没有确认只放进了你的个人货架，可能已经提交了（也可能进了组织审核）。请在「我的 › 我创建的」看一下，我先不重试。',
 };
+
+function failureReply(err) {
+  if (err.code === 'BASE_VERSION_STALE') {
+    const latest = err.extra?.latest_version ?? err.latest_version;
+    return `已有更新的版本${latest ? `（${JSON.stringify(latest)}）` : ''}。我会先取回最新版，再重新修改和提交。`;
+  }
+  if (err.versionEdit && (err.status === 404 || err.code === 'NOT_SKILL_OWNER' || err.code === 'NOT_UPLOADER')) {
+    return '我只能修改你自己创建的技能或专家，这次没有提交。';
+  }
+  if (err.versionEdit && err.code === 'AGENT_UPLOAD_DISABLED' && err.reason === 'existing_template') {
+    return '这份专家清单和已有版本一模一样。改动后请升高版本号再提交。';
+  }
+  if (err.code === 'TEMPLATE_REF_INVALID' && ['unlisted', 'personal_skill'].includes(err.reason)) {
+    return '请先等引用的技能新版本审核通过，再提交专家。';
+  }
+  return FAILURE_REPLY[err.code];
+}
+
+export function checkVersionArgs(cmd, opts) {
+  const idField = { 'submit-skill': 'skillId', 'submit-template': 'templateId' }[cmd];
+  if (['skillId', 'templateId'].some((field) => field !== idField && opts[field] != null)) return 'the resource id flag is only valid for its matching submit command';
+  if (opts.baseVersionId != null && !idField) return '--base-version is only valid for submission commands';
+  if (idField && (opts[idField] != null || opts.baseVersionId != null)
+      && (!isCanonicalUuid(opts[idField]) || !isCanonicalUuid(opts.baseVersionId))) {
+    return `give both ${cmd === 'submit-skill' ? '--skill-id' : '--template-id'} and --base-version as canonical UUIDs`;
+  }
+  if (opts.kind != null && (cmd !== 'my-created' || !['skill', 'template'].includes(opts.kind))) return '--kind takes skill or template on my-created';
+  if (cmd === 'fetch-version') {
+    const versions = [opts.skillVersion, opts.templateVersion].filter((id) => id != null);
+    if (versions.length !== 1 || !isCanonicalUuid(versions[0]) || !opts.out) {
+      return 'give exactly one of --skill-version or --template-version as a canonical UUID, and --out';
+    }
+  } else if ([opts.skillVersion, opts.templateVersion, opts.out].some((v) => v != null)) {
+    return 'version and output flags require fetch-version';
+  }
+  return null;
+}
+
+export async function runVersionCommand(cmd, opts, { config, print, fetchImpl = globalThis.fetch, logger }) {
+  const report = (obj, text) => print(opts.json ? JSON.stringify(obj, null, 2) : text);
+  try {
+    const usage = checkVersionArgs(cmd, opts);
+    if (usage) throw new SubmitError('usage', usage);
+    const orgId = pickOrg(config, opts.org);
+    const { http } = connect(config, orgId, { fetchImpl, logger });
+    if (cmd === 'my-created') {
+      const items = await myCreated({ http, orgId, kind: opts.kind });
+      const lines = items.map((row) => [row.kind, row.id, JSON.stringify(row.slug), JSON.stringify(row.name), row.version_id, row.version, row.status].join(' '));
+      report({ ok: true, items }, lines.join('\n') || 'the owner has not created any matching skills or experts');
+    } else {
+      const result = await fetchVersion({
+        http, orgId, skillVersion: opts.skillVersion, templateVersion: opts.templateVersion,
+        out: path.resolve(opts.out), emulatorOrigin: config.storage_emulator_origin ?? null, fetchImpl,
+      });
+      report({ ok: true, ...result }, `saved to ${result.out} (base_version_id ${result.base_version_id})`);
+    }
+    return EXIT.OK;
+  } catch (err) {
+    const say = failureReply(err);
+    const message = explainSubmitError(err);
+    const error = err.code ?? 'failed';
+    report({ ok: false, error, message, ...(say ? { owner_reply: say } : {}) },
+      `${cmd} failed: ${message}${say ? `. Tell the owner: 「${say}」` : ''}`);
+    return error === 'usage' ? EXIT.USAGE : (err instanceof SubmitError || isRefusal(err) ? EXIT.REFUSED : EXIT.FAILED);
+  }
+}
 
 // What the Agent tells its owner after a submission.
 export function ownerReply(r) {
@@ -169,6 +237,8 @@ export async function runSubmitCommand(cmd, arg, opts, { config, dataDir, print,
   let orgId;
   let local;
   try {
+    const usage = checkVersionArgs(cmd, opts);
+    if (usage) throw new SubmitError('usage', usage);
     if (opts.changelog != null && [...opts.changelog].length > MAX_CHANGELOG) throw new SubmitError('changelog_invalid', `changelog over ${MAX_CHANGELOG} characters`);
     orgId = pickOrg(config, opts.org);
     if (cmd === 'submit-skill') {
@@ -202,24 +272,28 @@ export async function runSubmitCommand(cmd, arg, opts, { config, dataDir, print,
   try {
     r = local.kind === 'skill'
       ? await submitSkill({
-        http, orgId, zip: local.zip, fetchImpl, emulatorOrigin: config.storage_emulator_origin ?? null, sleep, scope,
+        http, orgId, zip: local.zip, skillId: opts.skillId, baseVersionId: opts.baseVersionId, fetchImpl, emulatorOrigin: config.storage_emulator_origin ?? null, sleep, scope,
         finalize: {
           name: local.name, description: local.description, changelog: opts.changelog, category_id: opts.categoryId, examples: local.examples, i18n: local.i18n,
         },
       })
-      : await submitTemplate({ http, orgId, manifest: local.manifest, changelog: opts.changelog, categoryId: opts.categoryId, icon: local.icon, scope, sleep });
+      : await submitTemplate({ http, orgId, manifest: local.manifest, templateId: opts.templateId, baseVersionId: opts.baseVersionId, changelog: opts.changelog, categoryId: opts.categoryId, icon: local.icon, scope, sleep });
   } catch (err) {
-    const say = FAILURE_REPLY[err.code];
+    const say = failureReply(err);
     const message = `${explainSubmitError(err)}${say && !opts.json ? `. Tell the owner, for example: 「${say}」` : ''}`;
     const extra = { status: err.status ?? null, code: err.code ?? null, reason: err.reason ?? null, retry_after_s: err.retryAfterMs != null ? Math.ceil(err.retryAfterMs / 1000) : null };
     if (say) extra.owner_reply = say;
+    if (err.code === 'BASE_VERSION_STALE') {
+      extra.latest_version_id = err.extra?.latest_version_id ?? null;
+      extra.latest_version = err.extra?.latest_version ?? null;
+    }
     const problems = publishFailures(err);
     if (problems.length) extra.problems = problems.map((p) => ({ source: 'market', ...p }));
     if (isRefusal(err)) return fail(err.code ?? 'refused', message, extra);
     print(opts.json ? JSON.stringify({ ok: false, error: err.code ?? 'failed', message, ...extra }, null, 2) : `${cmd} failed: ${message}`);
     return EXIT.FAILED;
   }
-  const entry = { ...r, org_id: orgId, submitted_at: now().toISOString() };
+  const entry = { ...r, ...(opts.baseVersionId ? { base_version_id: opts.baseVersionId } : {}), org_id: orgId, submitted_at: now().toISOString() };
   try {
     recordSubmission(dataDir, entry);
   } catch (err) {
@@ -240,24 +314,35 @@ async function dryRunTemplate(cmd, local, { opts, config, orgId, scope, print, f
   let v;
   try {
     v = await validateTemplate({
-      http, orgId, manifest: local.manifest, changelog: opts.changelog, categoryId: opts.categoryId, icon: local.icon, scope, sleep,
+      http, orgId, manifest: local.manifest, templateId: opts.templateId, baseVersionId: opts.baseVersionId, changelog: opts.changelog, categoryId: opts.categoryId, icon: local.icon, scope, sleep,
     });
   } catch (err) {
-    if (validateUnavailable(err)) {
+    if (!opts.templateId && validateUnavailable(err)) {
       print(opts.json ? JSON.stringify({ ok: false, error: 'market_check_unavailable', message: UNCHECKED_WARNING, dry_run: true, server_checked: false, ...shown }, null, 2)
         : `warning: ${UNCHECKED_WARNING}\nlocal checks passed: ${label}; nothing was submitted`);
       return EXIT.UNCHECKED;
     }
-    const message = `market check not completed: ${explainSubmitError(err)}`;
-    const extra = { dry_run: true, status: err.status ?? null, code: err.code ?? null, reason: err.reason ?? null };
+    const say = failureReply(err);
+    const message = `market check not completed: ${explainSubmitError(err)}${say && !opts.json ? `. Tell the owner: 「${say}」` : ''}`;
+    const extra = { dry_run: true, status: err.status ?? null, code: err.code ?? null, reason: err.reason ?? null, ...(say ? { owner_reply: say } : {}) };
     if (isRefusal(err)) return fail(err.code ?? 'refused', message, extra);
     print(opts.json ? JSON.stringify({ ok: false, error: err.code ?? 'failed', message, ...extra }, null, 2) : `${cmd} failed: ${message}`);
     return EXIT.FAILED;
   }
   if (!v.ok) {
+    const problem = v.failures.find((candidate) => candidate.code === 'BASE_VERSION_STALE');
+    if (problem) {
+      const say = failureReply(problem);
+      const message = `${explainSubmitError(new MarketError('market check failed', { code: problem.code, reason: problem.reason, extra: problem }))}${!opts.json ? `. Tell the owner: 「${say}」` : ''}`;
+      return fail(problem.code, message, { owner_reply: say, dry_run: true, server_checked: true, latest_version_id: problem.latest_version_id, latest_version: problem.latest_version,
+        problems: v.failures.map((p) => ({ source: 'market', ...p })) });
+    }
     const n = v.failures.length;
-    return fail('manifest_invalid', `the market found ${n} problem${n === 1 ? '' : 's'}; nothing was submitted:\n  ${v.failures.map(failureLine).join('\n  ')}`,
-      { dry_run: true, server_checked: true, problems: v.failures.map((p) => ({ source: 'market', ...p })) });
+    const ref = v.failures.find((problem) => problem.code === 'TEMPLATE_REF_INVALID' && failureReply(problem));
+    const say = ref && failureReply(ref);
+    const advice = say && !opts.json ? `\nTell the owner: 「${say}」` : '';
+    return fail('manifest_invalid', `the market found ${n} problem${n === 1 ? '' : 's'}; nothing was submitted:\n  ${v.failures.map(failureLine).join('\n  ')}${advice}`,
+      { ...(say ? { owner_reply: say } : {}), dry_run: true, server_checked: true, problems: v.failures.map((p) => ({ source: 'market', ...p })) });
   }
   print(opts.json ? JSON.stringify({ ok: true, dry_run: true, server_checked: true, ...shown, manifest_sha256: v.manifest_sha256, inject_tokens: v.inject_tokens }, null, 2)
     : `local and market checks passed: ${label}${v.inject_tokens != null ? ` (about ${v.inject_tokens} tokens in the session)` : ''}; nothing was submitted`);

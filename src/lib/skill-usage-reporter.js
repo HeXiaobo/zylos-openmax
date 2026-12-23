@@ -77,6 +77,7 @@ export function createSkillUsageReporter({
 } = {}) {
   const paused = new Map(); // org_id → paused until (ms)
   const routeBackoff = new Map(); // org_id → no PUT until (ms), after an unknown 404
+  const mergedBackoff = new Map(); // org_id → use the four-field body until (ms)
   let rotation = 0; // where the next tick starts in the registration list
 
   const isPaused = (orgId, t = now()) => (paused.get(orgId) ?? 0) > t;
@@ -92,18 +93,27 @@ export function createSkillUsageReporter({
 
   async function report(reg, decision, t) {
     const orgId = reg.org_id;
+    let mergedMessageIds = decision.mergedMessageIds;
+    let complete = decision.complete;
+    const useLegacyBody = () => {
+      if (!mergedMessageIds?.length) return;
+      mergedMessageIds = undefined;
+      complete = complete && decision.legacyComplete;
+    };
+    if ((mergedBackoff.get(orgId) ?? 0) > t) useLegacyBody();
     const put = () => putForOrg(
       orgId,
       apiPath(skillUsagePath(reg.member_id)),
       skillUsageBody({
         sourceMessageId: reg.source_message_id,
         replyMessageId: decision.replyMessageId,
-        complete: decision.complete,
+        complete,
         skillIds: decision.skillIds,
+        mergedMessageIds,
       }),
       { timeoutMs: requestTimeoutMs, quietOnSuccess: true },
     );
-    try {
+    const send = async () => {
       try {
         await put();
       } catch (err) {
@@ -114,12 +124,22 @@ export function createSkillUsageReporter({
         await reacquireToken(orgId, { force: true });
         await put();
       }
+    };
+    try {
+      try {
+        await send();
+      } catch (err) {
+        if (!mergedMessageIds?.length || classifySkillUsageError(err) !== 'merged_unsupported') throw err;
+        mergedBackoff.set(orgId, t + routeBackoffMs);
+        useLegacyBody();
+        await send();
+      }
       routeBackoff.delete(orgId);
       if (paused.has(orgId)) {
         paused.delete(orgId);
         log?.(`skill-usage: endpoint recovered for org ${orgId} — resuming`);
       }
-      const what = `msg=${reg.source_message_id} reply=${decision.replyMessageId} complete=${decision.complete} skills=${decision.skillIds.length}${decision.reasons.length ? ` (${decision.reasons.join(',')})` : ''}`;
+      const what = `msg=${reg.source_message_id} reply=${decision.replyMessageId} complete=${complete} skills=${complete ? decision.skillIds.length : 0}${decision.reasons.length ? ` (${decision.reasons.join(',')})` : ''}`;
       if (decision.followUp) {
         dropSkillTurn(reg.source_message_id, { dir });
         log?.(`skill-usage: re-reported ${what} after background work`);
@@ -195,6 +215,7 @@ export function createSkillUsageReporter({
           await report(reg, {
             action: 'report', followUp: true, complete: true, skillIds: reg.follow.result.skillIds,
             replyMessageId: reg.follow.reply_message_id, reasons: [],
+            ...reg.follow.coverage,
           }, t);
           continue;
         }

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -181,19 +180,12 @@ test('comm-bridge passes senderMemberFrom(msg) into formatInboundForC4', () => {
   assert.match(bridge, /senderMember: senderMemberFrom\(msg\)/);
 });
 
-// Owner decision: the <openmax-instruction> text is NOT changed by this
-// feature. sha256 of the block as rendered on origin/main 8059844.
-const INSTRUCTION_SHA256 = 'c7566245cf830a5e2d37bfc0e10a7f31d0515b532ec71a9a7003142111767889';
-function instructionOf(out) {
-  return out.match(/<openmax-instruction>[\s\S]*?<\/openmax-instruction>/)[0];
-}
-
-test('openmax-instruction is byte-identical to before, with or without a sender-context', () => {
+test('openmax-instruction is exactly one skill invocation line regardless of sender-context', () => {
+  const expected = '<openmax-instruction>\nBefore handling the current message, invoke the openmax skill and follow it.\n</openmax-instruction>';
   for (const opts of [{}, { senderMember: HUMAN }, { senderMember: { kind: 'agent', memberId: 'm-bot2' } }]) {
-    const block = instructionOf(envelope(opts));
-    assert.equal(crypto.createHash('sha256').update(block).digest('hex'), INSTRUCTION_SHA256);
+    const block = envelope(opts).match(/<openmax-instruction>[\s\S]*?<\/openmax-instruction>/)?.[0];
+    assert.equal(block, expected);
   }
-  assert.doesNotMatch(instructionOf(envelope()), /kind="human"|kind="agent"/);
 });
 
 // The shipped reference wording is the contract for the Agent.

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
+import { buildZip } from './test-support/fake/zip.js';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { FAKE_KEY, ROOT, VALID_ENV, baseEnv, tmpHome } from './test-support/helpers.js';
@@ -9,8 +11,9 @@ import { AGENT, ORG, U } from './test-support/fake/pull.js';
 import { loadConfig, writeConfig } from './config.js';
 import { writeJsonAtomic } from './state.js';
 import { CLIENT_VERSION } from './version.js';
-import { readSubmissions, runSubmitCommand } from './agent/commands.js';
+import { readSubmissions, runSubmitCommand, runVersionCommand } from './agent/commands.js';
 import { MarketError } from './http.js';
+import { packSkill } from './agent/pack.js';
 import { explainSubmitError } from './agent/submit-api.js';
 
 const B = `/api/v1/orgs/${ORG}`;
@@ -40,7 +43,8 @@ async function setup(t) {
   const run = (cmd, arg, opts = {}) => runSubmitCommand(cmd, arg, { json: false, dryRun: false, ...opts }, {
     config, dataDir, print: (l) => out.push(l), sleep: async () => {}, now: () => new Date('2026-11-17T10:00:00Z'),
   });
-  return { fake, dataDir, skill, manifest, out, run, home };
+  const version = (cmd, opts) => runVersionCommand(cmd, { json: true, ...opts }, { config, print: (l) => out.push(l) });
+  return { fake, dataDir, skill, manifest, out, run, home, version };
 }
 
 const uploadSession = (fake) => ({
@@ -640,4 +644,227 @@ test('CLI: --name, --description and --i18n are submit-skill options taking one 
   assert.equal(j.name, 'Weekday');
   assert.equal(j.description, 'Weekdays.');
   assert.deepEqual(j.i18n, I18N_TEXT);
+});
+
+test('Edit IDs reach the corresponding request stages, and unpaired IDs fail locally', async (t) => {
+  const s = await setup(t);
+  const baseVersionId = U(15);
+  const skillId = U(1);
+  const templateId = U(4);
+  assert.notEqual(await s.run('submit-skill', s.skill, { skillId }), 0);
+  assert.notEqual(await s.run('submit-template', s.manifest, { baseVersionId, dryRun: true }), 0);
+  assert.equal(s.fake.market().length, 0);
+
+  s.fake.script('POST', `${B}/skill-uploads`, uploadSession(s.fake));
+  s.fake.script('PUT', '/upload/obj?sig=1', { status: 200 });
+  s.fake.script('POST', `${B}/skill-uploads/${U(3)}:finalize`, finalized());
+  s.fake.script('POST', `${B}/templates:validate`, { status: 200, json: { ok: true, errors: [] } });
+  s.fake.script('POST', `${B}/templates:publish`, { status: 201, json: { template_id: templateId, template_version_id: U(5) } });
+  assert.equal(await s.run('submit-skill', s.skill, { skillId, baseVersionId }), 0);
+  assert.equal(await s.run('submit-template', s.manifest, { templateId, baseVersionId, dryRun: true }), 0);
+  assert.equal(await s.run('submit-template', s.manifest, { templateId, baseVersionId }), 0);
+  const [prep, fin, val, pub] = s.fake.market();
+  assert.equal(prep.json.skill_id, skillId);
+  assert.equal(prep.json.base_version_id, undefined);
+  assert.deepEqual(fin.json, { base_version_id: baseVersionId });
+  for (const r of [val, pub]) assert.deepEqual(r.json, { manifest: MANIFEST, template_id: templateId, base_version_id: baseVersionId });
+  assert.deepEqual(readSubmissions(s.dataDir).map((r) => r.base_version_id), [baseVersionId, baseVersionId]);
+});
+
+test('Creating items sends the same serialized bodies as 2.44.0', async (t) => {
+  const s = await setup(t);
+  s.fake.script('POST', `${B}/skill-uploads`, uploadSession(s.fake));
+  s.fake.script('PUT', '/upload/obj?sig=1', { status: 200 });
+  s.fake.script('POST', `${B}/skill-uploads/${U(3)}:finalize`, finalized());
+  s.fake.script('POST', `${B}/templates:validate`, { status: 200, json: { ok: true, errors: [] } });
+  s.fake.script('POST', `${B}/templates:publish`, { status: 201, json: { template_id: U(4), template_version_id: U(5) } });
+  assert.equal(await s.run('submit-skill', s.skill, { changelog: 'first' }), 0);
+  assert.equal(await s.run('submit-template', s.manifest, { changelog: 'first', dryRun: true }), 0);
+  assert.equal(await s.run('submit-template', s.manifest, { changelog: 'first' }), 0);
+  const [prep, fin, val, pub] = s.fake.market();
+  const { zip } = packSkill(s.skill);
+  assert.equal(prep.body.toString(), JSON.stringify({ request_id: prep.json.request_id, size_bytes: zip.length, sha256: digest(zip) }));
+  assert.equal(fin.body.toString(), '{"changelog":"first"}');
+  for (const r of [val, pub]) assert.equal(r.body.toString(), JSON.stringify({ manifest: MANIFEST, changelog: 'first' }));
+});
+
+const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+const refused = (status, code, extra = {}) => ({ status, problem: { status, code, ...extra } });
+const unknownField = refused(400, 'VALIDATION_FAILED', { errors: [{ field: 'body', message: 'use only the documented fields' }] });
+const stale = refused(409, 'BASE_VERSION_STALE', { latest_version_id: U(7), latest_version: '1.4.0' });
+
+const prepPath = `${B}/skill-uploads`;
+const finPath = `${prepPath}/${U(3)}:finalize`;
+const publishPath = `${B}/templates:publish`;
+const validatePath = `${B}/templates:validate`;
+const skillCreatedPath = `${B}/me/skills/created`;
+const templateCreatedPath = `${B}/me/templates/created`;
+const skillLink = `${B}/me/skill-versions/${U(2)}:package-url`;
+const templateLink = `${B}/me/template-versions/${U(5)}:manifest`;
+const unsupported = ['NEW_VERSION_UNSUPPORTED', /does not support editing/, /市场网页上传新版本/];
+
+test('Update refusals carry actionable owner replies and are each sent once', async (t) => {
+  const cases = [
+    [finPath, stale, ['BASE_VERSION_STALE', /1\.4\.0.*fetch-version/, /1\.4\.0/]],
+    [prepPath, refused(403, 'NOT_SKILL_OWNER'), ['NOT_SKILL_OWNER', /owner's own/, /只能修改/]],
+    [publishPath, refused(403, 'NOT_UPLOADER'), ['NOT_UPLOADER', /owner's own/, /只能修改/]],
+    [validatePath, refused(404, 'NOT_FOUND'), ['NOT_FOUND', /owner's own/, /只能修改/]],
+    [prepPath, refused(403, 'AGENT_UPLOAD_DISABLED', { reason: 'existing_skill' }), unsupported],
+    [finPath, unknownField, unsupported],
+    [publishPath, unknownField, unsupported],
+    [validatePath, unknownField, unsupported],
+    [publishPath, refused(403, 'AGENT_UPLOAD_DISABLED', { reason: 'existing_template' }), ['AGENT_UPLOAD_DISABLED', /manifest matches/, /一模一样/]],
+    ...['unlisted', 'personal_skill'].map((reason) => [publishPath, refused(400, 'TEMPLATE_REF_INVALID', { reason }), ['TEMPLATE_REF_INVALID', /wait for approval/, /审核通过/]]),
+    [validatePath, {
+      status: 200, json: { ok: false, errors: [{ code: 'BASE_VERSION_STALE', latest_version_id: U(7), latest_version: '1.4.0' }] },
+    }, ['BASE_VERSION_STALE', /1\.4\.0.*fetch-version/, /1\.4\.0/]],
+  ];
+  const s = await setup(t);
+  for (const [endpoint, response, [code, message, ownerReply]] of cases) {
+    await t.test(`${endpoint}: ${response.problem?.code ?? code} ${response.problem?.reason ?? ''}`, async () => {
+      const before = s.fake.market().length;
+      const skill = endpoint === prepPath || endpoint === finPath;
+      if (endpoint === finPath) {
+        s.fake.script('POST', prepPath, uploadSession(s.fake));
+        s.fake.script('PUT', '/upload/obj?sig=1', { status: 200 });
+      }
+      s.fake.script('POST', endpoint, response);
+      assert.notEqual(await s.run(skill ? 'submit-skill' : 'submit-template', skill ? s.skill : s.manifest, {
+        json: true, baseVersionId: U(3), ...(skill ? { skillId: U(1) } : { templateId: U(4), dryRun: endpoint === validatePath }),
+      }), 0);
+      const result = JSON.parse(s.out.at(-1));
+      assert.equal(result.error, code);
+      assert.match(result.message, message);
+      assert.match(result.owner_reply, ownerReply);
+      const calls = s.fake.market().slice(before);
+      assert.deepEqual(calls.map((r) => r.path), endpoint === finPath ? [prepPath, finPath] : [endpoint]);
+    });
+  }
+  assert.deepEqual(readSubmissions(s.dataDir), []);
+});
+
+function skillPackageLink(fake, bytes, overrides = {}) {
+  return {
+    status: 200,
+    json: { skill_version_id: U(2), download_url: `${fake.url}/download/obj`, size: bytes.length, sha256: digest(bytes), ...overrides },
+  };
+}
+
+for (const { label, metadata, error, message } of [
+  { label: 'a different skill version', metadata: { skill_version_id: U(6) }, error: 'RESPONSE_INVALID', message: /does not match the requested version/ },
+  { label: 'a malformed SHA-256', metadata: { sha256: 'a'.repeat(63) }, error: 'CLIENT_INTERNAL', message: /download_sha256_invalid/ },
+  { label: 'a zero package size', metadata: { size: 0 }, error: 'CLIENT_INTERNAL', message: /download_size_invalid/ },
+]) {
+  test(`Skill fetch rejects ${label} before requesting storage`, async (t) => {
+    const s = await setup(t);
+    const out = path.join(s.home, 'extracted');
+    const bytes = buildZip([{ name: 'SKILL.md', data: SKILL_MD }]);
+    s.fake.script('POST', skillLink, skillPackageLink(s.fake, bytes, metadata));
+    s.fake.script('GET', '/download/obj', { status: 200, raw: bytes });
+
+    assert.notEqual(await s.version('fetch-version', { skillVersion: U(2), out }), 0);
+    const result = JSON.parse(s.out.at(-1));
+    assert.equal(result.error, error);
+    assert.match(result.message, message);
+    assert.deepEqual(s.fake.requests.filter((request) => request.path.startsWith('/download/')), []);
+    assert.equal(fs.existsSync(out), false);
+  });
+}
+
+test('Skill fetch removes its new output directory when a file write fails', async (t) => {
+  const s = await setup(t);
+  const out = path.join(s.home, 'extracted');
+  const bytes = buildZip([{ name: 'SKILL.md', data: SKILL_MD }]);
+  s.fake.script('POST', skillLink, skillPackageLink(s.fake, bytes));
+  s.fake.script('GET', '/download/obj', { status: 200, raw: bytes });
+  const writeFileSync = fs.writeFileSync;
+  const write = t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+    if (typeof file === 'number' && fs.existsSync(path.join(out, 'SKILL.md'))) {
+      throw Object.assign(new Error('simulated skill write failure'), { code: 'ENOSPC' });
+    }
+    return writeFileSync(file, ...args);
+  });
+
+  try {
+    assert.notEqual(await s.version('fetch-version', { skillVersion: U(2), out }), 0);
+  } finally {
+    write.mock.restore();
+  }
+  const result = JSON.parse(s.out.at(-1));
+  assert.equal(result.error, 'ENOSPC');
+  assert.match(result.message, /simulated skill write failure/);
+  assert.equal(fs.existsSync(out), false);
+});
+
+test('Skill fetch verifies host, hash, size, and archive paths before writing', async (t) => {
+  const s = await setup(t);
+  const out = path.join(s.home, 'extracted');
+  const good = buildZip([{ name: 'SKILL.md', data: SKILL_MD }, { name: 'references/notes.md', data: '# Notes' }]);
+  const unsafe = buildZip([{ name: 'SKILL.md', data: SKILL_MD }, { name: '../escape.md', data: 'fixture' }]);
+  for (const [link, payload, expectation] of [
+    [skillPackageLink(s.fake, good, { download_url: 'https://example.invalid/private' }), null, /download_host_refused/],
+    [skillPackageLink(s.fake, good, { sha256: 'a'.repeat(64) }), good, /sha256_mismatch/],
+    [skillPackageLink(s.fake, good, { size: good.length + 1 }), good, /size_mismatch/],
+    [skillPackageLink(s.fake, unsafe), unsafe, /path_traversal/],
+  ]) {
+    s.fake.script('POST', skillLink, link);
+    if (payload) s.fake.script('GET', '/download/obj', { status: 200, raw: payload });
+    assert.notEqual(await s.version('fetch-version', { skillVersion: U(2), out }), 0);
+    assert.match(JSON.parse(s.out.at(-1)).message, expectation);
+    assert.equal(fs.existsSync(out), false);
+    assert.equal(fs.existsSync(path.join(s.home, 'escape.md')), false);
+  }
+  fs.mkdirSync(out);
+  s.fake.script('POST', skillLink, skillPackageLink(s.fake, good));
+  s.fake.script('GET', '/download/obj', { status: 200, raw: good });
+  assert.equal(await s.version('fetch-version', { skillVersion: U(2), out }), 0);
+  assert.equal(JSON.parse(s.out.at(-1)).base_version_id, U(2));
+  assert.equal(fs.readFileSync(path.join(out, 'references/notes.md'), 'utf8'), '# Notes');
+  const calls = s.fake.requests.length;
+  assert.notEqual(await s.version('fetch-version', { skillVersion: U(2), out }), 0);
+  assert.equal(JSON.parse(s.out.at(-1)).error, 'fetch_out_not_empty');
+  assert.equal(s.fake.requests.length, calls);
+
+  const file = path.join(s.home, 'fetched.json');
+  const manifest = { ...MANIFEST, version: '1.2.0' };
+  const response = { template_id: U(4), template_version_id: U(5), version: '1.2.0', manifest_sha256: 'a'.repeat(64), manifest };
+  s.fake.script('POST', templateLink, { status: 200, json: { ...response, template_version_id: U(6) } }, { status: 200, json: response });
+  assert.notEqual(await s.version('fetch-version', { templateVersion: U(5), out: file }), 0);
+  assert.equal(JSON.parse(s.out.at(-1)).error, 'RESPONSE_INVALID');
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(await s.version('fetch-version', { templateVersion: U(5), out: file }), 0);
+  assert.equal(JSON.parse(s.out.at(-1)).base_version_id, U(5));
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), manifest);
+  assert.notEqual(await s.version('fetch-version', { templateVersion: U(5), out: file }), 0);
+  assert.equal(JSON.parse(s.out.at(-1)).error, 'fetch_out_exists');
+});
+
+test('Created lists merge resource types and old read routes are called once', async (t) => {
+  const s = await setup(t);
+  s.fake.script('GET', skillCreatedPath, { status: 200, json: { items: [{
+    skill_id: U(1), slug: 'weekday', name: 'Weekday', latest_version: { skill_version_id: U(2), version: '1.0.0', status: 'approved' },
+  }], truncated: false } });
+  s.fake.script('GET', templateCreatedPath, { status: 200, json: { items: [{
+    template_id: U(4), slug: 'expert', name: 'Expert', template_version_id: U(5), version: '2.0.0', status: 'listed', personal: true,
+  }] } });
+  assert.equal(await s.version('my-created'), 0);
+  assert.deepEqual(JSON.parse(s.out.at(-1)).items, [
+    { kind: 'skill', id: U(1), slug: 'weekday', name: 'Weekday', version_id: U(2), version: '1.0.0', status: 'approved' },
+    { kind: 'template', id: U(4), slug: 'expert', name: 'Expert', version_id: U(5), version: '2.0.0', status: 'listed' },
+  ]);
+  for (const [status, code] of [[404, 'NOT_FOUND'], [405, 'NOT_ALLOWED'], [403, 'AGENT_UPLOAD_DISABLED']]) {
+    s.fake.script('GET', skillCreatedPath, refused(status, code));
+    s.fake.script('POST', templateLink, refused(status, code));
+    const before = s.fake.market().length;
+    const out = path.join(s.home, 'out.json');
+    for (const [cmd, opts] of [['my-created', {}], ['fetch-version', { templateVersion: U(5), out }]]) {
+      assert.notEqual(await s.version(cmd, opts), 0);
+      const output = JSON.parse(s.out.at(-1));
+      assert.equal(output.error, unsupported[0]);
+      assert.match(output.message, unsupported[1]);
+      assert.match(output.owner_reply, unsupported[2]);
+    }
+    assert.deepEqual(s.fake.market().slice(before).map((r) => r.path), [skillCreatedPath, templateLink]);
+    assert.equal(fs.existsSync(out), false);
+  }
 });
