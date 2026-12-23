@@ -90,7 +90,7 @@ export const installerList = (list) => list.map((w) => {
 }).join(', ');
 
 // Registered problem extension fields that explain a refused submission to its author; never logged.
-const EXTRA_TEXT = { detail: 512, field: 256, rule: 64, rule_class: 64, sentence: 1000, skill_md_rule: 64, file: 512, expected_slug: 64, previous_version: 64 };
+const EXTRA_TEXT = { detail: 512, field: 256, rule: 64, rule_class: 64, sentence: 1000, skill_md_rule: 64, file: 512, expected_slug: 64, previous_version: 64, latest_version: 64, latest_version_id: 64 };
 function problemExtra(data) {
   const out = {};
   for (const [k, max] of Object.entries(EXTRA_TEXT)) if (typeof data[k] === 'string' && data[k].length <= max) out[k] = data[k];

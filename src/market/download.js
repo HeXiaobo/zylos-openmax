@@ -70,6 +70,18 @@ async function fetchExact({ fetchImpl, url, size, sha, signal, timeoutMs }) {
   return { bytes: Buffer.concat(chunks, total) };
 }
 
+// A signed link already authenticated by the caller's API. Use the same exact-byte check as installs.
+export async function downloadSignedPackage({ url, size, sha, emulatorOrigin = null, fetchImpl = globalThis.fetch }) {
+  if (!downloadUrlAllowed(url, emulatorOrigin)) throw internal('download_host_refused');
+  if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_PACKAGE_BYTES) throw internal('download_size_invalid');
+  if (typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha)) throw internal('download_sha256_invalid');
+  const result = await fetchExact({ fetchImpl, url, size, sha, timeoutMs: DOWNLOAD_TIMEOUT_MS });
+  if (result instanceof InstallFailure) throw result;
+  if (result.expired) throw internal('download_url_expired');
+  if (result.transient) throw new MarketError('storage download failed', { code: 'NETWORK_ERROR', transient: true });
+  return result.bytes;
+}
+
 // C-03 (or C-04) then a direct storage download. size null takes the size from the signed link, capped at 20 MiB.
 // Storage 403 or an expired URL gets one fresh URL; transient failures are retried a few times and then rethrown.
 // deadlineMs bounds the whole call: every C-03/C-04 call, storage fetch and retry wait; running past it throws a

@@ -10,7 +10,7 @@ import { createRuntime, pollRound } from './app.js';
 import { ERROR_CODES, EXIT, execute, interruptCode, isInterruptCode, spool } from './commands.js';
 import { membershipMessage } from './orgs.js';
 import { STALE_AFTER_MS } from './revocations.js';
-import { AGENT_COMMANDS, SUBMIT_COMMANDS, runMarketCommand, runSubmitCommand } from './agent/commands.js';
+import { AGENT_COMMANDS, SUBMIT_COMMANDS, checkVersionArgs, runMarketCommand, runSubmitCommand, runVersionCommand } from './agent/commands.js';
 import { checkStandaloneGuard, describeGuard, readGuard, readGuardSkipped } from './guard.js';
 import { builtinStatus, renderBuiltinStatus } from './hooks/lib/builtin-skills.js';
 
@@ -21,8 +21,11 @@ const USAGE = `usage (market module; Agents run \`node src/cli/market.js <comman
   enable <slug>             move a disabled skill back into the skills directory
   disable <slug>            move a skill out of the skills directory
   uninstall <slug>          remove a skill and its kept versions
-  submit-skill <dir>        package a directory with SKILL.md and submit it as a new skill (org review; --personal: owner only)
-  submit-template <file>    submit an expert template manifest (JSON) as a new template (org review; --personal: owner only)
+  submit-skill <dir>        package a directory with SKILL.md and submit it as a skill (org review; --personal: owner only)
+  submit-template <file>    submit an expert template manifest (JSON) as an expert (org review; --personal: owner only)
+  my-created [--kind skill|template]   list what the owner created
+  fetch-version --skill-version <uuid> --out <dir>
+  fetch-version --template-version <uuid> --out <file>
   submissions [--json]      submissions made from this Agent
   search [<words>]          search skills listed for the organization [--category-id <id>] [--limit 1-20]
   install-permission        who may confirm installs on this Agent (in the workspace)
@@ -32,6 +35,7 @@ const USAGE = `usage (market module; Agents run \`node src/cli/market.js <comman
   decline-install <proposal_id>  record that your owner declined
     both: --channel workspace|lark|telegram|other [--channel-detail <text>]
     --owner-message-id <id> and/or the owner's reply verbatim: --owner-message-file <path>, --owner-message-text-stdin or --owner-message-text <text>
+new versions: --skill-id <uuid> or --template-id <uuid>, paired with --base-version <uuid>
 submit options: --dry-run (check only, submit nothing; submit-template: checks locally, then with the market),
   --personal (owner's personal shelf only, no review), --changelog <text>, --category-id <id>,
   --icon-preset <id> (submit-template: a preset icon such as expert-service),
@@ -372,6 +376,8 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
     '--changelog': 'changelog', '--category-id': 'categoryId', '--icon-preset': 'iconPreset', '--examples': 'examples', '--name': 'name', '--description': 'description', '--i18n': 'i18n', '--org': 'org', '--reason': 'reason', '--limit': 'limit', '--state': 'state',
     '--channel': 'channel', '--channel-detail': 'channelDetail', '--owner-message-id': 'ownerMessageId', '--owner-message-text': 'ownerMessageText',
     '--owner-message-file': 'ownerMessageFile',
+    '--skill-id': 'skillId', '--template-id': 'templateId', '--base-version': 'baseVersionId',
+    '--kind': 'kind', '--skill-version': 'skillVersion', '--template-version': 'templateVersion', '--out': 'out',
   };
   const submit = AGENT_COMMANDS.has(cmd);
   const pos = [];
@@ -399,15 +405,16 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
     } else pos.push(rest[i]);
   }
   const variadic = { search: [0, Infinity], 'request-install': [1, 3], 'confirm-install': [2, 1 + 3] }[cmd];
-  const arity = ['status', 'sync', 'submissions', 'install-requests', 'install-permission'].includes(cmd) ? 0
+  const arity = ['status', 'sync', 'submissions', 'install-requests', 'install-permission', 'my-created', 'fetch-version'].includes(cmd) ? 0
     : variadic ? (pos.length >= variadic[0] && pos.length <= variadic[1] ? pos.length : -1)
       : SKILL_COMMANDS.has(cmd) || submit ? 1 : -1;
   if ([textFromStdin, opts.ownerMessageText != null, opts.ownerMessageFile != null].filter(Boolean).length > 1) badOpt = true;
   if (opts.iconPreset != null && cmd !== 'submit-template') badOpt = true;
   if ([opts.name, opts.description, opts.i18n].some((v) => v != null) && cmd !== 'submit-skill') badOpt = true;
-  if (badOpt || arity !== pos.length || !(opts.wait >= 0)) {
+  const versionUsage = checkVersionArgs(cmd, opts);
+  if (badOpt || versionUsage || arity !== pos.length || !(opts.wait >= 0)) {
     const help = cmd === 'help' || cmd === '--help';
-    print(opts.json && !help ? JSON.stringify({ ok: false, error: 'usage', message: `invalid command or arguments: ${cmd ?? '(none)'}`, usage: USAGE }) : USAGE);
+    print(opts.json && !help ? JSON.stringify({ ok: false, error: 'usage', message: versionUsage ?? `invalid command or arguments: ${cmd ?? '(none)'}`, usage: USAGE }) : USAGE);
     return help ? EXIT.OK : EXIT.USAGE;
   }
   const fail = (code, error, message) => {
@@ -444,6 +451,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pr
   const logger = createLogger(env.MARKET_CLIENT_LOG_LEVEL || 'warn', { log: (l) => process.stderr.write(`${l}\n`), error: (l) => process.stderr.write(`${l}\n`) });
   if (submit) {
     try {
+      if (cmd === 'my-created' || cmd === 'fetch-version') return await runVersionCommand(cmd, opts, { config, print, logger });
       return SUBMIT_COMMANDS.has(cmd)
         ? await runSubmitCommand(cmd, pos[0], opts, { config, dataDir, print, logger })
         : await runMarketCommand(cmd, cmd === 'search' ? (pos.length ? [pos.join(' ')] : []) : pos, opts, { config, dataDir, print, logger });
