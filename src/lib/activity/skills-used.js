@@ -106,13 +106,11 @@
  * one unit. Every skill of the turn, before and after an insertion, goes to
  * its lead: the earliest of those messages that has a reply — the turn's
  * first message when it was replied, else (REPLY_WAIT_MS after the turn_end)
- * the earliest later one with a reply. The lead is reported as any turn is
- * (its own picks decide `delegated`, its own activity run `status_only`; the
- * run's merged_turn notice is waived); every other message of the turn is
- * incomplete (`merged_input`, no ③ waiver, never followed). Nobody leads
- * when another message of the unit picked a skill the lead did not pick
- * (`merged_picks`): the page compares the list with the lead message's own
- * picks only, and K3 has no field for the union. The first
+ * the earliest later one with a reply. The lead is judged against the picks
+ * across the turn and reports the IDs of the other messages. Its own activity
+ * run still decides status-only delivery. Every other message is incomplete
+ * (merged_input). A turn beyond the coverage limits uses the old rule and
+ * stays incomplete if the lead's own picks do not cover the turn. The first
  * message's registration names the lead and leaves each later one a verdict
  * file (<id>.merged); a later message waits for it at most MERGE_WAIT_MS
  * after its turn_end. Each report carries the message's own source and reply
@@ -1626,7 +1624,7 @@ export function advanceScan(reg, {
   // (skill_in_context), then the turn is over.
   const endTurn = () => {
     try {
-      bytes += advanceLookback(reg, { budget: budget - bytes, ctx: { resolve, resolveDir, known, isLocalSkillsDir, shellDirs } });
+      bytes += advanceLookback(reg, { budget: budget - bytes, ctx: { resolve, resolveDir, known, isLocalSkillsDir, shellDirs, dir } });
     } catch {
       // An unreadable log is retried on the next tick.
     }
@@ -1737,13 +1735,13 @@ function addReason(scan, r) {
 // ── picked skills already in context (skill_in_context) ──────────────────────
 
 /**
- * The picks of `reg` that `turn` ({ ids, declined }) neither used nor
+ * The picks that `turn` ({ ids, declined }) neither used nor
  * declined: the ones the session's context decides.
  */
-function openPicks(reg, turn) {
+function openPicks(picked, turn) {
   const ids = Array.isArray(turn?.ids) ? turn.ids : [];
   const declined = Array.isArray(turn?.declined) ? turn.declined : [];
-  return (reg.selected_skill_ids || []).filter((id) => !ids.includes(id) && !declined.includes(id));
+  return picked.filter((id) => !ids.includes(id) && !declined.includes(id));
 }
 
 /**
@@ -1751,10 +1749,10 @@ function openPicks(reg, turn) {
  * loaded earlier in the anchored log, or not known (no look-back, or a
  * partial one). False when every pick was used.
  */
-function pickInContext(reg, turn) {
-  const open = openPicks(reg, turn);
+function pickInContext(picked, turn, context) {
+  const open = openPicks(picked, turn);
   if (open.length === 0) return false;
-  const c = reg.scan?.ctx;
+  const c = context;
   if (c?.status !== 'whole' || !Array.isArray(c.loaded) || c.unsure === true) return true;
   return open.some((id) => c.loaded.includes(id));
 }
@@ -1820,9 +1818,11 @@ function maybeTouches(maybe, picks) {
  */
 function advanceLookback(reg, { budget, ctx }) {
   const scan = reg.scan;
+  const merged = mergedPicks(reg, ctx.dir);
+  const picked = (merged?.withinLimits ? merged.picked : reg.selected_skill_ids) || [];
   if (!scan.ctx) {
     const end = scan.anchor_offset;
-    if (reg.runtime !== 'claude' || !scan.anchor_log || openPicks(reg, scan).length === 0) scan.ctx = { status: 'skipped' };
+    if (reg.runtime !== 'claude' || !scan.anchor_log || openPicks(picked, scan).length === 0) scan.ctx = { status: 'skipped' };
     else if (!Number.isInteger(end) || end < 0 || end > CONTEXT_LOOKBACK_BYTES) scan.ctx = { status: 'partial', loaded: [] };
     else scan.ctx = { status: 'reading', loaded: [], offset: 0, end };
   }
@@ -1834,7 +1834,7 @@ function advanceLookback(reg, { budget, ctx }) {
   if (size < c.end) { c.status = 'partial'; return 0; }
   const sessionId = path.basename(file, '.jsonl');
   let picks = null;
-  const openDirs = () => (picks ||= pickDirs(openPicks(reg, scan), ctx));
+  const openDirs = () => (picks ||= pickDirs(openPicks(picked, scan), ctx));
   let bytes = 0;
   while (c.status === 'reading' && bytes < budget && c.offset < c.end) {
     const { lines, bytes: n, skippedLine } = readLines(file, c, budget - bytes, c.end, { allowLong: bytes === 0 });
@@ -1909,13 +1909,15 @@ const headsMergedTurn = (reg) => reg.scan.merged !== true && (reg.scan.members |
  * A message merged into another message's turn (`scan.merged`) is incomplete
  * (`merged_input`) unless that turn's verdict names it the lead (`verdict`,
  * readMergedVerdict): then the turn's skills and reasons are the verdict's,
- * checked against this message's own picks and activity run.
+ * checked against the turn's picks and this message's activity run.
  * @returns {{ complete: boolean, skillIds: string[], reasons: string[] }}
  */
 export function finalizeScan(reg, { runStore, verdict } = {}) {
   const scan = reg.scan;
-  const lead = scan.merged === true && verdict?.lead === true;
-  const turn = lead ? verdict : scan;
+  const lead = verdict?.lead === true;
+  const turn = lead && scan.merged === true ? verdict : scan;
+  const coverage = lead ? verdict.coverage : null;
+  const picked = coverage?.picked || reg.selected_skill_ids || [];
   const ids = Array.isArray(turn.ids) ? turn.ids : [];
   let reasons = [...(Array.isArray(turn.reasons) ? turn.reasons : [])];
   if (scan.merged === true && !lead && !reasons.includes('merged_input')) reasons.push('merged_input');
@@ -1936,23 +1938,22 @@ export function finalizeScan(reg, { runStore, verdict } = {}) {
       && reasons.every((r) => MERGED_REASONS.has(r))) {
       reasons = [];
     }
-    const picked = reg.selected_skill_ids || [];
     if (turn.delegated === true && picked.some((id) => !ids.includes(id)) && !reasons.includes('delegated')) {
       reasons.push('delegated');
     }
     // PRD v0.3.46 §6.5 ① (wsb#1053): a relative path read or run where the
     // shell's dir was unknown may be a picked skill's; one not seen used
     // (and not declined) is 已指定, never 没用到.
-    if (turn.cwd_unknown === true && openPicks(reg, { ids, declined: turn.declined }).length > 0 && !reasons.includes('cwd_unknown')) {
+    if (turn.cwd_unknown === true && openPicks(picked, { ids, declined: turn.declined }).length > 0 && !reasons.includes('cwd_unknown')) {
       reasons.push('cwd_unknown');
     }
     // A pick not used this turn but loaded earlier in the session (or not
-    // known not to be): 已指定, never 没用到. A lead's own picks decide. Only
+    // known not to be): 已指定, never 没用到. Only
     // added to an otherwise complete turn (another reason already says 已指定).
-    if (reasons.length === 0 && pickInContext(reg, { ids, declined: turn.declined })) reasons.push('skill_in_context');
+    if (reasons.length === 0 && pickInContext(picked, { ids, declined: turn.declined }, verdict?.context || scan.ctx)) reasons.push('skill_in_context');
   }
   const complete = reasons.length === 0;
-  return { complete, skillIds: complete ? [...ids] : [], reasons };
+  return { complete, skillIds: complete ? [...ids] : [], reasons, ...(complete && coverage ? { coverage } : {}) };
 }
 
 // ── merged turns: which message the turn's skills belong to ───────────────────
@@ -1980,21 +1981,27 @@ function mayStillLead(reg, dir) {
   return false;
 }
 
-/**
- * The first message of a merged turn names the lead once the replies are
- * known: itself when it has a reply, else (REPLY_WAIT_MS after the turn_end)
- * the earliest later message with one. Each later message that is registered
- * gets a verdict file (lead or not); the lead's carries the turn's skills and
- * reasons. When another message of the unit picked a skill the lead did not
- * pick, nobody leads and the first message is incomplete (`merged_picks`).
- * A turn already incomplete (background work included: a follow-up,
- * OPENM-1734, re-reports only the first message) needs no reply: nobody
- * leads it. Written once (scan.merged_settled).
- * @returns {boolean} false while the lead cannot be named yet
+function mergedPicks(reg, dir) {
+  const members = reg.scan.members || [];
+  if (!members.length) return null;
+  const picksOf = (id) => (id === reg.source_message_id
+    ? reg.selected_skill_ids
+    : reg.scan.member_picks?.[id] || memberPicks(id, dir)) || [];
+  const messages = [reg.source_message_id, ...members];
+  const picked = [...new Set(messages.flatMap(picksOf))];
+  return { messages, picked, picksOf, withinLimits: members.length <= 20 && picked.length <= MAX_PREFERRED_SKILLS };
+}
+
+/** Pick the first message with a delivered reply, waiting for the head's reply first.
+ * Within the limits, carry the turn's picks and merged IDs to the lead.
+ * A followable background turn keeps coverage on its head for the later report while its lead is still null.
+ * Beyond the limits, picks outside the lead's own selection make the report incomplete (merged_picks).
+ * For legacy Core, the reporter re-evaluates completeness before sending the fallback body.
  */
 function settleMergedHead(reg, { dir, now }) {
   const scan = reg.scan;
   if (scan.merged_settled) return true;
+  const { messages, picked, picksOf, withinLimits } = mergedPicks(reg, dir);
   const turnReasons = [...scan.reasons];
   if (scan.ids.length > MAX_SKILLS_USED_IDS) turnReasons.push('too_many');
   let lead = null;
@@ -2006,24 +2013,23 @@ function settleMergedHead(reg, { dir, now }) {
       lead = scan.members.find((m) => readFirstReply(m, { dir })) || null;
     }
   }
-  // Every pick of the unit must be one the lead itself picked: the page compares
-  // the lead's list with the lead message's own picks only (K3 has no field for
-  // the union), so another message's extra pick would be shown wrongly — no lead.
-  // A turn with no lead yet (background work) is judged against the first
-  // message: it alone may be followed and re-reported (OPENM-1734).
   const judge = lead || (turnReasons.length > 0 ? reg.source_message_id : null);
-  if (judge) {
-    const picksOf = (id) => (id === reg.source_message_id ? reg.selected_skill_ids : scan.member_picks?.[id] || memberPicks(id, dir)) || [];
-    const own = picksOf(judge);
-    if ([reg.source_message_id, ...scan.members].some((id) => picksOf(id).some((k) => !own.includes(k)))) {
-      lead = null;
-      scan.merged_reason = 'merged_picks';
-    }
+  const legacyComplete = judge && picked.every((id) => picksOf(judge).includes(id));
+  const background = !lead && turnReasons.includes('deferred_work') && turnReasons.every((r) => FOLLOWABLE_REASONS.has(r));
+  const coverage = withinLimits && (lead || background) ? {
+    picked,
+    mergedMessageIds: messages.filter((id) => id !== judge),
+    legacyComplete: Boolean(legacyComplete),
+  } : null;
+  if (!coverage && judge && !legacyComplete) {
+    lead = null;
+    scan.merged_reason = 'merged_picks';
   }
+  if (coverage && judge === reg.source_message_id) scan.merged_coverage = coverage;
   for (const m of scan.members) {
     if (!fs.existsSync(regPath(dir, m))) continue;
     const verdict = m === lead
-      ? { lead: true, head: reg.source_message_id, ids: [...scan.ids], reasons: [], delegated: scan.delegated === true, cwd_unknown: scan.cwd_unknown === true, declined: [...(scan.declined || [])] }
+      ? { lead: true, head: reg.source_message_id, ids: [...scan.ids], reasons: [], delegated: scan.delegated === true, cwd_unknown: scan.cwd_unknown === true, declined: [...(scan.declined || [])], coverage, ...(coverage ? { context: scan.ctx } : {}) }
       : { lead: false, head: reg.source_message_id };
     try { writeJson(mergedPath(dir, m), verdict); } catch { return false; }
   }
@@ -2053,7 +2059,8 @@ export function resolveTurnOutcome(reg, { dir = SKILLS_USED_DIR, now = Date.now(
     }
     if ((scan.members || []).length > 0 && !settleMergedHead(reg, { dir, now })) return { action: 'wait' };
   }
-  return { action: 'go', outcome: finalizeScan(reg, opts) };
+  const verdict = scan.merged_coverage && { lead: true, coverage: scan.merged_coverage };
+  return { action: 'go', outcome: finalizeScan(reg, { ...opts, verdict }) };
 }
 
 /**
@@ -2067,7 +2074,7 @@ export function resolveTurnOutcome(reg, { dir = SKILLS_USED_DIR, now = Date.now(
  * turn_end); otherwise report once the turn has ended.
  */
 export function decideReport({ reg, outcome, replyMessageId, now = Date.now() }) {
-  const selected = (reg.selected_skill_ids || []).length > 0;
+  const selected = (outcome.coverage?.picked || reg.scan.merged_coverage?.picked || reg.selected_skill_ids || []).length > 0;
   // Without a selection an incomplete turn shows nothing: stop reading early.
   if (!selected && reg.scan.reasons.length > 0) return { action: 'drop', why: 'incomplete_no_selection' };
   if (!reg.scan.ended_at) return { action: 'wait' };
@@ -2083,7 +2090,11 @@ export function decideReport({ reg, outcome, replyMessageId, now = Date.now() })
     if (now - reg.scan.ended_at < waitMs) return { action: 'wait' };
     return { action: 'drop', why: 'no_reply' };
   }
-  return { action: 'report', complete: outcome.complete, skillIds: outcome.skillIds, replyMessageId, reasons: outcome.reasons };
+  const coverage = outcome.coverage;
+  return {
+    action: 'report', complete: outcome.complete, skillIds: outcome.skillIds, replyMessageId, reasons: outcome.reasons,
+    ...(coverage ? { mergedMessageIds: coverage.mergedMessageIds, legacyComplete: coverage.legacyComplete } : {}),
+  };
 }
 
 // ── follow-up after background work (OPENM-1734, wsb#988, PRD §6.5 ④) ─────────
@@ -2139,7 +2150,8 @@ export function followable(reg, { runStore } = {}) {
   try {
     const scan = reg?.scan;
     if (!(reg.v >= 3) || reg.runtime !== 'claude' || !scan?.ended_at || !scan.anchor_log) return false;
-    if ((reg.selected_skill_ids || []).length === 0) return false;
+    const picked = scan.merged_coverage?.picked || reg.selected_skill_ids || [];
+    if (picked.length === 0) return false;
     // A message merged into another message's turn is never its lead's follow-up (Mia 12-10).
     if (scan.merged === true) return false;
     if (!Array.isArray(scan.bg_calls) || scan.bg_calls.length === 0 || scan.bg_untracked || scan.bg_failed) return false;
@@ -2147,7 +2159,7 @@ export function followable(reg, { runStore } = {}) {
     const raw = [...scan.reasons, ...(scan.merged_reason ? [scan.merged_reason] : []), ...activityReasons({
       ...(runStore ? { runStore } : {}), convId: reg.conversation_id, sourceMessageId: reg.source_message_id,
       waiveMergedTurn: headsMergedTurn(reg),
-    }), ...(pickInContext(reg, scan) ? ['skill_in_context'] : [])];
+    }), ...(pickInContext(picked, scan, scan.ctx) ? ['skill_in_context'] : [])];
     return raw.includes('deferred_work') && raw.every((r) => FOLLOWABLE_REASONS.has(r));
   } catch {
     return false;
@@ -2166,6 +2178,7 @@ export function startFollow(reg, {
     // The session the group's pointer named then: a later other one is a new session.
     group_log: reg.session_group ? groupSessionLog(reg.session_group, { homeDir, zylosDir }) : null,
     turns: 0, ids: [], turn: null, result: null, abandoned: null,
+    ...(reg.scan.merged_coverage ? { coverage: reg.scan.merged_coverage } : {}),
   };
   reg.report = { attempts: 0, next_at: 0 };
   return reg;
@@ -2184,7 +2197,7 @@ function finishFollow(reg) {
   const ids = [...reg.scan.ids];
   for (const id of f.ids) if (!ids.includes(id)) ids.push(id);
   if (ids.length > MAX_SKILLS_USED_IDS) { f.abandoned = 'too_many'; return; }
-  if ((reg.selected_skill_ids || []).some((id) => !ids.includes(id))) { f.abandoned = 'picked_not_seen'; return; }
+  if ((f.coverage?.picked || reg.selected_skill_ids || []).some((id) => !ids.includes(id))) { f.abandoned = 'picked_not_seen'; return; }
   f.result = { complete: true, skillIds: ids };
 }
 
