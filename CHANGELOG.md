@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.45.0] - 2026-12-23
+
+### Summary
+
+- **Owner-created marketplace skills and expert templates can be edited in chat: list them, fetch a version into a local working copy, and submit an update on its base version (#519; OPENM-1839).**
+- **Question cards take an optional expiry (`expiresIn`, 10 minutes to 30 days); `comm.pending` reports expired cards, and a `cws.card_expiry_changed.v1` notice updates the stored expiry (#515).**
+- **Connector write-confirmation cards expire 30 minutes after they are sent (#518; OPENM-1905, wsb#1012).**
+- **Agent activity on multi-session hosts: progress steps come only from the session group's own Core events, so a card no longer shows another session's activity (#497, #503).** Needs the Dashboard `groups.read` grant for openmax's own channel; the owner is told once how to grant it, and without it the cards show status only.
+- **Quotes and notes now sit inside `<current-message>`; an @-only message is answered from its quotes and notes, and recalled or text-less quotes keep their note (#509; #508, #500).**
+- **Final credit cap reminder delivery results are reported, and pending reports survive a restart (#517).**
+
 ### Added
 
 - **Edit owner-created marketplace skills and expert templates in chat (OPENM-1839).** List created items, fetch a version into a local working copy, and submit an update with its base version. The marketplace checks for a newer version before writing.
