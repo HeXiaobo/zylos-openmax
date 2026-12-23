@@ -64,7 +64,7 @@ const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 // envelope and checks each one), plus the runtime's <task-notification>.
 const RESERVED_TYPES = new Set([
   'agent-context', 'current-message', 'replying-to', 'openmax-instruction',
-  'interaction-receipt', 'work-references', 'answer-depth', 'chat-history',
+  'interaction-receipt', 'card-expiry-changed', 'work-references', 'answer-depth', 'chat-history',
   'smart-mode', 'task-notification', 'issue', 'project', 'quotes', 'quote', 'excerpt', 'note', 'recalled',
   'system', 'system-event', 'platform', 'owner', 'admin',
 ]);

@@ -367,7 +367,7 @@ export const UNAVAILABLE_ATTACHMENT = '[附件无法获取]';
  *                              type?:'text'|'image'|'file', mediaLocalPath?:string }
  * @param {Array}  [recent] - recent group messages used for `<group-context>`
  *                            (`<subconversation-context>` with opts.subConversation)
- * @param {object} [opts]   - { groupName, quotedContent, smartHint, receipt,
+ * @param {object} [opts]   - { groupName, quotedContent, smartHint, receipt, cardExpiryChange,
  *                              preferredConnectors, preferredSkills, wfRef, quotedExcerpt,
  *                              chatHistory, subConversation,
  *                              systemSender: { memberId? } | undefined,
@@ -394,7 +394,7 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   const rawType = (conv?.type || '').toLowerCase();
   const type = VALID_TYPES.has(rawType) ? rawType : 'dm';
   const {
-    groupName, quotedContent, smartHint, orgId, orgName, receipt, systemSender,
+    groupName, quotedContent, smartHint, orgId, orgName, receipt, cardExpiryChange, systemSender,
     senderMember, preferredConnectors, preferredSkills, wfRef, answerDepth, quotedExcerpt, chatHistory, subConversation,
     deliverySession, agentContext, quoteItems,
   } = opts;
@@ -497,6 +497,20 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
       attrs.push(`text-keys="${attrValue((receipt.textKeys || []).join(','))}"`);
     }
     header += `<interaction-receipt ${attrs.join(' ')}/>\n`;
+  }
+  // A card's expiry was changed (cardExpiryChangeFacts): structural for the
+  // same reason as the receipt element, since the new time is what the Agent
+  // goes by.
+  if (cardExpiryChange) {
+    const c = cardExpiryChange;
+    const attrs = [`expires-at="${attrValue(c.expiresAt)}"`];
+    if (c.previousExpiresAt) attrs.push(`previous-expires-at="${attrValue(c.previousExpiresAt)}"`);
+    if (c.cardConversationId) attrs.push(`card-conversation-id="${attrValue(c.cardConversationId)}"`);
+    if (c.cardMessageId) attrs.push(`card-message-id="${attrValue(c.cardMessageId)}"`);
+    if (c.changedByMemberId) attrs.push(`changed-by-member-id="${attrValue(c.changedByMemberId)}"`);
+    if (c.changedByKind) attrs.push(`changed-by-kind="${attrValue(c.changedByKind)}"`);
+    if (c.changedAt) attrs.push(`changed-at="${attrValue(c.changedAt)}"`);
+    header += `<card-expiry-changed ${attrs.join(' ')}/>\n`;
   }
   // Connector preference (OPENM-915): the connectors the user picked in the
   // input-box panel, from message metadata. A preference, not a gate — see

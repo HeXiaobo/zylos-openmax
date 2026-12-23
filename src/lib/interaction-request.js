@@ -181,7 +181,7 @@ function textBlock(text) {
  */
 const KNOWN_PARAMS = new Set([
   // card fields
-  'title', 'summary', 'text', 'blocks', 'options', 'confirm', 'clientMsgId', 'cardKind',
+  'title', 'summary', 'text', 'blocks', 'options', 'confirm', 'clientMsgId', 'cardKind', 'expiresIn',
   // CLI arguments that ride along on the same params object
   'conversationId', 'org', 'orgSlug', 'orgId', 'org_id',
 ]);
@@ -281,6 +281,47 @@ function cardContent(params) {
  * irreversible things. A caller that wants to survive that has to keep its own
  * `clientMsgId` and pass the same one back.
  */
+const EXPIRES_IN_MINUTES_PER_UNIT = { m: 1, h: 60, d: 24 * 60 };
+const EXPIRES_IN_MIN_MINUTES = 10;
+const EXPIRES_IN_MAX_MINUTES = 30 * 24 * 60;
+const EXPIRES_IN_RANGE = 'between 10 minutes and 30 days';
+
+/**
+ * `expiresIn` ("90m", "2h", "1d": a whole number and one unit) as the
+ * `expires_in_minutes` the endpoint takes. A malformed or out-of-range value
+ * fails here, before anything is sent, with the range in the message. The
+ * bounds repeat the platform's (10 minutes to 30 days), which refuses a value
+ * outside them too and never clamps it.
+ */
+export function expiresInMinutes(value) {
+  const m = typeof value === 'string' ? /^\s*([1-9][0-9]*)\s*([mhd])\s*$/i.exec(value) : null;
+  if (!m) {
+    throw new InteractionRequestError('expiresIn', `must be a duration like "90m", "2h" or "1d" (a whole number of minutes, hours or days), ${EXPIRES_IN_RANGE}`);
+  }
+  const minutes = Number(m[1]) * EXPIRES_IN_MINUTES_PER_UNIT[m[2].toLowerCase()];
+  if (minutes < EXPIRES_IN_MIN_MINUTES || minutes > EXPIRES_IN_MAX_MINUTES) {
+    throw new InteractionRequestError('expiresIn', `must be ${EXPIRES_IN_RANGE}, got ${m[1]}${m[2].toLowerCase()}`);
+  }
+  return minutes;
+}
+
+/**
+ * Refuse `expiresIn` on a card the plugin does not track (a display card, a
+ * card with options sent through comm.send_card): it records no pending card,
+ * so an expiry would pass unobserved while the Agent believes it is watched.
+ */
+export function assertNoExpiresIn(params, what) {
+  if (params.expiresIn !== undefined) {
+    throw new InteractionRequestError('expiresIn', `is not accepted on ${what}: it is not tracked as a pending question, so its expiry would go unseen; use a question card (comm.ask / comm.ask_card / [CARD] with kind and askedOf)`);
+  }
+}
+
+/** Set `expires_in_minutes` on a request when the card declared `expiresIn`. */
+function attachExpiry(request, params) {
+  if (params.expiresIn !== undefined) request.expires_in_minutes = expiresInMinutes(params.expiresIn);
+  return request;
+}
+
 function clientMsgIdOf(params) {
   return params.clientMsgId === undefined ? newClientMsgId() : requireText(params.clientMsgId, 'clientMsgId');
 }
@@ -313,7 +354,7 @@ export function buildChoiceRequest(params = {}) {
     choice.confirm = normalizeConfirm(params.confirm, 'confirm');
   }
 
-  return { interaction_type: 'choice', choice, client_msg_id: clientMsgIdOf(params) };
+  return attachExpiry({ interaction_type: 'choice', choice, client_msg_id: clientMsgIdOf(params) }, params);
 }
 
 /**
@@ -324,7 +365,7 @@ export function buildChoiceRequest(params = {}) {
  */
 export function buildDisplayRequest(params = {}) {
   rejectUnknownParams(params);
-  for (const key of ['options', 'confirm', 'cardKind']) {
+  for (const key of ['options', 'confirm', 'cardKind', 'expiresIn']) {
     if (params[key] !== undefined) {
       throw new InteractionRequestError(key, 'is not a display card field: a display card carries only `title`, `summary` and `text` or `blocks`');
     }
@@ -383,7 +424,7 @@ export function resolveInteractionType(params = {}) {
  * point the note at the top of this file warns about.
  */
 const FORM_PARAMS = new Set([
-  'title', 'summary', 'text', 'blocks', 'fields', 'answerers', 'group', 'clientMsgId',
+  'title', 'summary', 'text', 'blocks', 'fields', 'answerers', 'group', 'clientMsgId', 'expiresIn',
   'conversationId', 'org', 'orgSlug', 'orgId', 'org_id',
 ]);
 const FORM_FIELD_KEYS = new Set([
@@ -513,9 +554,9 @@ export function buildFormRequest(params = {}) {
 
   // Same client_msg_id rule, and the same limit on what it buys, as the
   // choice builder above.
-  return {
+  return attachExpiry({
     interaction_type: 'form',
     form,
     client_msg_id: params.clientMsgId === undefined ? newClientMsgId() : requireText(params.clientMsgId, 'clientMsgId'),
-  };
+  }, params);
 }

@@ -798,6 +798,17 @@ EOF
 A question you open yourself in another conversation is the same body, sent
 by that conversation's thread ([Session Groups](session-groups.md)).
 
+**`expiresIn` (optional, question cards only).** How long the card stays
+answerable: `"90m"`, `"2h"`, `"1d"` (a whole number of minutes, hours or
+days), sent as `expires_in_minutes`. A value that is malformed or outside
+10 minutes to 30 days fails before anything is sent, with the range in the
+error; without it the card gets the server's default (30 days). A display card
+(and `comm.send_card`) takes none. A change made on the card afterwards can be no
+earlier than 10 minutes from now. The send records the `expires_at` the server returns as the
+pending record's `expiresAt`. The same key works on `comm.ask`,
+`comm.ask_card` and forms; when to set it is in [Reply Cards](reply-cards.md)
+("Card expiry").
+
 Upgrading is what this card is asking for, so that option declares
 `style: "primary"` and the other one declares nothing — which is what makes it
 render secondary.
@@ -904,7 +915,7 @@ on.
 - `content.body.text` carries a human-readable sentence so an agent that has not
   wired any of this still receives words rather than an empty message.
 
-- **A receipt may never arrive.** An expired card (30-day window), a superseded
+- **A receipt may never arrive.** An expired card (past its expiry), a superseded
   one, a recalled message, or a click from a non-member all fail the settlement
   and emit nothing. Anything waiting on an answer needs its own timeout — "no
   receipt" does not mean "nobody has answered yet".
@@ -943,7 +954,7 @@ The same JSON minus `conversationId` goes after `[CARD]` on the reply path;
 
 | Level | Keys | Notes |
 |---|---|---|
-| card | `title`, `summary`, `text` or `blocks`, `fields`, `answerers?`, `group?`, `clientMsgId?` | `blocks` may be empty; block types `text` / `markdown` / `fields` / `quote` / `divider` / `chart` |
+| card | `title`, `summary`, `text` or `blocks`, `fields`, `answerers?`, `group?`, `expiresIn?`, `clientMsgId?` | `blocks` may be empty; block types `text` / `markdown` / `fields` / `quote` / `divider` / `chart` |
 | question | `key`, `label`, `options`, `description?`, `type?` (`choice`), `selection_mode?` (`single` \| `multiple`), `min_select?`, `max_select?`, `allow_other?` (default `true`, see below) | `key` is `[a-z][a-z0-9_]`, ≤32, unique on the card; `label` is the bare question — the client numbers a multi-question card itself, so never start it with `1.` / `Q1` / `①` / `(1)`. Leave `required` out (see below) |
 | text question | `key`, `type: "text"`, `label`, `description?`, `multiline?`, `min_length?`, `max_length?`, `placeholder?` | no `options`, `selection_mode`, `min_select`, `max_select`, `allow_other` or `recommended` (cws-comm refuses them by name); `allow_other` is not filled in. Single line `max_length` 1–500 (default 200), `multiline: true` 1–4000 (default 2000), ≤3 multi-line per card, all text questions ≤8000 together; lengths count visible characters |
 | option | `label` (or a bare string), `key?`, `description?`, `recommended?`, `exclusive?` | no `id` — cws-comm generates them |
@@ -1084,7 +1095,9 @@ continue, asked once; otherwise only the parts that do not depend on them, the r
 undecided — is in [Reply Cards](reply-cards.md) ("Acting on an answer").
 
 `actionable` means: the submitter is in `askedOf`, the answer arrived inside
-the 30-day window, every id, "other" key and text key belongs to the card
+the 30-day window (or before a later `expiresAt`; the server itself refuses
+an answer after the card's expiry, so a receipt is never refused here for
+the expiry alone), every id, "other" key and text key belongs to the card
 (otherwise `reason` names the strays), and at least one question is answered — so a card
 answered only through "other" text, or only through text questions, is actionable. `actionId` is accepted in
 place of `selectedActionIds` and is comma-split the same way. Option ids are
@@ -1100,7 +1113,7 @@ apart) and reports the group:
   `comm.pending_clear {conversationId, groupId}`.
 - `waiting` — cards still open. Do nothing yet. `mayRemind` is true for
   exactly one call per group; that is the one reminder you may send.
-- `needsReask` — cards that expired unanswered (`expired`), were settled by
+- `needsReask` — cards past their expiry with no answer (`expired`), were settled by
   someone not asked (`unusable`), or have no card on file (`notRecorded`:
   never sent, or its record is gone). The group cannot complete as asked:
   re-ask only those questions in a new card with the same `group.id` and
@@ -1114,6 +1127,12 @@ belongs to a group.
 
 `comm.pending` adds the same `groupStatus` to each grouped record, which is
 where a card that expired without any receipt shows up.
+
+`comm.pending` also gives every record `expired` (past its `expiresAt`, or,
+for a record from before cards carried one, 30 days after `askedAt`; always
+false for a record that already has an `outcome`) and
+`expiresAtLocal` for reading. A `<card-expiry-changed/>` notice moves a
+record's `expiresAt` to the new time as it arrives.
 
 Receipts are still de-duplicated on `origin.message_id`: one card, one
 receipt, whatever the number of questions.

@@ -121,6 +121,16 @@ export function resolveReplyTarget(msg) {
 }
 
 /**
+ * The card a receipt answers, or undefined. An expiry-change notice names a
+ * card but answers nothing, so it gives undefined: counting it as the card's
+ * receipt would tell the lost-receipt watcher the answer arrived.
+ */
+export function answeredCardOf(msg) {
+  if (cardExpiryChangeFacts(msg)) return undefined;
+  return resolveReplyTarget(msg).cardMessageId;
+}
+
+/**
  * Whether a reply target is a receipt redirect (answered in a card's
  * conversation), as opposed to a message answered in the topic it started.
  */
@@ -155,6 +165,8 @@ export function formatReceiptForModel(msg) {
   if (!isSystemSender(msg) || !isInteractionReceipt(msg)) return null;
   const body = msg.content?.body || msg.message?.content?.body;
   if (!body || typeof body !== 'object') return null;
+  const expiryChange = cardExpiryChangeFacts(msg);
+  if (expiryChange) return formatExpiryChange(body, expiryChange);
   if (isFormReceipt(body)) return formatFormReceipt(msg, body);
 
   // Count before filtering. A two-entry list with one blank entry is still a
@@ -376,4 +388,51 @@ export function receiptFacts(msg) {
     cardMessageId: origin?.messageId || '',
     settledAt: oneLine(body.settled_at),
   };
+}
+
+/**
+ * The schema of the notice the server sends the card's Agent when someone
+ * changes a card's expiry. It travels as an interaction receipt from the
+ * system sender, origin = the card, but it answers nothing.
+ */
+export const CARD_EXPIRY_CHANGED_SCHEMA = 'cws.card_expiry_changed.v1';
+
+/**
+ * The facts of a trusted expiry-change notice, or null for any other message.
+ * Only ids, kinds and timestamps: the sentence and the card title are display
+ * text and stay in the escaped body. `expiresAt` is required, since storing it
+ * is what the notice is for.
+ */
+export function cardExpiryChangeFacts(msg) {
+  if (!isSystemSender(msg) || !isInteractionReceipt(msg)) return null;
+  const body = msg.content?.body || msg.message?.content?.body;
+  if (!body || typeof body !== 'object' || body.schema !== CARD_EXPIRY_CHANGED_SCHEMA) return null;
+  const expiresAt = oneLine(body.expires_at);
+  if (!expiresAt || Number.isNaN(Date.parse(expiresAt))) return null;
+  const origin = receiptOrigin(msg);
+  const by = body.changed_by && typeof body.changed_by === 'object' ? body.changed_by : {};
+  return {
+    cardConversationId: origin?.conversationId || '',
+    cardMessageId: origin?.messageId || '',
+    expiresAt,
+    previousExpiresAt: oneLine(body.previous_expires_at),
+    changedByMemberId: oneLine(by.member_id),
+    changedByKind: oneLine(by.kind),
+    changedAt: oneLine(body.changed_at),
+  };
+}
+
+function formatExpiryChange(body, facts) {
+  const lines = [];
+  const sentence = oneLine(body.text);
+  lines.push(sentence ? `[card expiry changed] ${sentence}` : '[card expiry changed]');
+  lines.push(`new expiry: ${formatLocalTime(facts.expiresAt) || facts.expiresAt}`);
+  if (facts.previousExpiresAt) lines.push(`previous expiry: ${formatLocalTime(facts.previousExpiresAt) || facts.previousExpiresAt}`);
+  if (facts.changedByMemberId || facts.changedByKind) {
+    lines.push(`changed by: ${facts.changedByMemberId || 'unknown member'}${facts.changedByKind ? ` (${facts.changedByKind})` : ''}`);
+  }
+  if (facts.cardMessageId) lines.push(`card: message ${facts.cardMessageId} in conversation ${facts.cardConversationId}`);
+  lines.push('Nobody answered the card: this only moves its expiry. Go by the new time; no reply in the '
+    + 'conversation is needed. The <card-expiry-changed/> element above carries the authoritative values.');
+  return lines.join('\n');
 }
