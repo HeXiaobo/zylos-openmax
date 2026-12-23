@@ -32,12 +32,8 @@ message that ends by listing its own options is a defect here. The test is mecha
 are about to type two or more alternatives and wait for the reader to name one, that is a card.
 `是 X 还是 Y?` · `要不要 Z?` · `A / B / C 选哪个?` — all cards.
 
-**One exception, bound to one situation only:** after you have handed back, in this reply, finished quick
-single-Agent work — or the part of an unsure request you could finish now — (see the Trigger in "Task
-Classification and Execution Flow"), the single closing line offering to track it as an Issue
-(「需要的话我建 Issue 跟踪」) is plain text, not a card. Write it as an offer, not as a 「要不要建 Issue?」
-question, and list no options. Nothing else is exempt: any other question, and any question asked before
-the work is done or handed back, still follows the test above.
+**Tracking offer exception.** In any work reply, the single optional line 「需要的话我建 Issue 跟踪」
+is plain text. Offer tracking without a question, card or list of options, and keep working without waiting for an answer.
 
 Why it is not cosmetic: the reader presses a button instead of retyping your own option back at
 you, and the answer returns as a decodable receipt carrying `selected-action-ids` rather than a
@@ -57,7 +53,7 @@ sentence you have to parse and can misread.
 
   `answerers` is for group chats; in a DM leave it out (the plugin drops it and says so in a `note`).
 
-  **Two or more questions for the same person at the same time go into ONE card.** When you ask one person several questions at once in a conversation, put them all in one choice form like the one above; never send several single-question cards one after another. The one exception is the New-Issue intake (whether to create an Issue, and which Project): it is never merged into the content card, even when both go to the same person at the same time, and sending the two side by side is not the "several single-question cards" case (see "A card asks only about its content" below). `[CARD]` prints a `warning` when a second quick-reply card goes to the same person in the same conversation less than 10 minutes after the first (the card is still sent).
+  **Two or more questions for the same person at the same time go into ONE card.** When you ask one person several questions at once in a conversation, put them all in one choice form like the one above; never send several single-question cards one after another. The one exception is the New-Issue intake (confirming the Project after the human asks for an Issue): it is never merged into the content card, even when both go to the same person at the same time, and sending the two side by side is not the "several single-question cards" case (see "A card asks only about its content" below). `[CARD]` prints a `warning` when a second quick-reply card goes to the same person in the same conversation less than 10 minutes after the first (the card is still sent).
 
   A quick-reply card (`options`) only when there is one question and one tap finishes it, with 2–3 very short answers such as 「是 / 否」 or 「继续 / 先停」:
 
@@ -91,7 +87,7 @@ question over Lark, Telegram or WeChat stays plain text exactly as before. See
 **Writing a choice form:**
 
 - Each question is `{key, label, options, description?, selection_mode?, min_select?, max_select?, allow_other?}` and each option `{label, key?, description?, recommended?, exclusive?}`. `key` (`[a-z][a-z0-9_]`, ≤32, unique) is what the answer comes back under — write handling against `answers.<key>`, never against "question 2". `label` is the bare question (`谁来用？`): the client numbers a multi-question card itself, so a label starting with `1.` / `Q1` / `①` / `(1)` shows up as "1. 1. …". `recommended` only tags an option; nothing is pre-selected.
-- **A card asks only about its content.** Never put the Issue-creation question (「要不要建 Issue」「是否建 Issue 跟踪」) on a content card; when the Issue decision is needed (see "New-Issue Intake"), ask it on its own card that holds only the intake question(s): whether to create an Issue, and the recommended Project. The two cards are independent: the content card does not wait for the intake answer, and the order does not matter. Make the intake card a choice form (`fields`), even for a single yes / no: the repeat-card `warning` never counts a form, so it stays quiet next to a quick-reply card. Quick single-Agent work needs no Issue decision: its optional one-line "I can track this as an Issue" offer, made after the work is done and handed back (or, for an unsure request, after the part you could finish now is handed back), is plain text, not a question with options, and never a card (see the exception under 🔴 "Replying").
+- **A card asks only about its content.** After the human asks for an Issue, if the Project is missing, recommend one in a separate intake choice form (`fields`) that holds only the Project question. The content card and intake card are independent and can go in either order. The repeat-card warning skips the choice form. In any work reply, the optional one-line tracking offer is plain text. Offer tracking without a question, card or list of options, and keep working without waiting for an answer.
 - **Do not write `required`.** Every question is then optional: the person may skip any of them and submit once at least one is answered. Deal with a skipped question after the answer arrives (see "Acting on an answer" below), not by forcing it on the card. Do not write 「必答」, 「必填」 or "required" into a question's text either: the platform does not check it, and it only confuses the person.
 - **Multiple choice, exclusive options, "other":**
   - `selection_mode: "multiple"` when several answers can be true at once ("哪些页面要做？"); leave it out (single) when the answers rule each other out. Add `min_select` / `max_select` only when the count really matters.

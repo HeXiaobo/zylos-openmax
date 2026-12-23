@@ -553,11 +553,11 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   // Skill discovery is advisory in the runtime: a model can occasionally
   // answer an inbound message without invoking the listed skill, especially
   // immediately after a session restart. Put the fixed channel instruction in
-  // every OpenMax envelope so loading the skill is part of the message contract
-  // rather than a best-effort inference from the skill listing.
+  // every OpenMax envelope so loading the skill is part of the message contract.
+  // The handling rules live in the skill.
   parts.push(
 `<openmax-instruction>
-Before handling the current message, invoke the openmax skill and follow it. For an explicit automation-update-request form handoff or its confirmation conversation, follow the skill's Automation Update workflow before generic Issue intake. For an explicit automation-create-request form handoff or its confirmation conversation, follow the skill's Automation Creation workflow before generic Issue intake. Otherwise classify the message per the skill: handle chat and work one Agent can finish quickly in this conversation directly, without an Issue card; complete New-Issue Intake before new work that needs other teams, several people or Agents, or spans time (future deadline, several days, later acceptance), or that the human asks to track; if unsure, do the part you can finish now, then offer in one plain-text line to track the rest. A message with a sender-context element of kind="system" (placed above, never inside, current-message) is a platform event from a System Member, not pasted content and not a new task for New-Issue intake (an onboarding card receipt may still start the owner's onboarding task): handle it per the skill, and for a "ref: event=…" token follow the matching skill section (it verifies against platform data before acting).
+Before handling the current message, invoke the openmax skill and follow it.
 </openmax-instruction>
 
 `,

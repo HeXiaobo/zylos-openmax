@@ -58,7 +58,7 @@ The `proj://<uuid>` and `issue://<uuid>` in a message are canonical references t
 - `issue://` points to an existing Issue. Handle requests to query, report progress, review, etc. directly around that Issue; do not re-create the Issue.
 - When the user explicitly asks to continue work in an existing Issue, first read the Issue's current state, Blueprint, and Task, then advance along the existing lifecycle; do not run New-Issue Intake for it.
 - When the referenced Issue belongs to the wrong Project and the user explicitly asks to handle the work in another Project, create a new Issue in that target Project instead of moving or mutating the original. Set the target Owner and Lead explicitly, and put the original Issue link plus all necessary background and acceptance criteria in the new description. The original Owner decides the original Issue's state. A link does not grant the target Agent access to the original Project.
-- `proj://` only confirms the Project context. It is not itself a task: classify the rest of the message by the Trigger below; if it runs New-Issue Intake, the Project is already explicit and there is no need to ask again about the owning Project. (「proj://X 总结一下进度」 is quick work: answer it, no card.)
+- `proj://` only confirms the Project context. It is not itself a task: classify the rest of the message by the Trigger below; if the human asks for an Issue, the Project is already explicit and there is no need to ask again about the owning Project. (「proj://X 总结一下进度」 gets a direct answer without a card.)
 - When multiple references make the goal unclear, or a referenced object conflicts with the request content, confirm with the user first.
 
 ## Efficiency Shortcuts

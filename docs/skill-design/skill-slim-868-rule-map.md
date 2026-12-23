@@ -26,7 +26,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-013 | 89 | Automation creation form handoff (before Issue int | SKILL.md | kept | 6ead0231dc2f | Do not register an Issue or execute the described task during creation |
 | R-014 | 90 | Automation creation form handoff (before Issue int | SKILL.md | kept | bfa2b4d2eb3e | Use the server-sent readable final plan and a single human confirmatio |
 | R-015 | 91 | Automation creation form handoff (before Issue int | SKILL.md | kept | be942f7ad322 | post raw authorization JSON, internal IDs, or a second technical propo |
-| R-016 | 92 | Automation creation form handoff (before Issue int | SKILL.md | kept | a3bcecb378e0 | Other messages use the usual intake. For later triggered Issues, first |
+| R-016 | 92 | Automation creation form handoff (before Issue int | SKILL.md | reworded | a3bcecb378e0>a7b3b258fe3b | Other messages use the usual intake. For later triggered Issues, first |
 | R-017 | 93 | Automation creation form handoff (before Issue int | SKILL.md | kept | b3c74b049607 | the Issue's authoritative lifecycle policy as described below. |
 | R-018 | 95 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 300279d18ce5 | Automation execution and follow-up (before ordinary lifecycle rules) |
 | R-019 | 97 | Automation execution and follow-up (before ordinar | SKILL.md | kept | 3e003600c3c7 | For an explicit human DM request to change the responsible Agent of an |
@@ -161,12 +161,12 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-148 | 256 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | bedd48cdaf8b | message that ends by listing its own options is a defect here. The tes |
 | R-149 | 257 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | 07bef9290d29 | are about to type two or more alternatives and wait for the reader to  |
 | R-150 | 258 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | 4c14836fdc13 | '是 X 还是 Y?' · '要不要 Z?' · 'A / B / C 选哪个?' — all cards. |
-| R-151 | 260 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | bdb62be07750 | **One exception, bound to one situation only:** after you have handed  |
-| R-152 | 261 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | 88d68076d95a | single-Agent work — or the part of an unsure request you could finish  |
-| R-153 | 262 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | 31c207ccd7cd | Classification and Execution Flow"), the single closing line offering  |
-| R-154 | 263 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | 49571b85dc56 | (「需要的话我建 Issue 跟踪」) is plain text, not a card. Write it as an offer, n |
-| R-155 | 264 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | c5dd13ebbc49 | question, and list no options. Nothing else is exempt: any other quest |
-| R-156 | 265 | Replying: decide the FORM first, then the path | SKILL.md | kept (also in reference) | 8b8f01d40eac | the work is done or handed back, still follows the test above. |
+| R-151 | 260 | Replying: decide the FORM first, then the path | SKILL.md | reworded | bdb62be07750>978ef84544da | **One exception, bound to one situation only:** after you have handed  |
+| R-152 | 261 | Replying: decide the FORM first, then the path | — | removed | 88d68076d95a | single-Agent work — or the part of an unsure request you could finish  |
+| R-153 | 262 | Replying: decide the FORM first, then the path | — | removed | 31c207ccd7cd | Classification and Execution Flow"), the single closing line offering  |
+| R-154 | 263 | Replying: decide the FORM first, then the path | SKILL.md | reworded | 49571b85dc56>236890b882ee | (「需要的话我建 Issue 跟踪」) is plain text, not a card. Write it as an offer, n |
+| R-155 | 264 | Replying: decide the FORM first, then the path | — | removed | c5dd13ebbc49 | question, and list no options. Nothing else is exempt: any other quest |
+| R-156 | 265 | Replying: decide the FORM first, then the path | — | removed | 8b8f01d40eac | the work is done or handed back, still follows the test above. |
 | R-157 | 267 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | c5cc291c9ffa | Why it is not cosmetic: the reader presses a button instead of retypin |
 | R-158 | 268 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 2ea0cf6991d8 | you, and the answer returns as a decodable receipt carrying 'selected- |
 | R-159 | 269 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | b0433e32fee1 | sentence you have to parse and can misread. |
@@ -176,7 +176,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-163 | 278 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 29d922049a78 | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js openmax "<e |
 | R-164 | 279 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 6343449e52ad | [CARD]{"kind":"automation.reminder_policy","askedOf":"<member id>","an |
 | R-165 | 283 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 67c1a37cab00 | 'answerers' is for group chats; in a DM leave it out (the plugin drops |
-| R-166 | 285 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | afaaa84a7d1a | **Two or more questions for the same person at the same time go into O |
+| R-166 | 285 | Replying: decide the FORM first, then the path | references/reply-cards.md | reworded | afaaa84a7d1a>daacd2aea9bc | **Two or more questions for the same person at the same time go into O |
 | R-167 | 287 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 21056ae5bb85 | A quick-reply card ('options') only when there is one question and one |
 | R-168 | 290 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 29d922049a78 | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js openmax "<e |
 | R-169 | 291 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 513d4fd3ad59 | [CARD]{"kind":"component-upgrade","askedOf":"<member id>","title":"要升级 |
@@ -195,7 +195,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-182 | 314 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | f824f3518d80 | - **An answer in the person's own words is a fill-in question** ('type |
 | R-183 | 316 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 4c945b9a9d44 | **Writing a choice form:** |
 | R-184 | 318 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 7dd8bffb1e22 | - Each question is '{key, label, options, description?, selection_mode |
-| R-185 | 319 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 531ee685840a | - **A card asks only about its content.** Never put the Issue-creation |
+| R-185 | 319 | Replying: decide the FORM first, then the path | references/reply-cards.md | reworded | 531ee685840a>1fbecd1fbf9e | - **A card asks only about its content.** Never put the Issue-creation |
 | R-186 | 320 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | e90e414f1ed1 | - **Do not write 'required'.** Every question is then optional: the pe |
 | R-187 | 321 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | 86306b258f6b | - **Multiple choice, exclusive options, "other":** |
 | R-188 | 322 | Replying: decide the FORM first, then the path | references/reply-cards.md | moved | cc302c6348de | - 'selection_mode: "multiple"' when several answers can be true at onc |
@@ -337,57 +337,57 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-324 | 530 | Work Object References | references/message-context.md | moved | 871a1d4a667a | - 'issue://' points to an existing Issue. Handle requests to query, re |
 | R-325 | 531 | Work Object References | references/message-context.md | moved | fe655d1ac4ea | - When the user explicitly asks to continue work in an existing Issue, |
 | R-326 | 532 | Work Object References | references/message-context.md | moved | 9f992fcd1453 | - When the referenced Issue belongs to the wrong Project and the user  |
-| R-327 | 533 | Work Object References | references/message-context.md | moved | c1d3ea747c8b | - 'proj://' only confirms the Project context. It is not itself a task |
+| R-327 | 533 | Work Object References | references/message-context.md | reworded | c1d3ea747c8b>499d1e067c74 | - 'proj://' only confirms the Project context. It is not itself a task |
 | R-328 | 534 | Work Object References | references/message-context.md | moved | 070ed37563e1 | - When multiple references make the goal unclear, or a referenced obje |
-| R-329 | 536 | Work Object References | SKILL.md | kept | 419f2952819e | **Trigger (do this for every message)**: for any user message received |
-| R-330 | 538 | Work Object References | SKILL.md | kept | 12f76a11b589 | - **Chat / Q&A** (simple question, chat) → answer directly, do not run |
+| R-329 | 536 | Work Object References | SKILL.md | reworded | 419f2952819e>f73518aaf861 | **Trigger (do this for every message)**: for any user message received |
+| R-330 | 538 | Work Object References | SKILL.md | reworded | 12f76a11b589>975b37d8e006 | - **Chat / Q&A** (simple question, chat) → answer directly, do not run |
 | R-331 | 539 | Work Object References | SKILL.md | kept | 0af5d01daa06 | - If the message is a question about OpenMax the product itself, invok |
-| R-332 | 540 | Work Object References | SKILL.md | kept | db540255708a | - **Quick single-Agent work** → do it directly in the conversation; ** |
-| R-333 | 541 | Work Object References | SKILL.md | kept | 7de042e36a45 | - **Cross-team or cross-time work** → New-Issue Intake below. Any one  |
-| R-334 | 542 | Work Object References | SKILL.md | kept | d39b49a57936 | - **Unsure which** → do the part you can finish now first (read, analy |
+| R-332 | 540 | Work Object References | SKILL.md | reworded | db540255708a>82a06f6bade0 | - **Quick single-Agent work** → do it directly in the conversation; ** |
+| R-333 | 541 | Work Object References | SKILL.md | reworded | 7de042e36a45>ec0703166add | - **Cross-team or cross-time work** → New-Issue Intake below. Any one  |
+| R-334 | 542 | Work Object References | — | removed | d39b49a57936 | - **Unsure which** → do the part you can finish now first (read, analy |
 | R-335 | 543 | Work Object References | SKILL.md | kept | fd1528120d49 | - **Work that references an existing Issue** → read and continue that  |
-| R-336 | 544 | Work Object References | SKILL.md | kept | fa6e832492cb | - **Cross-team or cross-time work that does not reference an existing  |
+| R-336 | 544 | Work Object References | SKILL.md | reworded | fa6e832492cb>0a3eb8733002 | - **Cross-team or cross-time work that does not reference an existing  |
 | R-337 | 545 | Work Object References | references/task-lifecycle.md | moved | f016f4f4f5ed | - When choosing the executing bot, **do not unilaterally decide the as |
-| R-338 | 546 | Work Object References | SKILL.md | kept | a8fd0f5d588e | - Whenever anything is uncertain (which project/KnowledgeBase to choos |
-| R-339 | 548 | Work Object References | SKILL.md | kept | 0311de5a8b94 | Examples (regression cases for the classification; none of these messa |
-| R-340 | 550 | Work Object References | SKILL.md | kept | dec56fffb976 | \| What the human says \| Kind \| What to do \| |
-| R-341 | 552 | Work Object References | SKILL.md | kept | 00c1e49354d3 | \| 「阅读一下这个开发文档 <链接>」 \| Quick \| Read it and give the key points; no card |
-| R-342 | 553 | Work Object References | SKILL.md | kept | ae809bc689bf | \| 「总结一下这段」 \| Quick \| Summarize directly; no card \| |
-| R-343 | 554 | Work Object References | SKILL.md | kept | 20c938f24343 | \| 「这个功能怎么用」 \| Quick \| Check openmax-product-faq, then answer; no card  |
-| R-344 | 555 | Work Object References | SKILL.md | kept | aaf524215636 | \| 「OPENM-1200 现在什么状态」 / 「这周 credits 用了多少」 \| Quick \| Look it up and rep |
-| R-345 | 556 | Work Object References | SKILL.md | kept | 0dcd1d36988b | \| 「把这段改成更正式的语气」 \| Quick \| Return the rewritten text \| |
-| R-346 | 557 | Work Object References | SKILL.md | kept | be5a882981a8 | \| 「帮我写一份竞品调研」 \| Quick \| Write it in the conversation and hand it back; |
-| R-347 | 558 | Work Object References | SKILL.md | kept | 44aafb0dee9d | \| 「把这个 bug 修了提个 PR」 \| Quick \| One Agent, same-team review only: fix it |
-| R-348 | 559 | Work Object References | SKILL.md | kept | 191e3f98de87 | \| 「帮我做一份竞品调研报告，周五给我」 \| Tracked \| Future deadline → intake card (create |
-| R-349 | 560 | Work Object References | SKILL.md | kept | 0d4d455660de | \| 「这个需求拆给几个 Agent 一起做」 \| Tracked \| Several Agents → intake card \| |
-| R-350 | 561 | Work Object References | SKILL.md | kept | 3cee961c9d0e | \| 「整理一份接入方案，下周评审」 \| Tracked \| Later review → intake card \| |
-| R-351 | 562 | Work Object References | SKILL.md | kept | 819783b46751 | \| 「把这个 bug 修了提个 PR，要 X 团队 review」 \| Tracked \| Another team must review |
-| R-352 | 563 | Work Object References | SKILL.md | kept | 728b8ac75991 | \| 「帮我把这个模块重构一下」 \| Unsure \| Give the analysis or do the first step, the |
+| R-338 | 546 | Work Object References | SKILL.md | reworded | a8fd0f5d588e>61fa2bcc9918 | - Whenever anything is uncertain (which project/KnowledgeBase to choos |
+| R-339 | 548 | Work Object References | — | removed | 0311de5a8b94 | Examples (regression cases for the classification; none of these messa |
+| R-340 | 550 | Work Object References | — | removed | dec56fffb976 | \| What the human says \| Kind \| What to do \| |
+| R-341 | 552 | Work Object References | SKILL.md | reworded | 00c1e49354d3>6af5695710d2 | \| 「阅读一下这个开发文档 <链接>」 \| Quick \| Read it and give the key points; no card |
+| R-342 | 553 | Work Object References | SKILL.md | reworded | ae809bc689bf>80937773c747 | \| 「总结一下这段」 \| Quick \| Summarize directly; no card \| |
+| R-343 | 554 | Work Object References | SKILL.md | reworded | 20c938f24343>bb07bc586f82 | \| 「这个功能怎么用」 \| Quick \| Check openmax-product-faq, then answer; no card  |
+| R-344 | 555 | Work Object References | SKILL.md | reworded | aaf524215636>4c2d8de304e5 | \| 「OPENM-1200 现在什么状态」 / 「这周 credits 用了多少」 \| Quick \| Look it up and rep |
+| R-345 | 556 | Work Object References | SKILL.md | reworded | 0dcd1d36988b>afaff0b0680a | \| 「把这段改成更正式的语气」 \| Quick \| Return the rewritten text \| |
+| R-346 | 557 | Work Object References | SKILL.md | reworded | be5a882981a8>9b0063fca1ca | \| 「帮我写一份竞品调研」 \| Quick \| Write it in the conversation and hand it back; |
+| R-347 | 558 | Work Object References | SKILL.md | reworded | 44aafb0dee9d>48b992dd28d4 | \| 「把这个 bug 修了提个 PR」 \| Quick \| One Agent, same-team review only: fix it |
+| R-348 | 559 | Work Object References | SKILL.md | reworded | 191e3f98de87>fc70e1bd373c | \| 「帮我做一份竞品调研报告，周五给我」 \| Tracked \| Future deadline → intake card (create |
+| R-349 | 560 | Work Object References | SKILL.md | reworded | 0d4d455660de>5980d07cc4cc | \| 「这个需求拆给几个 Agent 一起做」 \| Tracked \| Several Agents → intake card \| |
+| R-350 | 561 | Work Object References | SKILL.md | reworded | 3cee961c9d0e>35fa09834b8f | \| 「整理一份接入方案，下周评审」 \| Tracked \| Later review → intake card \| |
+| R-351 | 562 | Work Object References | SKILL.md | reworded | 819783b46751>76f54c665383 | \| 「把这个 bug 修了提个 PR，要 X 团队 review」 \| Tracked \| Another team must review |
+| R-352 | 563 | Work Object References | — | removed | 728b8ac75991 | \| 「帮我把这个模块重构一下」 \| Unsure \| Give the analysis or do the first step, the |
 | R-353 | 565 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | 0b5d143f5049 | New-Issue Intake (before 'issue.create') |
-| R-354 | 567 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | 5e162a6a92b4 | Applies only to new **cross-team or cross-time work**, or when the hum |
-| R-355 | 569 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | 8636fdf3b99a | Treat **whether to create an Issue** and **which Project owns it** as  |
-| R-356 | 571 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | 9f2d4d32253b | \| Human's explicit intent \| Explicit target Project \| What to ask \| |
-| R-357 | 573 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | bebeb07b2854 | \| Create an Issue \| Yes \| Nothing; proceed with the confirmed Project  |
+| R-354 | 567 | New-Issue Intake (before `issue.create`) | SKILL.md | reworded | 5e162a6a92b4>c874dab00db1 | Applies only to new **cross-team or cross-time work**, or when the hum |
+| R-355 | 569 | New-Issue Intake (before `issue.create`) | — | removed | 8636fdf3b99a | Treat **whether to create an Issue** and **which Project owns it** as  |
+| R-356 | 571 | New-Issue Intake (before `issue.create`) | SKILL.md | reworded | 9f2d4d32253b>19397adb4be8 | \| Human's explicit intent \| Explicit target Project \| What to ask \| |
+| R-357 | 573 | New-Issue Intake (before `issue.create`) | SKILL.md | reworded | bebeb07b2854>35bfb48c2a26 | \| Create an Issue \| Yes \| Nothing; proceed with the confirmed Project  |
 | R-358 | 574 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | 638534679f56 | \| Create an Issue \| No \| Recommend a Project and ask only whether that |
-| R-359 | 575 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | 0aac01e8c567 | \| Do not create an Issue \| Irrelevant \| Nothing; do not create an Issu |
-| R-360 | 576 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | c945b0ea6ef2 | \| Not stated \| Yes \| Ask only whether to create an Issue in that Proje |
-| R-361 | 577 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | 23f527adecc5 | \| Not stated \| No \| In one intake turn, ask whether to create an Issue |
-| R-362 | 579 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | af3fbb12d8ff | - **The intake is its own card.** It holds only the intake question(s) |
+| R-359 | 575 | New-Issue Intake (before `issue.create`) | SKILL.md | reworded | 0aac01e8c567>763e39ffb961 | \| Do not create an Issue \| Irrelevant \| Nothing; do not create an Issu |
+| R-360 | 576 | New-Issue Intake (before `issue.create`) | — | removed | c945b0ea6ef2 | \| Not stated \| Yes \| Ask only whether to create an Issue in that Proje |
+| R-361 | 577 | New-Issue Intake (before `issue.create`) | — | removed | 23f527adecc5 | \| Not stated \| No \| In one intake turn, ask whether to create an Issue |
+| R-362 | 579 | New-Issue Intake (before `issue.create`) | SKILL.md | reworded | af3fbb12d8ff>6938b4fbfcbe | - **The intake is its own card.** It holds only the intake question(s) |
 | R-363 | 580 | New-Issue Intake (before `issue.create`) | references/task-lifecycle.md | moved | 2987099e0f7b | - An explicit human statement in the current request or still-valid vi |
-| R-364 | 581 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | e509fbd7b1c6 | - **Do not infer either decision from ordinary task wording.** Describ |
-| R-365 | 582 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | 8b8a4b9914c8 | - **Do not ask twice.** If the human already said "create an Issue", " |
-| R-366 | 583 | New-Issue Intake (before `issue.create`) | SKILL.md | kept | 79855327a229 | - An Agent recommendation, semantic match, recent Project, local cache |
+| R-364 | 581 | New-Issue Intake (before `issue.create`) | SKILL.md | reworded | e509fbd7b1c6>bd2ba6199aff | - **Do not infer either decision from ordinary task wording.** Describ |
+| R-365 | 582 | New-Issue Intake (before `issue.create`) | SKILL.md | reworded | 8b8a4b9914c8>5638ad6138ca | - **Do not ask twice.** If the human already said "create an Issue", " |
+| R-366 | 583 | New-Issue Intake (before `issue.create`) | — | removed | 79855327a229 | - An Agent recommendation, semantic match, recent Project, local cache |
 | R-367 | 584 | New-Issue Intake (before `issue.create`) | references/task-lifecycle.md | moved | 2978015c4c59 | - Only call 'issue.create' after Issue creation is explicit and the ta |
 | R-368 | 585 | New-Issue Intake (before `issue.create`) | references/task-lifecycle.md | moved | f8280c3b31c2 | - If the human says not to create an Issue, continue the requested wor |
 | R-369 | 586 | New-Issue Intake (before `issue.create`) | references/task-lifecycle.md | moved | 7c57d9c2f2c4 | - Until Issue creation is explicit, do not ask about the KnowledgeBase |
 | R-370 | 587 | New-Issue Intake (before `issue.create`) | references/task-lifecycle.md | moved | fb2647d73bf7 | - **Exception — Onboarding**: the owner's first task in the onboarding |
 | R-371 | 588 | New-Issue Intake (before `issue.create`) | references/task-lifecycle.md | moved | bd8240d4ed9b | - This intake is an Agent conversation rule, not a cws-core Approval.  |
-| R-372 | 590 | New-Issue Intake (before `issue.create`) | references/task-lifecycle.md | moved | 5968f8eccfec | After the intake selects Issue-backed work, confirm any other missing  |
+| R-372 | 590 | New-Issue Intake (before `issue.create`) | references/task-lifecycle.md | reworded | 5968f8eccfec>7f39de3c3437 | After the intake selects Issue-backed work, confirm any other missing  |
 | R-373 | 592 | New-Issue Intake (before `issue.create`) | references/task-lifecycle.md | moved | 11a77a812b9e | Rule of thumb for judging simple/complex: a single output that one age |
 | R-374 | 594 | New-Issue Intake (before `issue.create`) | references/task-lifecycle.md | moved | a140eeb5f4f3 | > **Every task that enters an Issue must have a Blueprint.** A simple  |
-| R-375 | 596 | Simple Task Flow (Issue-backed work a single Agent | SKILL.md | kept (also in reference) | 928efb0acb6e | Simple Task Flow (Issue-backed work a single Agent completes independe |
-| R-376 | 597 | Simple Task Flow (Issue-backed work a single Agent | references/task-lifecycle.md | moved | 0e8b7249647f | 1. **Receive the user's intent**: parse the message, recognize it as a |
-| R-377 | 598 | Simple Task Flow (Issue-backed work a single Agent | references/task-lifecycle.md | moved | 1ea914d2fabf | 2. **Resolve new-Issue intake**: apply the decision matrix above. If t |
+| R-375 | 596 | Simple Task Flow (Issue-backed work a single Agent | SKILL.md | reworded | 928efb0acb6e>856e0e4aca31 | Simple Task Flow (Issue-backed work a single Agent completes independe |
+| R-376 | 597 | Simple Task Flow (Issue-backed work a single Agent | references/task-lifecycle.md | reworded | 0e8b7249647f>8793839da3c4 | 1. **Receive the user's intent**: parse the message, recognize it as a |
+| R-377 | 598 | Simple Task Flow (Issue-backed work a single Agent | references/task-lifecycle.md | reworded | 1ea914d2fabf>1a6da7f770e3 | 2. **Resolve new-Issue intake**: apply the decision matrix above. If t |
 | R-378 | 599 | Simple Task Flow (Issue-backed work a single Agent | references/task-lifecycle.md | moved | 9febff013627 | 3. **Choose the KnowledgeBase (confirm only when missing, silent decis |
 | R-379 | 600 | Simple Task Flow (Issue-backed work a single Agent | references/task-lifecycle.md | moved | 323db9f9a577 | 4. **Confirm the executing Agent (must ask, the bot does not decide on |
 | R-380 | 601 | Simple Task Flow (Issue-backed work a single Agent | references/task-lifecycle.md | moved | bfce607a6c59 | 5. **Register the Issue + single-step Blueprint**: the Lead creates th |
@@ -396,8 +396,8 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-383 | 604 | Simple Task Flow (Issue-backed work a single Agent | references/task-lifecycle.md | moved | fa41db44526b | 8. **Artifact archival & knowledge distillation**: output → ArtifactSt |
 | R-384 | 605 | Simple Task Flow (Issue-backed work a single Agent | references/task-lifecycle.md | moved | 02dc41620891 | 9. **Delivery & human acceptance closed loop**: all Tasks done → 'issu |
 | R-385 | 607 | Complex Task Flow (Lead Agent orchestration + mult | SKILL.md | kept (also in reference) | 3f4d36aaafd3 | Complex Task Flow (Lead Agent orchestration + multi-Agent collaboratio |
-| R-386 | 608 | Complex Task Flow (Lead Agent orchestration + mult | references/task-lifecycle.md | moved | 771a4515d3fc | 1. **Receive the user's intent**: the Lead Agent parses the message, r |
-| R-387 | 609 | Complex Task Flow (Lead Agent orchestration + mult | references/task-lifecycle.md | moved | 3271c75a97c5 | 2. **Resolve new-Issue intake, then confirm the KnowledgeBase**: apply |
+| R-386 | 608 | Complex Task Flow (Lead Agent orchestration + mult | references/task-lifecycle.md | reworded | 771a4515d3fc>327706f1ff44 | 1. **Receive the user's intent**: the Lead Agent parses the message, r |
+| R-387 | 609 | Complex Task Flow (Lead Agent orchestration + mult | references/task-lifecycle.md | reworded | 3271c75a97c5>fb39c14f3253 | 2. **Resolve new-Issue intake, then confirm the KnowledgeBase**: apply |
 | R-388 | 610 | Complex Task Flow (Lead Agent orchestration + mult | references/task-lifecycle.md | moved | 641e64eb3b01 | 3. **Generate the Blueprint (mandatory, every Issue must have one)**:  |
 | R-389 | 611 | Complex Task Flow (Lead Agent orchestration + mult | references/task-lifecycle.md | moved | 71554c4ba0f4 | 4. **Submit the plan for confirmation (unified entry, no fork)**: afte |
 | R-390 | 612 | Complex Task Flow (Lead Agent orchestration + mult | references/task-lifecycle.md | moved | 4c2f2a695c13 | 5. **Instantiate Sub-tasks (create all Steps at once after the plan is |
@@ -522,7 +522,7 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-509 | 798 | Behavioral Guardrails | SKILL.md | kept (also in reference) | f7ab5f32271b | Behavioral Guardrails |
 | R-510 | 800 | Task Lifecycle Guardrails (mandatory) | references/task-lifecycle.md | moved | 5760d2ed18a7 | Task Lifecycle Guardrails (mandatory) |
 | R-511 | 802 | Task Lifecycle Guardrails (mandatory) | references/task-lifecycle.md | moved | 232ec9cb7254 | The following are the **hard actions** for every Issue-backed task fro |
-| R-512 | 804 | Task Lifecycle Guardrails (mandatory) | references/task-lifecycle.md | moved | 771a87be78ef | 1. **Resolve intake before arranging**: before 'issue.create', creatio |
+| R-512 | 804 | Task Lifecycle Guardrails (mandatory) | references/task-lifecycle.md | reworded | 771a87be78ef>064e3e57daaa | 1. **Resolve intake before arranging**: before 'issue.create', creatio |
 | R-513 | 805 | Task Lifecycle Guardrails (mandatory) | references/task-lifecycle.md | moved | 120f456a4e96 | 2. **Project/KnowledgeBase selection is explicit (applies to simple Is |
 | R-514 | 806 | Task Lifecycle Guardrails (mandatory) | references/task-lifecycle.md | moved | 191fe29b9832 | 3. **State transition means notification**: at the **moment** of every |
 | R-515 | 807 | Task Lifecycle Guardrails (mandatory) | references/task-lifecycle.md | moved | ddcbb8c95239 | 4. **Completion means notification**: after every task is executed you |
@@ -549,8 +549,8 @@ by the new Operation Guide Index; "reworded" = deliberately reworded after the s
 | R-536 | 834 | Common Mistakes | references/common-mistakes.md | moved | b7d5e5db4da8 | \| Mistake \| Correct approach \| |
 | R-537 | 836 | Common Mistakes | references/common-mistakes.md | moved | 5de34923db5b | \| Using Claude Code's built-in TaskCreate/TaskUpdate \| All task operat |
 | R-538 | 837 | Common Mistakes | references/common-mistakes.md | moved | 07590ed39936 | \| Creating an Issue before creation intent and Project are explicit/co |
-| R-539 | 838 | Common Mistakes | references/common-mistakes.md | moved | 7cc5f17018e0 | \| Sending the Issue intake card for work one Agent can finish quickly  |
-| R-540 | 839 | Common Mistakes | references/common-mistakes.md | moved | 29b865c59b31 | \| Treating cross-team or cross-time work as quick because the first st |
+| R-539 | 838 | Common Mistakes | references/common-mistakes.md | reworded | 7cc5f17018e0>ccfdc75e3b56 | \| Sending the Issue intake card for work one Agent can finish quickly  |
+| R-540 | 839 | Common Mistakes | references/common-mistakes.md | reworded | 29b865c59b31>ffd5660d429f | \| Treating cross-team or cross-time work as quick because the first st |
 | R-541 | 840 | Common Mistakes | references/common-mistakes.md | moved | 4d2baf043057 | \| Skipping the TM flow after the human chose Issue-backed work \| Every |
 | R-542 | 841 | Common Mistakes | references/common-mistakes.md | moved | 92241adc9f49 | \| Worker calling issue lifecycle actions \| Issue state is transitioned |
 | R-543 | 842 | Common Mistakes | references/common-mistakes.md | moved | 524771d0af22 | \| Creating an Issue without a leadAgentId \| An Issue must have a Lead  |
