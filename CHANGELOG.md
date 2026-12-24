@@ -7,13 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.46.0] - 2026-12-25
+## [2.46.101] - 2026-12-25
 
 ### Changed
 
 - Create a Workspace Issue only when a human explicitly asks to create one or track the work. Continue other assignments in the conversation, with an optional one-line tracking offer for work that spans time or several people (#513).
 - Shorten the inbound OpenMax instruction to one line that invokes the skill. The skill defines automation routing, Issue intake and system event handling (#513).
-- Agent activity is enabled by default (#523). Set `OPENMAX_ACTIVITY=0` or `activity.enabled: false` in config.json and restart to turn it off. A recognized environment value takes priority. Multi-session hosts without `groups.read` show status only and notify the owner only when activity was explicitly enabled. A status-only run caused solely by a missing `groups.read` grant can still report complete skill usage.
+- Agent activity remains off by default in this fork; explicitly set `OPENMAX_ACTIVITY` or `activity.enabled` to enable it. Official #525 status-only and skill-usage fixes are retained.
 
 ## [2.45.0] - 2026-12-23
 
