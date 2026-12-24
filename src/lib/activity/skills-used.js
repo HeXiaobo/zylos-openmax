@@ -51,9 +51,9 @@
  *     CronCreate, Workflow, SendMessage): the turn that ends is not the end
  *     of the work. The wake-up turns of background Bash / subagent calls are
  *     read afterwards and may make the record complete (OPENM-1734);
- *   - the activity run of the message is status_only, or merged when the
- *     message is not a merged turn's lead (only when activity is on; nothing
- *     here depends on OPENMAX_ACTIVITY otherwise); another input in the turn
+ *   - the activity run of the message is status_only for a reason other than
+ *     a missing groups.read grant, or merged when the message is not a merged
+ *     turn's lead. Another input in the turn
  *     (merged) is waived when the whole turn, read from its start, used no
  *     skill at all (PRD v0.3.37 §6.5 ③) — never for a message merged into
  *     another message's turn (Mia 12-10);
@@ -170,7 +170,7 @@ import { RUNTIME_DIR } from '../session.js';
 import { parseClaudeRecord, CLAUDE_INTERRUPT_RE as INTERRUPT_RE } from './adapters/claude-jsonl.js';
 import { encodeProjectDir, readRuntimeName } from './collector.js';
 import { endpointSourceMessageId, messageContextFromSpillHead, readSpillHead, sourceMessageIdFromSpillHead } from './marker.js';
-import { createRunStore } from './run-store.js';
+import { createRunStore, STATUS_ONLY_ACCESS_DENIED } from './run-store.js';
 import { SOURCE_MESSAGE_ID_RE, MAX_TRACKED_LOGS, MAX_LINE_BYTES, SKILL_RE } from './constants.js';
 import { isSystemSkillDir } from './system-skills.js';
 import { MAX_PREFERRED_SKILLS } from '../skill-preference.js';
@@ -1886,7 +1886,8 @@ export function activityReasons({ runStore = createRunStore(), convId, sourceMes
     for (const id of ids) {
       const run = runStore.readRun(id);
       if (!run || String(run.source_message_id) !== sourceMessageId) continue;
-      if (run.status_only === true && !out.includes('status_only')) out.push('status_only');
+      if (run.status_only === true && run.status_only_reason !== STATUS_ONLY_ACCESS_DENIED
+        && !out.includes('status_only')) out.push('status_only');
       if (waiveMergedTurn) continue;
       if ((run.events || []).some((e) => e?.kind === 'notice' && e.code === 'merged_turn') && !out.includes('merged_turn')) out.push('merged_turn');
     }
@@ -2145,6 +2146,7 @@ const pendingCalls = (scan) => (scan.bg_calls || []).filter((id) => !(scan.bg_do
  * After the first report: whether the turn is followed — a v3 registration
  * with a selection, whose only reasons are its background calls (and a
  * synchronous subagent, judged at the end), all of which can wake the Agent.
+ * A missing groups.read grant alone does not block the follow-up.
  */
 export function followable(reg, { runStore } = {}) {
   try {

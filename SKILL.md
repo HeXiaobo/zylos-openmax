@@ -1,6 +1,6 @@
 ---
 name: openmax
-version: 2.45.101
+version: 2.46.0
 description: >-
   OpenMax Task Agent (Guided Autonomy) for OpenMax Workspace work.
   For any user message received via openmax, you MUST load and follow this skill before handling it.

@@ -4,22 +4,50 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  createActivity, resolveActivityEnabled, resolveContinuationHoldMs, shouldRegisterRun, replyConversationOf, ACTIVITY_TASKS,
+  createActivity, resolveActivityEnabled, resolveActivitySetting, resolveContinuationHoldMs, shouldRegisterRun, replyConversationOf, ACTIVITY_TASKS,
 } from './index.js';
 import TaskRegistry from '../task-registry.js';
 
-test('feature flag: off by default; env wins over config', () => {
-  assert.equal(resolveActivityEnabled({ env: {}, config: {} }), false);
-  assert.equal(resolveActivityEnabled({ env: {}, config: { activity: {} } }), false);
-  assert.equal(resolveActivityEnabled({ env: {}, config: { activity: { enabled: true } } }), true);
-  assert.equal(resolveActivityEnabled({ env: {}, config: { activity: { enabled: 'yes' } } }), false);
-  for (const v of ['0', 'false', 'OFF', 'no']) {
-    assert.equal(resolveActivityEnabled({ env: { OPENMAX_ACTIVITY: v }, config: { activity: { enabled: true } } }), false, v);
+test('activity defaults to on, with explicit choices from env before config', () => {
+  const cases = [
+    [undefined, undefined, 'default'],
+    [{}, undefined, 'default'],
+    [{ activity: {} }, undefined, 'default'],
+    [{ activity: { enabled: false } }, ' ON ', 'explicit'],
+    [{ activity: { enabled: true } }, ' NO ', 'off'],
+    [{ activity: { enabled: false } }, 'maybe', 'off'],
+    [{ activity: { enabled: true } }, '', 'explicit'],
+  ];
+  for (const value of [true, 1, ' yes ', 'ON', 'true', '1']) {
+    cases.push([{ activity: { enabled: value } }, undefined, 'explicit']);
   }
-  for (const v of ['1', 'true', 'on', 'YES']) {
-    assert.equal(resolveActivityEnabled({ env: { OPENMAX_ACTIVITY: v }, config: {} }), true, v);
+  for (const value of [false, 0, ' OFF ', 'No', 'false', '0']) {
+    cases.push([{ activity: { enabled: value } }, undefined, 'off']);
   }
-  assert.equal(resolveActivityEnabled({ env: { OPENMAX_ACTIVITY: 'maybe' }, config: {} }), false);
+  for (const value of [null, '', 'invalid', 2, -1, 0.5, [0], [1], {}]) {
+    cases.push([{ activity: { enabled: value } }, undefined, 'default']);
+  }
+  for (const value of ['1', 'true', 'on', 'YES']) cases.push([{}, value, 'explicit']);
+  for (const value of ['0', 'false', 'OFF', 'no']) cases.push([{}, value, 'off']);
+  for (const [config, value, setting] of cases) {
+    const label = JSON.stringify({ config, value });
+    const options = { config, env: { OPENMAX_ACTIVITY: value } };
+    assert.equal(resolveActivitySetting(options), setting, label);
+    assert.equal(resolveActivityEnabled(options), setting !== 'off', label);
+  }
+});
+
+test('a missing activity setting registers a run and returns its marker', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-act-default-'));
+  const a = createActivity({ config: {}, env: {}, runsDir: dir, homeDir: dir, zylosDir: dir });
+  t.after(() => {
+    a.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const { runId, marker } = a.registerRun({ orgId: 'o', conversationId: 'c', endpoint: 'c', sourceMessageId: '42' });
+  assert.equal(a.enabled, true);
+  assert.equal(marker.trim(), `[OM-RUN ${runId}]`);
+  assert.equal(a.store.readRun(runId).source_message_id, '42');
 });
 
 test('OPENM-1545: continuation hold — 60 s by default; activity.continuation_hold_seconds overrides it, clamped to 0 … 600 s', () => {
@@ -40,7 +68,7 @@ test('OPENM-1545: continuation hold — 60 s by default; activity.continuation_h
 test('disabled: an inert stub — no run, no marker, no files, no stats line', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-act-off-'));
   const runsDir = path.join(dir, 'runs');
-  const a = createActivity({ config: {}, env: {}, runsDir });
+  const a = createActivity({ config: { activity: { enabled: false } }, env: {}, runsDir });
   assert.equal(a.enabled, false);
   assert.equal(a.registerRun({ orgId: 'o', conversationId: 'c', endpoint: 'c' }), null);
   assert.equal(a.onServerError('o', { code: 'UNKNOWN_FRAME_TYPE', message: 'agent_activity' }), false);
@@ -53,7 +81,7 @@ test('disabled: an inert stub — no run, no marker, no files, no stats line', (
 test('disabled: a run index left from an enabled period is removed so send.js stops attaching', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-act-off-'));
   fs.writeFileSync(path.join(dir, 'active.json'), '{"v":1,"by_conversation":{},"gate":{"o":"open"}}');
-  createActivity({ config: {}, env: {}, runsDir: dir });
+  createActivity({ config: {}, env: { OPENMAX_ACTIVITY: '0' }, runsDir: dir });
   assert.equal(fs.existsSync(path.join(dir, 'active.json')), false);
 });
 
@@ -193,7 +221,7 @@ test('timers: open runs recovered at boot start the hot timers', () => {
 
 test('timers: disabled registers nothing on the registry', () => {
   const tasks = new TaskRegistry();
-  const a = createActivity({ config: {}, env: {}, tasks, runsDir: fs.mkdtempSync(path.join(os.tmpdir(), 'om-act-off-')) });
+  const a = createActivity({ config: {}, env: { OPENMAX_ACTIVITY: '0' }, tasks, runsDir: fs.mkdtempSync(path.join(os.tmpdir(), 'om-act-off-')) });
   a.start();
   a.registerRun({ orgId: 'o', conversationId: 'c', endpoint: 'c' });
   assert.deepEqual(tasks.list(), []);

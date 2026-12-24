@@ -10,6 +10,8 @@ import {
 } from './skills-used.js';
 import { encodeProjectDir } from './collector.js';
 import { createRunStore } from './run-store.js';
+import { createActivity } from './index.js';
+import { createGroupEventsReader } from './group-events.js';
 
 // OPENM-1734 (wsb#988, PRD v0.3.37 §6.5 ③ ④): a turn that started background
 // work is first reported incomplete (「已指定」); once every background call it
@@ -185,6 +187,90 @@ test('taskNotifications: the tool-use id, task-id and status of every notificati
   assert.equal(taskNotifications(`${note(BG_A)}\n${inbound(S2)}`), null, 'a notification merged with a message is not a pure wake-up');
   assert.equal(taskNotifications(''), null);
   assert.equal(taskNotifications(undefined), null);
+});
+
+// The group-events reader sees an HTTP denial from the fake Dashboard and the
+// normal activity path writes the run and its active index on disk.
+async function registerDeniedActivity(host, config) {
+  const readGroupEvents = createGroupEventsReader({
+    dashboard: {
+      get: async () => ({ status: 403, json: async () => ({ error: { code: 'API_NOT_ALLOWED' } }) }),
+    },
+  });
+  const activity = createActivity({
+    ...deps(host), config, env: {}, runsDir: host.runsDir, now: () => clock,
+    stepSource: 'events', readGroupEvents, warn: () => {},
+  });
+  try {
+    const { runId } = activity.registerRun({
+      orgId: ORG, conversationId: CONV, sourceMessageId: S, endpoint: CONV,
+    });
+    activity.confirmRun(runId, { ok: true, id: 22, sessionGroup: 'openmax:dm-test' });
+    await activity.attribution.idle();
+    const saved = runStore(host).readRun(runId);
+    assert.equal(saved.status_only, true);
+    assert.equal(saved.status_only_reason, 'access_denied');
+    return saved;
+  } finally {
+    activity.stop();
+  }
+}
+
+test('a real missing-grant downgrade preserves skill usage from a completed Claude turn', async () => {
+  for (const config of [{}, { activity: { enabled: true } }]) {
+    const host = makeHost();
+    const saved = await registerDeniedActivity(host, config);
+    const { reg, out } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), sendRec(), turnEnd()], { selected: [] });
+    assert.deepEqual(out, { complete: true, skillIds: [PICK], reasons: [] });
+
+    const store = runStore(host);
+    const result = () => finalizeScan(reg, { runStore: store });
+    for (const reason of [undefined, 'gap', 'not_found', 'unknown_shape', 'no_session_group', 'forbidden']) {
+      store.writeRun({ ...saved, status_only_reason: reason });
+      assert.deepEqual(result(), { complete: false, skillIds: [], reasons: ['status_only'] }, String(reason));
+    }
+    store.writeRun(saved);
+    const active = store.readActive();
+    const other = 'r_00001734';
+    store.writeRun({ run_id: other, source_message_id: S2, status_only: true, status_only_reason: 'gap' });
+    store.writeActive({ ...active, by_conversation: { [CONV]: [saved.run_id, other] } });
+    assert.deepEqual(result(), out, 'another message has no effect');
+    store.writeRun({ ...store.readRun(other), source_message_id: S });
+    for (const runs of [[saved.run_id, other], [other, saved.run_id]]) {
+      store.writeActive({ ...active, by_conversation: { [CONV]: runs } });
+      assert.deepEqual(result(), { complete: false, skillIds: [], reasons: ['status_only'] });
+    }
+
+    store.writeActive(active);
+    store.writeRun({ ...saved, events: [{ kind: 'notice', code: 'merged_turn' }] });
+    assert.deepEqual(result(), { complete: false, skillIds: [], reasons: ['merged_turn'] });
+    store.writeRun(saved);
+    const interrupted = { ...reg, scan: { ...reg.scan, reasons: ['interrupted'] } };
+    assert.deepEqual(finalizeScan(interrupted, { runStore: store }), {
+      complete: false, skillIds: [], reasons: ['interrupted'],
+    });
+  }
+});
+
+test('background skill usage can be completed after a missing grant, but a gap blocks follow-up', async () => {
+  for (const reason of ['access_denied', 'gap']) {
+    const host = makeHost();
+    const saved = await registerDeniedActivity(host, {});
+    const store = runStore(host);
+    if (reason === 'gap') store.writeRun({ ...saved, status_only_reason: 'gap' });
+    const records = [userRec(inbound()), sendRec(), bgAgent(BG_A), turnEnd()];
+    const { reg, out } = firstTurn(host, records);
+    const canFollow = reason === 'access_denied';
+    assert.deepEqual(out, {
+      complete: false, skillIds: [], reasons: canFollow ? ['deferred_work'] : ['deferred_work', 'status_only'],
+    });
+    assert.equal(followable(reg, { runStore: store }), canFollow);
+    if (canFollow) {
+      follow(host, reg);
+      appendLog(host, [idleWake(BG_A), skillRec('行程方案规划'), sendRec(), turnEnd()]);
+      assert.deepEqual(tickFollow(host).follow.result, { complete: true, skillIds: [PICK] });
+    }
+  }
 });
 
 // --- the main path -----------------------------------------------------------
