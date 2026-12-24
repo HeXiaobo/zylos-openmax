@@ -23,6 +23,17 @@ import { RUNTIME_DIR } from '../session.js';
 // must never read or claim the host's live runs).
 export const DEFAULT_RUNS_DIR = process.env.OPENMAX_RUNS_DIR || path.join(RUNTIME_DIR, 'runs');
 const RUN_FILE_RE = /^(r_[0-9a-f]{8})\.json$/;
+export const STATUS_ONLY_ACCESS_DENIED = 'access_denied';
+
+/** Mark a run status-only. A missing grant cannot erase an earlier degradation. */
+export function markStatusOnly(run, reason) {
+  if (run.status_only && (reason === STATUS_ONLY_ACCESS_DENIED || run.status_only_reason === reason)) {
+    return false;
+  }
+  run.status_only = true;
+  run.status_only_reason = reason;
+  return true;
+}
 
 function atomicWrite(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });

@@ -71,6 +71,7 @@ import { classifyTool } from './classify.js';
 import { isVisibleTool, thinkingBody } from './present.js';
 import { displayLine } from './detail.js';
 import { EVENTS_PAGE_LIMIT } from './group-events.js';
+import { markStatusOnly, STATUS_ONLY_ACCESS_DENIED } from './run-store.js';
 import {
   NO_REPLY_GRACE_MS, ACTIVE_IDLE_TIMEOUT_MS, QUEUED_NO_START_TIMEOUT_MS, REPLY_REF_WINDOW_MS,
   MAX_CONTINUATIONS_PER_TURN, CONTINUATION_HOLD_MS, OBJECT_LIMIT,
@@ -379,7 +380,7 @@ export function createSessionEvents({
     run._group = G.name;
     run._anchor = parent._anchor;
     run._typed = parent._typed;
-    if (parent.status_only) run.status_only = true;
+    if (parent.status_only) markStatusOnly(run, parent.status_only_reason);
     runs.set(run.run_id, run);
     enterTurn(G, run, at, parent._startKey);
     if (continuationHoldMs > 0) emitter.hold(run, now() + continuationHoldMs);
@@ -597,19 +598,17 @@ export function createSessionEvents({
     G.failures += 1;
     G.nextReadAt = now() + Math.min(SESSION_EVENTS_POLL_MS * 2 ** (G.failures - 1), SESSION_EVENTS_RETRY_MAX_MS);
     const sticky = !passing(res);
+    const accessDenied = res.status === 403 && res.code === 'API_NOT_ALLOWED';
     for (const run of groupRuns(G)) {
       if (!isOpen(run)) continue;
-      if (sticky && !run.status_only) {
-        run.status_only = true;
-        persist(run);
-      }
+      if (sticky && markStatusOnly(run, accessDenied ? STATUS_ONLY_ACCESS_DENIED : res.reason)) persist(run);
       // The no-start timer cannot tell a run that waits from one not read.
       if (!run._anchor) run._blind = true;
     }
     count('session_events_errors', res.reason);
     // Only Core's "not granted" refusal asks the owner for the grant (a group
     // of another channel, CROSS_CHANNEL_FORBIDDEN, is not fixed by it).
-    if (res.status === 403 && res.code === 'API_NOT_ALLOWED' && !deniedReported) {
+    if (accessDenied && !deniedReported) {
       deniedReported = true;
       try { onAccessDenied(); } catch {}
     }
@@ -795,10 +794,7 @@ export function createSessionEvents({
       // steps could go to the wrong run, so the group's runs show status only.
       stats.session_events_gaps = (stats.session_events_gaps || 0) + 1;
       for (const run of groupRuns(G)) {
-        if (isOpen(run) && !run.status_only) {
-          run.status_only = true;
-          persist(run);
-        }
+        if (isOpen(run) && markStatusOnly(run, 'gap')) persist(run);
       }
       throttle.warn('session_events_gap', `session group ${G.name}: more rows than a re-read covers; its runs show status only`);
     }
@@ -856,7 +852,7 @@ export function createSessionEvents({
      */
     bindRun(run, group) {
       if (typeof group !== 'string' || !group || /[\u0000-\u001f]/.test(group)) {
-        run.status_only = true;
+        markStatusOnly(run, 'no_session_group');
         run._blind = true;
         throttle.warn('session_events_no_group', `run ${run.run_id}: no session group in the C4 answer; status only`);
         return;

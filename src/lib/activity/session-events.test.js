@@ -24,6 +24,7 @@ const ORG = 'org-1';
 const GA = 'openmax:group-aaaa:topic-1111';     // this message's session group
 const GB = 'openmax:group-bbbb';                // another session on the same host
 const CONV = '019f0000-aaaa-7bbb-8ccc-00000000000a';
+const NO_GRANT = { ok: false, reason: 'forbidden', status: 403, code: 'API_NOT_ALLOWED' };
 
 // Core 1.1.x plain view: labelled types + transcript tools + commentary turn boundaries.
 const PLAIN_TYPES = new Set([
@@ -123,7 +124,7 @@ function fakeCore(clock) {
   };
 }
 
-function setup({ activityConfig = {}, onGroupsReadDenied } = {}) {
+function setup({ activityConfig = { enabled: true }, env = {}, onGroupsReadDenied } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'om-se-'));
   const runsDir = path.join(home, 'runs');
   let t = Date.now();
@@ -132,7 +133,7 @@ function setup({ activityConfig = {}, onGroupsReadDenied } = {}) {
   const sent = [];
   const warns = [];
   const a = createActivity({
-    config: { activity: { enabled: true, ...activityConfig } }, env: {}, now: clock.now, runsDir, homeDir: home, zylosDir: home,
+    config: { activity: activityConfig }, env, now: clock.now, runsDir, homeDir: home, zylosDir: home,
     stepSource: 'events', readGroupEvents: core.read, warn: (...x) => warns.push(x.join(' ')), onGroupsReadDenied,
   });
   a.bindOrgWs(ORG, { lastSentType: null, lastSentAt: 0, trySend(f) { sent.push(JSON.parse(JSON.stringify(f))); return true; } });
@@ -748,7 +749,8 @@ test('fail closed: a C4 answer without a session group → status only, nothing 
   const reg = h.a.registerRun({ orgId: ORG, conversationId: CONV, endpoint: CONV });
   h.a.confirmRun(reg.runId, '{"ok":true,"id":5}\n');
   await h.poll();
-  assert.equal(h.a.attribution.getRun(reg.runId).status_only, true);
+  assert.equal(h.store.readRun(reg.runId).status_only, true);
+  assert.equal(h.store.readRun(reg.runId).status_only_reason, 'no_session_group');
   assert.equal(h.core.reads.length, 0);
 });
 
@@ -838,17 +840,39 @@ test('classifyEventTool: Core\'s tool detail gives the log path\'s categories, t
   assert.equal(classifyEventTool({ metadata: { tool_name: 'apply_patch' }, activity: { label: { key: 'edit', arg: 'src/a/b.js' } } }).object, 'b.js');
 });
 
-test('no groups.read grant (403 API_NOT_ALLOWED): the owner-notice hook is called once per process; other failures never call it', async () => {
-  let denied = 0;
-  const h = setup({ onGroupsReadDenied: () => { denied += 1; } });
-  h.core.fail({ ok: false, reason: 'forbidden', status: 403, code: 'API_NOT_ALLOWED' });
-  h.newRun(GA, CONV, '1');
-  h.newRun(GB, CONV, '2');
-  await h.poll();
-  h.clock.advance(60_000);
-  await h.poll();
-  assert.equal(denied, 1, 'two groups, several refused reads: one call');
+test('no groups.read grant: only explicit activity notifies, once even across groups and retries', async () => {
+  for (const [activityConfig, env, expected] of [
+    [{ enabled: true }, {}, 1],
+    [{}, { OPENMAX_ACTIVITY: 'on' }, 1],
+  ]) {
+    let denied = 0;
+    const h = setup({ activityConfig, env, onGroupsReadDenied: () => { denied += 1; } });
+    h.core.fail(NO_GRANT);
+    const runs = [h.newRun(GA, CONV, '1'), h.newRun(GB, CONV, '2')];
+    await h.poll();
+    const reads = h.core.reads.length;
+    h.clock.advance(SESSION_EVENTS_POLL_MS * 4);
+    await h.poll();
+    assert.ok(h.core.reads.length > reads, 'retried the failed reads');
+    assert.equal(denied, expected);
+    assert.match(h.a.statsLine(), /group_read_errors=\{forbidden:[1-9]\d*\}/);
+    for (const { runId } of runs) {
+      const saved = h.store.readRun(runId);
+      assert.equal(saved.status_only, true);
+      assert.equal(saved.status_only_reason, 'access_denied');
+      h.replied(runId);
+    }
+    await h.poll();
+    for (const { runId } of runs) {
+      const frames = h.sent.filter((f) => f.payload.run_id === runId);
+      assert.ok(frames.some((f) => f.payload.state === 'queued'), 'queued frame');
+      assert.equal(frames.at(-1).payload.state, 'done');
+      assert.ok(frames.every((f) => !f.payload.events?.length), 'status frames have no steps');
+    }
+  }
+});
 
+test('read failures other than 403 API_NOT_ALLOWED never notify or get the exemption', async () => {
   for (const res of [
     { ok: false, reason: 'forbidden', status: 403, code: 'CROSS_CHANNEL_FORBIDDEN' },
     { ok: false, reason: 'forbidden', status: 403 },
@@ -861,9 +885,14 @@ test('no groups.read grant (403 API_NOT_ALLOWED): the owner-notice hook is calle
     let calls = 0;
     const o = setup({ onGroupsReadDenied: () => { calls += 1; } });
     o.core.fail(res);
-    o.newRun();
+    const { runId } = o.newRun();
     await o.poll();
     assert.equal(calls, 0, JSON.stringify(res));
+    if (res.status !== 500) {
+      const saved = o.store.readRun(runId);
+      assert.equal(saved.status_only, true);
+      assert.equal(saved.status_only_reason, res.reason);
+    }
   }
 });
 
@@ -1004,6 +1033,62 @@ test('a re-read after an invalidated cursor covers a backlog of up to 4 full pag
       const back = core.reads.filter((r) => r.direction === 'before' && r.level === 'plain');
       assert.ok(back.length >= 1 && back.length <= 4, label);
     }
+  }
+});
+
+test('a Core event gap overrides a missing grant in either order and stays on disk', async () => {
+  for (const grantFirst of [true, false]) {
+    const h = setup();
+    const { runId, c4Id } = h.newRun();
+    h.core.prompt(GA);
+    h.core.deliver(GA, c4Id);
+    h.core.tool(GA, 'a1', 'Before gap');
+    await h.poll();
+    await h.poll();
+
+    async function deny() {
+      h.core.fail(NO_GRANT);
+      await h.poll();
+      h.core.heal();
+    }
+
+    if (grantFirst) {
+      await deny();
+      assert.equal(h.store.readRun(runId).status_only_reason, 'access_denied');
+    }
+    h.core.restartDashboard();
+    for (let i = 0; i < 700; i++) h.core.text(GA, `Thinking ${i}`);
+    await h.poll();
+    assert.equal(h.store.readRun(runId).status_only_reason, 'gap');
+    if (!grantFirst) await deny();
+    assert.equal(h.store.readRun(runId).status_only_reason, 'gap');
+  }
+});
+
+test('a continuation inherits and persists the parent run’s status-only reason', async () => {
+  for (const [failure, expected] of [
+    [NO_GRANT, 'access_denied'],
+    [{ ok: false, reason: 'not_found', status: 404 }, 'not_found'],
+  ]) {
+    const h = setup();
+    const { runId, c4Id } = h.newRun();
+    h.core.prompt(GA);
+    h.core.deliver(GA, c4Id);
+    h.core.tool(GA, 'a1', 'Before reply');
+    await h.poll();
+    await h.poll();
+    h.core.fail(failure);
+    await h.poll();
+    assert.equal(h.store.readRun(runId).status_only_reason, expected);
+    h.core.heal();
+    h.replied(runId);
+    h.core.tool(GA, 'a2', 'After reply');
+    await h.poll();
+    const cont = [...h.a.attribution.runs.values()].find((run) => run.continues === runId);
+    assert.ok(cont, 'created a continuation');
+    const saved = h.store.readRun(cont.run_id);
+    assert.equal(saved.status_only, true);
+    assert.equal(saved.status_only_reason, expected);
   }
 });
 

@@ -130,6 +130,7 @@
  */
 
 import { classifyTool } from './classify.js';
+import { markStatusOnly } from './run-store.js';
 import { isVisibleTool, thinkingBody } from './present.js';
 import { startDetail, endDetail } from './tool-detail.js';
 import { normalizeDetail } from './detail.js';
@@ -347,7 +348,7 @@ export function createAttribution({
       const at = Number.isFinite(Number(t)) ? Number(t) : now();
       run.exec_started_at = Math.min(Math.max(at, run.created_at || 0), Math.max(now(), run.created_at || 0));
     }
-    if (degraded) run.status_only = true;
+    if (degraded) markStatusOnly(run, 'attribution_degraded');
     touch(run, t);
     emitter.setState(run, 'thinking');
     persist(run);
@@ -1048,7 +1049,9 @@ export function createAttribution({
     /** Collector fell back to status-only: no process events for any run. */
     degradeAll() {
       degraded = true;
-      for (const r of runs.values()) if (isOpen(r)) r.status_only = true;
+      for (const run of runs.values()) {
+        if (isOpen(run) && markStatusOnly(run, 'attribution_degraded')) persist(run);
+      }
     },
     recover() {
       degraded = false;
@@ -1058,7 +1061,9 @@ export function createAttribution({
     /** A record of unknown shape inside the current turn: its runs go status-only. */
     noteUnknownShape() {
       if (!turn) return;
-      for (const r of turn.owners) if (isOpen(r)) r.status_only = true;
+      for (const run of turn.owners) {
+        if (isOpen(run) && markStatusOnly(run, 'unknown_shape')) persist(run);
+      }
     },
 
     /** Signal ② from send.js: the claim file for this run exists. */
