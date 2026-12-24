@@ -121,6 +121,15 @@ reporting after an explicit health failure. An explicitly absent single session
 does not fail open. Multi mode needs no session belonging to the current launch. No new
 configuration, watcher, cache or persistent state is added.
 
+## Agent activity reporting
+
+Agent activity reporting is off by default in this fork. Set
+`"activity": {"enabled": true}` in `config.json` or set
+`OPENMAX_ACTIVITY=1|true|on|yes` to enable it. A recognized
+`OPENMAX_ACTIVITY` value takes priority over config; explicit off values are
+`0|false|off|no`. Missing or unrecognized values leave reporting disabled.
+The setting requires a restart.
+
 ## Skill-usage reporting
 
 **Off by default in this fork.** Set `"skillUsage": {"enabled": true}` in

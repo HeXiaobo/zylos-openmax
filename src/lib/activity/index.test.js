@@ -8,7 +8,7 @@ import {
 } from './index.js';
 import TaskRegistry from '../task-registry.js';
 
-test('activity defaults to on, with explicit choices from env before config', () => {
+test('activity defaults to off, with explicit choices from env before config', () => {
   const cases = [
     [undefined, undefined, 'default'],
     [{}, undefined, 'default'],
@@ -33,7 +33,7 @@ test('activity defaults to on, with explicit choices from env before config', ()
     const label = JSON.stringify({ config, value });
     const options = { config, env: { OPENMAX_ACTIVITY: value } };
     assert.equal(resolveActivitySetting(options), setting, label);
-    assert.equal(resolveActivityEnabled(options), setting !== 'off', label);
+    assert.equal(resolveActivityEnabled(options), setting === 'explicit', label);
   }
 });
 

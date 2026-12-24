@@ -2,9 +2,10 @@
  * Agent execution-process visibility (agent_activity) — the only surface
  * comm-bridge uses.
  *
- * On by default. Set OPENMAX_ACTIVITY=0|false|off|no or `activity.enabled: false`
- * in config.json to disable it. A recognized env value takes priority over
- * config. Disabled means no [OM-RUN …] marker, collector, frames or run files,
+ * Off by default in this fork. Enable with OPENMAX_ACTIVITY=1|true|on|yes
+ * or `activity.enabled: true` in config.json. A recognized env value takes
+ * priority over config; explicit off values disable it. With no recognized
+ * enablement, no [OM-RUN …] marker, collector, frames or run files are used,
  * so send.js attaches no run metadata. A change needs a restart.
  *
  * Data flow: comm-bridge registers a run per inbound message that should show
@@ -101,7 +102,7 @@ export function resolveActivitySetting({ env = process.env, config } = {}) {
 }
 
 export function resolveActivityEnabled(options) {
-  return resolveActivitySetting(options) !== 'off';
+  return resolveActivitySetting(options) === 'explicit';
 }
 
 /**
