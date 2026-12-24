@@ -277,6 +277,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sandbox channel status reports accept an empty channel list and channels without a status (#383).** Inside a component sandbox the channel liveness reporter read the Dashboard channel snapshot and dropped it when a channel status was `null` or when no channel was installed, so no liveness report went out. A `null` status now counts as offline, and an empty channel list from the Dashboard is reported with every channel offline; outside a sandbox an empty `pm2 jlist` is still treated as unknown and nothing is reported. The comment on the C4 receive timeout now states the 45 s value in use.
 - **Upgrading with the standalone `om-marketplace-client` still installed no longer holds back the built-in market setup (cws-marketplace #158).** The upgrade hook used to skip everything while the standalone client was present, including the built-in skills `expert-builder` and `skill-builder`. After the client was removed, the module's guard re-check started the module, but nothing finished the skipped setup until someone ran `node hooks/lib/market-setup.js` or upgraded openmax again; restarting `zylos-openmax` did not do it. Now the built-in skills are installed either way; only the template shard declarations and the Dashboard API key wait, recorded in `~/zylos/components/openmax/market/setup-pending.json`. The hook says the standalone client is superseded and what to remove: `zylos remove om-marketplace-client` (owner's OK) while it is installed, `pm2 delete zylos-om-marketplace-client` for a leftover pm2 process. Once it is gone, the module finishes the deferred setup when it next starts: at the supervisor's next guard re-check, within about 10 minutes, or at once after `pm2 restart zylos-openmax`. The file is removed only when both the shard declarations and the Dashboard key were set up; otherwise it stays and the next module start tries again. The standalone client is not removed automatically.
 
+## [2.40.301] - 2026-12-10
+
+### Summary
+
+- 合入上游 2.40.3 及 20 个新提交；保留 fork 的自动升级来源与标签回退、定时任务清单默认关闭、沙箱适配和既有 fork 文档改动。
+- fork 版本按上游 2.40.3 加两位序号发布为 2.40.301。
+
 ## [2.40.3] - 2026-12-09
 
 ### Summary
@@ -303,6 +310,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Computer Use: an unpair started on the device reaches Workspace (#363).** After org bootstrap the Agent reads the unpair reports the local Computer Remote kept (`GET …/unpair-reports`, paged by 50) and reports each to cws-core (`POST …/device-unpaired` with `request_id` / `device_id`) under the matching org, then acknowledges it to Remote. A Workspace without the route (404) leaves the report for a later run; a `409 COMPUTER_USE_OPERATION_SUPERSEDED` answer also acknowledges it. A Remote without the endpoint (404) or not running is skipped. Tests: `src/lib/computer-remote-connector.test.js`, `src/lib/computer-remote-unpair-startup.test.js`.
 
 - **Direct mode: a JSON POST / PUT / PATCH with no body param sends `{}`.** When an action declares `Content-Type: application/json` (any `…+json` type, any parameters) in its headers and the call has no body param (every body field optional, or none), `assembleRequest` now sends an empty JSON object instead of no body. Shopee rejects the bodyless request with HTTP 400 error_param "Invalid param type" and accepts `{}`; this was found in INT acceptance of cws-connect !297 (shopee_ams `remove_all_products_open_campaign_setting` / `edit_all_products_open_campaign_setting`, request_id e3e3e7f3620de2d2fdd5ca3fdd53be00). Blast radius (managed seed at cws-connect main 82d9acc, 24 POST actions declare a JSON Content-Type): shopee_ams edit_all / remove_all (the target), shopee_ads `list_gms_user_deleted_item`, 16 TikTok Shop / TikTok Shop Affiliate actions (signed: the signature now covers the `{}` that is sent, e.g. `approve_cancellation` always sends `{}`), and Amazon Ads `sp/list_campaigns` / `list_ad_groups` / `list_keywords` / `list_targets` / `reporting/create_report` when called with no body field. cws-connect's proxy path sends `{}` for every JSON POST / PUT / PATCH with empty params (declared header or not); direct mode does it only when the action declares a JSON Content-Type. Unchanged: actions without a declared JSON Content-Type, DELETE, `encoding` `none` / `form`, GET, and calls with body params. Tests: `src/lib/direct-exec.test.js` (JB ×3).
+
+## [2.40.202] - 2026-12-08
+
+### Changed
+
+- Release version metadata only; no runtime changes.
+
+## [2.40.201] - 2026-12-05
+
+### Summary
+
+- 合入上游 v2.40.2；保留 fork 补丁：stdin 回复契约移入 `references/reply-cards.md`、fork 升级源、定时任务清单默认关闭。
+
+### Changed
+
+- Release version metadata only; `SKILL.md`正文预算不变。
 
 ## [2.40.2] - 2026-12-04
 
@@ -350,6 +373,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Summary
 
+- **Upstream v2.40.0 merged.** Includes the upstream changes below; fork patches from v2.39.1 are retained.
 - **Tables and charts in cards (#335, #341, #343).** The Agent is taught to put GFM tables and `chart` blocks (line / bar / pie) in card bodies, with the server's limits, a total row in every table that adds up, never dropping a field on its own (wide tables are split), ratios recomputed in total rows and shares that add up to exactly 100%. A `[CARD]` without options is now a display card (`interaction_type: "display"`). Long ordinary replies are no longer cut inside a table or a fenced block. Needs the server releases that accept tables, chart blocks and display requests; until then such cards are refused by the server.
 - **HTML knowledge base pages (#332).** `kb.page_create` / `kb.page_content_write` take `format: "html"` and `bodyFile`, print the page's `read_url`, and pages can be read back to a file (`saveTo`). Needs the matching cws-core and cws-kb releases.
 - **Signed multipart uploads (#337).** `multipart_form` uploads now work on connections that require request signing (TikTok Shop product images); new client capability `request_signing_multipart`.
@@ -376,6 +400,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Table rules: recomputed ratios, shares add up to 100% (#343).** A rate or ratio column in a total or subtotal row is computed from that row's own totals (e.g. total conversions / total clicks), never added up or averaged; a bold `**—**` appears only where nothing can be computed from the table. Shares of one whole are rounded with the largest-remainder method wherever they appear (table, sentence, `fallback_text`), and a share column's total row says `**100.0%**`. Docs only.
 - **Workspace pairing reported right after device authentication (#339).** After Workspace accepts a Computer Use prepare result, the Agent watches that enrollment on the authenticated local Relay lane; when Relay signals the device authenticated, it wakes that one persisted receipt and reports the verified online device at once, instead of at the next periodic retry (up to 60 s; one INT run took about 63 s). Retry and event paths share the same receipt delivery; a failed report, a missed event or a Relay without the wait endpoint (zylos-computer-remote#13) falls back to the durable periodic retry. Tests `src/lib/computer-remote-connector.test.js`, `src/lib/connect-result-queue.test.js`.
 - **Long replies are not cut inside a table or a fenced block (#335).** `splitMessage` now breaks before a GFM table or fenced block when that break fits, so a second chunk no longer starts mid-table without its header or inside an unclosed fence; a fence closing line is kept whole on a hard cut, and ```` ```inline``` ```` is not taken for a fence. A block longer than the chunk size is still cut at a line break; a fenced block cut that way is now closed at the end of the chunk and reopened with its info string (e.g. ```` ```log ````) at the start of the next, so each chunk renders as code and the prose after the block stays out of it (before, the first chunk ended inside an open fence and the next started without one). Only a fence whose opening and closing lines fit in half a chunk is reopened this way. A table longer than the chunk size is cut at a line break as before. Test `src/lib/message.split.test.js`.
+
+## [2.39.1] - 2026-12-02
+
+### Summary
+
+- Based on official 2.39.0. This fork release is `2.39.1`; it is not the official OpenMax `2.39.1`.
+
+### Changed
+
+- Merged upstream work in PR #15 (`446a4d9`): card split-table rules and rounding guidance from #341/#343, plus automatic installation of the latest stable Computer Remote from #342.
+- Retained fork patches: fork update discovery and numeric version ordering; updates target `HeXiaobo/zylos-openmax`; scheduled-task inventory remains opt-in to avoid uploading machine-wide schedule data without an explicit deployment choice.
+
+## [2.37.101] - 2026-12-01
+
+### Changed
+
+- Set the fork version to `2.37.101`. Fork patch numbers now use `official patch × 100 + sequence` (for example, the first fork release on official `2.37.1` is `2.37.101`; the next is `2.37.102`). When upstream moves to `2.37.2`, the sequence starts at `2.37.201`. Do not use `+3ai.N`, because core version comparison can produce `NaN`.
+- Updated non-historical source and test examples from the legacy suffixed format to the numeric fork version scheme. Historical changelog entries remain unchanged.
 
 ## [2.39.0] - 2026-11-28
 
@@ -413,6 +455,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **New-shape Connections links everywhere the plugin points users there.** The `conn.auth_notice` `fallback_text` now carries a full link: for one app, straight to its「授权给Agent」dialog with this Agent preselected; for several, the Connections page. `conn.auth_notice` returns `connectors[].id` (the application_id) in addition to `name` / `slug`. SKILL.md and `references/conn-operations.md` tell the Agent to use `conn.link` (failed auth card, needs re-auth, OAuth Client Secret, new connection, rename, add action, new custom connector) instead of `core.frontend_url {path:"/connections"}` or the old `?connect=` / `?edit=` links. The card buttons themselves are still built by the web app and are unchanged.
 - **OpenMax Browser notices on multi-session zylos-core (#322, related to #313).** Session notices go through one helper (`src/lib/session-control.js`): the missing-public-URL and connection-authorized notices target `origin`, a DM-unseen reminder targets its own conversation's session group, and single-session Core keeps using `origin`. The owner-changed notice is now recorded as a no-reply message in conversation history (instead of a control) so Memory Sync sees it.
 - **Browser relay URL fallback (#322).** When Workspace has no bound domain and `AGENT_PUBLIC_BASE_URL` is unset, the Agent probes only the host's own configured HTTPS domain (zylos-core config `domain`, `https`) at `/browser-remote/ext`, without redirects or credentials; a 426 answer lets prepare use it. A browser prepare without a public URL now fails with the stable code `BROWSER_PUBLIC_URL_MISSING` and says whether the Agent session notice was queued; existing extensions show a generic prepare failure for it until the extension is updated. Concurrent notices are coalesced; a successful enqueue starts the 10-minute cooldown.
+
+### Changed — 3ai fork
+
+- **Scheduled-task inventory is opt-in, not opt-out.** Upstream starts the reporter unless `taskInventory.enabled: false`. This fork requires `taskInventory.enabled: true` (`src/comm-bridge.js` `taskInventoryEnabled`, `src/lib/config.js` `DEFAULT_CONFIG.taskInventory.enabled: false`, README, this file). Reason: the payload is the machine's **entire** user crontab plus every scheduler task's command — not only the lines this Agent wrote — and `src/lib/text-redact.js` drops credentials by shape. Its documented gaps (README "Redaction is a heuristic") include an all-digit `-u 12345:987654`, which stays as written, and credentials in prose or under flags the rules do not list; a machine whose crontab uses one of those shapes would upload it ~60 s after an upgrade that nobody chose. Flipping the default makes the data scope an explicit deployment decision. Nothing else about the reporter changes — interval, change detection, heartbeat, 404 handling and the field set stay upstream's. This is a fork patch: it reappears on the next upstream merge, keep it.
+
+## [2.37.1-3ai.3] - 2026-11-26
+
+### Summary
+
+- 3ai fork release on top of upstream openmax **2.37.1**（合入上游 `bdb3405c`，conn.link Connections 深链，OPENM-1570）。 **The fork patch set is unchanged** — no new 3ai patch and no change to OpenMax behaviour; this release exists to give the merged upstream work a fork version string. The same string `2.37.1-3ai.3` is used in `package.json`, `package-lock.json` (root and root package only — no dependency touched), `SKILL.md` frontmatter and this entry.
+
+### Changed
+
+- **Upstream `bdb3405c` is merged in** (`feat(conn): conn.link Connections page deep links`, OPENM-1570, plus `94f62ef` docs fallback for a failed app lookup). Its user-visible notes stay under `[Unreleased]` above until the next official release folds them in; this entry only records that the fork now carries them.
+- **Fork patches are unchanged.** `--beta` in the upgrade executor, `upgrade.repo` → `HeXiaobo/zylos-openmax`, `auto-upgrade.js` fork repo + `/tags` fallback + `compareSemver` all behave exactly as `2.37.1-3ai.2` did.
+
+## [2.37.1-3ai.2] - 2026-11-25
+
+### Summary
+
+- 3ai fork release on top of upstream openmax **2.37.1** (`c5986f7`, merged as `b6c4082`). **No change to OpenMax business behaviour**; the version string is the reason for this release, plus the three upgrade-path fixes listed under Changed (all of them are consequences of the fork version scheme, not new product behaviour). The same string `2.37.1-3ai.2` is used in `package.json`, `package-lock.json` (root and root package only — no dependency touched), `SKILL.md` frontmatter and this entry.
+
+### Changed
+
+- **Version identity is now visibly a fork build.** Upstream publishes `2.37.1` with no suffix, so a fork box reported the same version as an official one and version checks could advise installing the official release over the fork. `2.37.1-3ai.2` follows the 3ai rule `official-3ai.N`; the counter restarts at `.1` each time the official version moves. The existing tag `v2.37.1-3ai.1` is left untouched — it is a published pointer to `b6c4082`, and re-cutting it would silently move what it means.
+- **The places this repo itself resolves and compares versions were inconsistent with the fork scheme and are fixed here**, because without them the new string is net negative:
+  - `package.json` `repository.url` and `SKILL.md` `upgrade.repo` now point at `HeXiaobo/zylos-openmax` instead of `zylos-ai/zylos-openmax`.
+  - `src/lib/auto-upgrade.js` `GITHUB_REPO` (the release-discovery source for self-upgrade) now points at `HeXiaobo/zylos-openmax`.
+  - `src/lib/auto-upgrade.js` `compareSemver` was comparing the whole string with `.split('.').map(Number)`, so `Number('1-3ai')` was `NaN`, `(NaN || 0)` was `0`, and the suffix was silently dropped. Two measured consequences: `2.37.1-3ai.2` compared **below** `2.37.1` (so a fork box was told an official release was an upgrade), and `2.37.1-3ai.1` vs `2.37.1-3ai.2` returned `0` (so a fork build could never see its own next `-3ai.N`). It is now exported and implements semver precedence (a prerelease sorts below its release, numeric identifiers compare numerically, alphanumers by ASCII). `src/lib/auto-upgrade.test.js` covers the fork ordering and the discovery repo.
+- **Upgrade behaviour changes in three places, on purpose** (this is not a no-op release): release discovery now follows the fork, it falls back to `/tags` because the fork publishes no GitHub Releases, and the executor passes `--beta` so the install step can see `-3ai.N` versions at all. Business behaviour is unchanged.
+- Not changed here, and still pointing at upstream: the zylos-core side of the same check. `zylos upgrade openmax` resolves the repo from `~/zylos/.zylos/components.json` (`repo: zylos-ai/zylos-openmax`) at install time, not from this package. On the boxes where the component was installed from upstream, that entry must be repointed (or the component reinstalled from the fork) before the fork's own tags are what the CLI compares against.
 
 ## [2.37.1] - 2026-11-24
 
@@ -459,6 +532,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Office, zip, csv and text files sent via `[MEDIA:file]` (and KB uploads) now carry their real `content_type` instead of `application/octet-stream` (wsb#796).** `as.js` `uploadMedia()` inferred the MIME from a 16-entry table of its own (images, audio, video, pdf only), so `.xlsx`/`.docx`/`.pptx`/`.zip`/`.csv` and similar fell through to `application/octet-stream` and clients could not preview them. The fuller extension table from `request-spec/files.js` now lives in `src/lib/mime.js` (`MIME_BY_EXT`, `mimeFromExtension()`) and is used by both `uploadMedia()` and `detectMime()`, so the two can no longer drift. Priority is unchanged: an explicit `contentType`/`mimeType` still wins, an unknown extension still falls back to the media kind default; mappings for images, audio, video and pdf are the same values as before. No magic-byte sniffing was added to `uploadMedia()`.
 - **Behavior change on the upload path (wsb#796): ten extensions that `as.js` did not know before now get a specific type instead of the old fallback** — `.tif`/`.tiff` → `image/tiff`, `.aac` → `audio/aac`, `.flac` → `audio/flac`, `.m4v` → `video/x-m4v`, `.mkv` → `video/x-matroska`, `.avi` → `video/x-msvideo`, `.wmv` → `video/x-ms-wmv`, `.mpeg`/`.mpg` → `video/mpeg`. Previously a `[MEDIA:file]` upload of these went out as `application/octet-stream`, and a `[MEDIA:image]` one as `image/png`. Note that `send-body.js` classifies all-`image/*` attachments as IMAGE, so a `.tiff` now goes as an image message, which most browsers cannot render inline (same situation as the existing `.heic` mapping). Accepted as low risk; to be checked on INT after merge together with the office/zip/csv types.
 - **No orphan "done" card above a reply for short post-reply work (OPENM-1089 ① follow-up).** A continuation run (work the Agent does after its reply, 2.30.0) now holds back its live card for `CONTINUATION_HOLD_MS` (10 s) after it opens. If the turn ends unanswered while it is still held — typically post-reply bookkeeping such as a memory note or a session-release request — the run closes with no frame at all (`discarded: true` in its run file, `runs_discarded` in the stats line; its withheld steps are not counted in `events_dropped`), so Workspace no longer shows a separate 「已完成 · Ns · 1 步 · 运行命令」 card above the answer. Work that runs past the hold streams live as before (its frames start at the hold's end, with the original `started_at`); a reply still claims and carries the continuation's full `agent_run`; an interrupted turn still fails it visibly. Known limit: a continuation that was already shown live and then ends unanswered still closes `done` as before (the frame protocol has no retraction).
+
+## [2.36.1-3ai.1] - 2026-11-22
+
+### Summary
+
+- 3ai fork release built on upstream openmax **2.36.1** (`0bc5b12`). Version numbering follows the 3ai rule `official-3ai.N`; the counter restarts at `.1` each time the official version moves. The same string is used in `package.json`, `SKILL.md` frontmatter, this entry and the tag name `v2.36.1-3ai.1`.
+- Upstream content is unchanged: this entry only records the fork's own delta. Everything under `[2.36.1]` below is upstream's.
+
+### Added
+
+- **C4 reply bodies go through stdin.** `SKILL.md` ("Replying: decide the FORM first, then the path") now says the `reply via` command identifies the route only: pipe the complete body via stdin, never append it as another CLI argument. `references/as-operations.md` uses `printf '%s\n' '[MEDIA:image]/path' | node …/c4-send.js openmax '<conv>'` in both the upload-path table and the flow example. `src/lib/c4-reply-docs.test.js` pins both statements.
 
 ## [2.36.1] - 2026-11-21
 

@@ -217,7 +217,7 @@ async function registerDeniedActivity(host, config) {
 }
 
 test('a real missing-grant downgrade preserves skill usage from a completed Claude turn', async () => {
-  for (const config of [{}, { activity: { enabled: true } }]) {
+  for (const config of [{ activity: { enabled: true } }]) {
     const host = makeHost();
     const saved = await registerDeniedActivity(host, config);
     const { reg, out } = firstTurn(host, [userRec(inbound()), skillRec('行程方案规划'), sendRec(), turnEnd()], { selected: [] });
@@ -255,7 +255,7 @@ test('a real missing-grant downgrade preserves skill usage from a completed Clau
 test('background skill usage can be completed after a missing grant, but a gap blocks follow-up', async () => {
   for (const reason of ['access_denied', 'gap']) {
     const host = makeHost();
-    const saved = await registerDeniedActivity(host, {});
+    const saved = await registerDeniedActivity(host, { activity: { enabled: true } });
     const store = runStore(host);
     if (reason === 'gap') store.writeRun({ ...saved, status_only_reason: 'gap' });
     const records = [userRec(inbound()), sendRec(), bgAgent(BG_A), turnEnd()];

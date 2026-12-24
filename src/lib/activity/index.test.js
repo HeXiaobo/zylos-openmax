@@ -37,9 +37,35 @@ test('activity defaults to off, with explicit choices from env before config', (
   }
 });
 
-test('a missing activity setting registers a run and returns its marker', (t) => {
+test('fork: a missing or unrecognized activity setting leaves the factory disabled', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-act-default-'));
-  const a = createActivity({ config: {}, env: {}, runsDir: dir, homeDir: dir, zylosDir: dir });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [config, value] of [
+    [undefined, undefined], [{}, undefined], [{ activity: {} }, undefined],
+    [{ activity: { continuation_hold_seconds: 30 } }, undefined],
+    [{ activity: { enabled: 'maybe' } }, 'maybe'], [{}, ''],
+  ]) {
+    const label = JSON.stringify({ config, value });
+    const runsDir = path.join(dir, 'runs');
+    const tasks = new TaskRegistry();
+    let reads = 0;
+    const a = createActivity({
+      config, env: { OPENMAX_ACTIVITY: value }, runsDir, homeDir: dir, zylosDir: dir, tasks,
+      stepSource: 'events', readGroupEvents: async () => { reads += 1; return { ok: false }; },
+    });
+    a.start();
+    assert.equal(a.enabled, false, label);
+    assert.equal(a.registerRun({ orgId: 'o', conversationId: 'c', endpoint: 'c', sourceMessageId: '42' }), null, label);
+    assert.deepEqual(tasks.list(), [], label);
+    assert.equal(reads, 0, label);
+    assert.equal(fs.existsSync(runsDir), false, label);
+    a.stop();
+  }
+});
+
+test('an explicitly enabled activity setting registers a run and returns its marker', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-act-on-'));
+  const a = createActivity({ config: { activity: { enabled: true } }, env: {}, runsDir: dir, homeDir: dir, zylosDir: dir });
   t.after(() => {
     a.stop();
     fs.rmSync(dir, { recursive: true, force: true });

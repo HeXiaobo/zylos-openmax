@@ -842,7 +842,6 @@ test('classifyEventTool: Core\'s tool detail gives the log path\'s categories, t
 
 test('no groups.read grant: only explicit activity notifies, once even across groups and retries', async () => {
   for (const [activityConfig, env, expected] of [
-    [{}, {}, 0],
     [{ enabled: true }, {}, 1],
     [{}, { OPENMAX_ACTIVITY: 'on' }, 1],
   ]) {

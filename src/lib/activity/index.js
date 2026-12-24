@@ -206,7 +206,8 @@ export function createActivity({
   stepSource,
 } = {}) {
   const setting = resolveActivitySetting({ env, config });
-  if (setting === 'off') {
+  // 3ai fork: only an explicit choice enables activity ('default' stays off).
+  if (!resolveActivityEnabled({ env, config })) {
     // Disabled: nothing is registered on `tasks`, so no timer ever runs.
     // A run index left behind by an earlier enabled period must not keep
     // send.js attaching summaries while the feature is off.
