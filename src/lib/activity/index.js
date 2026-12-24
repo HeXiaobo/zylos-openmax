@@ -2,11 +2,10 @@
  * Agent execution-process visibility (agent_activity) — the only surface
  * comm-bridge uses.
  *
- * OFF by default. Enabled by OPENMAX_ACTIVITY=1|true|on|yes (process env,
- * highest priority) or `activity.enabled: true` in config.json; OPENMAX_ACTIVITY=
- * 0|false|off|no forces it off. Disabled means no behaviour change at all: no
- * [OM-RUN …] marker on C4 messages, no collector, no frames, no run files, so
- * send.js finds no run and attaches no metadata. A change needs a restart.
+ * On by default. Set OPENMAX_ACTIVITY=0|false|off|no or `activity.enabled: false`
+ * in config.json to disable it. A recognized env value takes priority over
+ * config. Disabled means no [OM-RUN …] marker, collector, frames or run files,
+ * so send.js attaches no run metadata. A change needs a restart.
  *
  * Data flow: comm-bridge registers a run per inbound message that should show
  * its process and prefixes the C4 body with the marker → the collector tails
@@ -27,7 +26,7 @@
 import fs from 'fs';
 import path from 'path';
 import { parseEndpoint } from '../message.js';
-import { createRunStore } from './run-store.js';
+import { createRunStore, markStatusOnly } from './run-store.js';
 import { createEmitter } from './emitter.js';
 import { createAttribution } from './attribution.js';
 import { createCollector, readRuntimeName } from './collector.js';
@@ -82,15 +81,27 @@ export function resolveStepSource(zylosDir, { sandboxed = isSandboxed() } = {}) 
   return mode === 'single' || mode === 'legacy' ? 'log' : 'events';
 }
 
-/** OPENMAX_ACTIVITY wins; otherwise config.activity.enabled === true. Default off. */
-export function resolveActivityEnabled({ env = process.env, config } = {}) {
-  const raw = env?.OPENMAX_ACTIVITY;
-  if (raw != null && String(raw).trim() !== '') {
-    const v = String(raw).trim().toLowerCase();
-    if (OFF_VALUES.has(v)) return false;
-    if (ON_VALUES.has(v)) return true;
-  }
-  return config?.activity?.enabled === true;
+function activitySetting(value) {
+  const normalized = String(value).trim().toLowerCase();
+  if (OFF_VALUES.has(normalized)) return 'off';
+  if (ON_VALUES.has(normalized)) return 'explicit';
+  return 'default';
+}
+
+/** A recognized OPENMAX_ACTIVITY value takes priority over activity.enabled. */
+export function resolveActivitySetting({ env = process.env, config } = {}) {
+  const fromEnv = activitySetting(env?.OPENMAX_ACTIVITY);
+  if (fromEnv !== 'default') return fromEnv;
+
+  const value = config?.activity?.enabled;
+  if (value === false) return 'off';
+  if (value === true) return 'explicit';
+  if (typeof value === 'string' || typeof value === 'number') return activitySetting(value);
+  return 'default';
+}
+
+export function resolveActivityEnabled(options) {
+  return resolveActivitySetting(options) !== 'off';
 }
 
 /**
@@ -188,12 +199,13 @@ export function createActivity({
   // Multi-session hosts: (group, query) → group-events.js result (comm-bridge
   // binds it to the shared Dashboard client).
   readGroupEvents,
-  // Core refused a group read with 403 (no `groups.read` grant): comm-bridge
-  // tells the owner (once per plugin version).
+  // On 403 API_NOT_ALLOWED (missing `groups.read`), comm-bridge tells the
+  // owner once per plugin version when activity is explicitly enabled.
   onGroupsReadDenied,
   stepSource,
 } = {}) {
-  if (!resolveActivityEnabled({ env, config })) {
+  const setting = resolveActivitySetting({ env, config });
+  if (setting === 'off') {
     // Disabled: nothing is registered on `tasks`, so no timer ever runs.
     // A run index left behind by an earlier enabled period must not keep
     // send.js attaching summaries while the feature is off.
@@ -321,7 +333,7 @@ export function createActivity({
       run.segment = (Number.isInteger(parent.segment) ? parent.segment : 1) + 1;
       run.state = 'queued';
       run.exec_started_at = run.created_at;
-      if (attribution.degraded) run.status_only = true;
+      if (attribution.degraded) markStatusOnly(run, 'attribution_degraded');
       attribution.addRun(run);
       emitter.track(run);
       startHot();
@@ -372,7 +384,7 @@ export function createActivity({
       hasSkip: (run) => !store.claimExists(run.run_id) && store.readSkip(run.run_id) != null,
       continuationHoldMs: resolveContinuationHoldMs({ config }),
       readEvents: readGroupEvents,
-      onAccessDenied: onGroupsReadDenied,
+      onAccessDenied: setting === 'explicit' ? onGroupsReadDenied : undefined,
       onRunClosed,
     })
     : createAttribution({
@@ -576,7 +588,7 @@ export function createActivity({
         // Started single-session, the host is multi-session now: status only
         // until openmax restarts and takes the session-events source.
         if (source === 'log' && sessionMode(zDir) === 'multi') {
-          run.status_only = true;
+          markStatusOnly(run, 'session_mode_changed');
           throttle.warn('session_mode_changed', 'the host switched to multi-session mode; restart openmax to show progress steps');
         }
         attribution.addRun(run);
@@ -601,7 +613,7 @@ export function createActivity({
       } catch {}
       if (source === 'events') attribution.bindRun(run, out?.sessionGroup);
       run.state = 'queued';
-      if (attribution.degraded) run.status_only = true;
+      if (attribution.degraded) markStatusOnly(run, 'attribution_degraded');
       emitter.track(run);
       emitter.setState(run, 'queued');
       emitter.emitNow(run);

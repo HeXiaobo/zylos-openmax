@@ -228,10 +228,9 @@ function notifyOwnerSession(orgConfig, content, label) {
 
 let config = loadConfig();
 // Agent execution-process visibility (agent_activity frames + reply
-// top-level agent_run). OFF unless OPENMAX_ACTIVITY / config.activity.enabled
-// turns it on; when off this is an inert stub and nothing below changes
-// behaviour (no marker, no collector, no frames). Read once: a change needs a
-// restart. Its timers are TaskRegistry tasks on `tasks` (activity-cleanup
+// top-level agent_run). On by default. OPENMAX_ACTIVITY or config.activity.enabled
+// can turn it off, leaving an inert stub (no marker, collector or frames).
+// A change needs a restart. Its timers are TaskRegistry tasks on `tasks` (activity-cleanup
 // hourly; activity-emit / -poll / -discovery only while a run is open).
 // Multi-session hosts take steps from Core's events of each run's own session
 // group (#497), read through the shared Dashboard client created below (only
@@ -242,8 +241,8 @@ const activity = createActivity({
   readGroupEvents: (group, query) => (groupEventsReader ??= createGroupEventsReader({
     dashboard: dashboardClient, port: () => getDashboardPort(),
   }))(group, query),
-  // No groups.read grant: cards show status only; the owner is told once per
-  // plugin version how to grant it.
+  // Without groups.read, cards show status only. When activity is explicitly
+  // enabled, the owner is told once per plugin version how to grant it.
   onGroupsReadDenied: () => {
     void processImOwnerNotice({ slug: 'openmax' }, groupsReadNotice()).catch(() => warn('groups.read notice failed'));
   },

@@ -184,7 +184,7 @@ export const DEFAULT_CONFIG = {
   },
 
   // `activity` (agent execution-process visibility, src/lib/activity/) is NOT
-  // in DEFAULT_CONFIG: `activity.enabled` (default off; OPENMAX_ACTIVITY env
+  // in DEFAULT_CONFIG: `activity.enabled` (default on; OPENMAX_ACTIVITY env
   // wins) and `activity.continuation_hold_seconds` (default 60; 0 … 600, above
   // 600 → 600, negative or not a number → 60; how
   // long the live card of work after a reply is held back, so short
