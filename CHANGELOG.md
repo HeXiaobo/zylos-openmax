@@ -9,11 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.46.0] - 2026-12-25
 
+### Summary
+
+- **Workspace Issues are opt-in: an Issue is created only when a human explicitly asks to create one or track the work; other work goes on in the conversation, and the inbound OpenMax instruction is one line (#524; #513).**
+- **Agent activity is on by default (#525; #523).** Turn it off with `OPENMAX_ACTIVITY=0` or `activity.enabled: false`.
+- **The skill-usage report covers every message of a merged turn, including background follow-ups (#520).**
+
 ### Changed
 
-- Create a Workspace Issue only when a human explicitly asks to create one or track the work. Continue other assignments in the conversation, with an optional one-line tracking offer for work that spans time or several people (#513).
-- Shorten the inbound OpenMax instruction to one line that invokes the skill. The skill defines automation routing, Issue intake and system event handling (#513).
-- Agent activity is enabled by default (#523). Set `OPENMAX_ACTIVITY=0` or `activity.enabled: false` in config.json and restart to turn it off. A recognized environment value takes priority. Multi-session hosts without `groups.read` show status only and notify the owner only when activity was explicitly enabled. A status-only run caused solely by a missing `groups.read` grant can still report complete skill usage.
+- Create a Workspace Issue only when a human explicitly asks to create one or track the work. Continue other assignments in the conversation, with an optional one-line tracking offer for work that spans time or several people (#524; #513).
+- Shorten the inbound OpenMax instruction to one line that invokes the skill. The skill defines automation routing, Issue intake and system event handling (#524; #513).
+- Agent activity is enabled by default (#525; #523). Set `OPENMAX_ACTIVITY=0` or `activity.enabled: false` in config.json and restart to turn it off. A recognized environment value takes priority. Multi-session hosts without `groups.read` show status only and notify the owner only when activity was explicitly enabled. A status-only run caused solely by a missing `groups.read` grant can still report complete skill usage.
+
+### Fixed
+
+- **Skill usage across a merged turn (#520).** When several messages were merged into one turn, the skill-usage report covered only the lead message. It now includes the other messages of a complete merged turn and evaluates the skills selected across the whole turn, background follow-ups included. A later lead keeps the original turn's look-back for open picks; oversized turns keep the old behavior. On the exact unsupported-field 422 from an older server, the legacy body is sent and that format is remembered per organization for one hour; a single-message report keeps its original wire body.
 
 ## [2.45.0] - 2026-12-23
 
