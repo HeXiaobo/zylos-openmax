@@ -7,13 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.46.101] - 2026-12-25
+## [2.46.102] - 2026-12-26
+
+### Summary
+
+- **Workspace Issues are opt-in: an Issue is created only when a human explicitly asks to create one or track the work; other work goes on in the conversation, and the inbound OpenMax instruction is one line (#524; #513).**
+- **Agent activity stays off by default in this fork (official #525; #523 turns it on).** Turn it on with `OPENMAX_ACTIVITY=1` or `activity.enabled: true`.
+- **The skill-usage report covers every message of a merged turn, including background follow-ups (#520).**
 
 ### Changed
 
-- Create a Workspace Issue only when a human explicitly asks to create one or track the work. Continue other assignments in the conversation, with an optional one-line tracking offer for work that spans time or several people (#513).
-- Shorten the inbound OpenMax instruction to one line that invokes the skill. The skill defines automation routing, Issue intake and system event handling (#513).
-- Agent activity remains off by default in this fork; explicitly set `OPENMAX_ACTIVITY` or `activity.enabled` to enable it. Official #525 status-only and skill-usage fixes are retained.
+- Create a Workspace Issue only when a human explicitly asks to create one or track the work. Continue other assignments in the conversation, with an optional one-line tracking offer for work that spans time or several people (#524; #513).
+- Shorten the inbound OpenMax instruction to one line that invokes the skill. The skill defines automation routing, Issue intake and system event handling (#524; #513).
+- Agent activity remains off by default in this fork; explicitly set `OPENMAX_ACTIVITY` or `activity.enabled` to enable it. Official #525 (#523) status-only and skill-usage fixes are retained.
+
+### Fixed
+
+- **Skill usage across a merged turn (#520).** When several messages were merged into one turn, the skill-usage report covered only the lead message. It now includes the other messages of a complete merged turn and evaluates the skills selected across the whole turn, background follow-ups included. A later lead keeps the original turn's look-back for open picks; oversized turns keep the old behavior. On the exact unsupported-field 422 from an older server, the legacy body is sent and that format is remembered per organization for one hour; a single-message report keeps its original wire body.
 
 ## [2.45.0] - 2026-12-23
 
