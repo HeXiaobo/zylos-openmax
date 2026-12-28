@@ -48,7 +48,8 @@
 | `unsafe_instruction` / `data_exfiltration` 等安全原因 | 措辞像索取或外传数据（`field` 可能在 `/i18n/<语言>/…` 里，即译文） | 按 safety-wording.md 改写 |
 | `version_not_greater`（带 previous_version） | 版本号不够高；或这个 id 已存在 | 新建换一个 `id`；更新已有模板时升高版本号 |
 | `TEMPLATE_REF_INVALID` | 挂的技能版本已不在货架上 | 引用新技能版本时先等该版本审核上架，再提交专家 |
-| `NOT_UPLOADER` | 这个 `id` 已被别人占用 | 换一个 `id` |
+| `NOT_UPLOADER`（新建，无 `templateId`） | 这个 `id` 已被别人占用 | 换一个 `id` |
+| `NOT_UPLOADER`（更新，带 `templateId`） | 专家不是负责人创建的；提交到组织时，也可能是组织货架上已有别人创建的同 ID 专家 | 按 CLI 的 `owner_reply` 告诉负责人。不要换 ID 重建，也不要重试 |
 | `AGENT_UPLOAD_DISABLED` | 当前不允许 Agent 代为提交 | 告诉用户文件已备好、在哪里，请他本人在市场网页提交 |
 | `AGENT_UPLOAD_DISABLED` `existing_template`（带 `templateId`） | 与已有版本的 manifest 一样 | 修改内容并升高版本号 |
 | `BASE_VERSION_STALE` | 有更新的版本 | 重新列出、取回最新版，重新修改、预检与提交 |

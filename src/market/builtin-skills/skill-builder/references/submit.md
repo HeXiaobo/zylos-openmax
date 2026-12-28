@@ -33,7 +33,7 @@
 | `PACKAGE_UNSAFE` `forbidden_path` | 有 `.claude` 目录 | 删掉 |
 | `PACKAGE_UNSAFE` `archive_invalid` | 压缩包格式不支持 | 用 package_skill.py 重新打包 |
 | `SKILL_NAME_RESERVED` | 名称是保留名 | 换一个 `name`（目录名一起改） |
-| `NOT_SKILL_OWNER` | 技能由其他人创建 | 只能更新负责人自己创建的技能 |
+| `NOT_SKILL_OWNER`（更新，带 `skillId`） | 技能不是负责人创建的 | 告诉负责人只能更新他自己创建的技能 |
 | `BASE_VERSION_STALE` | 负责人有更新的版本 | 重新列出、取回最新版，重新修改、预检与提交 |
 | `NEW_VERSION_UNSUPPORTED` | 市场暂不支持在对话中更新 | 请负责人去市场网页上传新版本 |
 | `SKILL_VERSION_INVALID`（带 previous_version） | 版本号不够高；或这个技能已存在 | 新建就换名称；更新已有技能时升高版本号 |

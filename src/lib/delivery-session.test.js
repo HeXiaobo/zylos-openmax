@@ -250,7 +250,7 @@ test('comm-bridge: delivery session computed from the live config, passed to the
   const BRIDGE = fs.readFileSync(fileURLToPath(new URL('../comm-bridge.js', import.meta.url)), 'utf8');
   assert.match(BRIDGE, /const delivery = replyTarget\.redirected\s*\? undefined\s*: deliverySessionOf\(msg, \{ text, caps, config: config\.delivery \}\);/);
   assert.match(BRIDGE, /deliverySession: delivery\?\.session,/);
-  assert.match(BRIDGE, /const run = !delivery && shouldRegisterRun\(/);
+  assert.match(BRIDGE, /\brun = !delivery && shouldRegisterRun\(/);
   assert.match(BRIDGE, /inboundPriority\(msg\), caps, delivery\?\.session\);/);
   // the endpoint is built before and independently of the delivery decision
   assert.ok(BRIDGE.indexOf('const endpoint = formatEndpoint({') < BRIDGE.indexOf('const delivery = replyTarget.redirected'));
