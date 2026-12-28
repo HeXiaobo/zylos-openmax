@@ -146,7 +146,7 @@ function isUuid(s) { return typeof s === 'string' && UUID_RE.test(s); }
 const APP_CREATE_FIELDS = [
   'slug', 'display_name', 'description', 'provider_type', 'connector_kind',
   'icon_url', 'category', 'tags',
-  'api_key_location', 'api_key_header_name',
+  'api_key_location', 'api_key_header_name', 'api_key_auth_style',
   'oauth_authorize_url', 'oauth_token_url', 'oauth_client_id', 'oauth_client_secret',
   'oauth_scopes_default', 'oauth_pkce', 'oauth_token_auth_method', 'oauth_token_body_format',
   'default_ttl_seconds',
@@ -182,7 +182,7 @@ const MCP_DISCOVERED_OAUTH_FIELDS = ['oauth_authorize_url', 'oauth_token_url', '
 const APP_UPDATE_FIELDS = [
   'display_name', 'description',
   'icon_url', 'category', 'tags', 'is_enabled',
-  'api_key_location', 'api_key_header_name',
+  'api_key_location', 'api_key_header_name', 'api_key_auth_style',
   'oauth_authorize_url', 'oauth_token_url', 'oauth_client_id', 'oauth_client_secret',
   'oauth_scopes_default', 'oauth_pkce', 'oauth_token_auth_method', 'oauth_token_body_format',
   'default_ttl_seconds',
@@ -266,6 +266,27 @@ function requireActionId(p) {
 // allowlist and is forwarded as-is — but the CLI no longer force-requires it.
 const isBlank = (v) => v === undefined || v === null || v === '';
 
+function applyAPIKeyAuthStyle(body) {
+  const style = body.api_key_auth_style;
+  if (style === undefined) return;
+  if (style !== 'bearer' && style !== 'basic') {
+    throw bad('api_key_auth_style must be bearer or basic');
+  }
+  if (style === 'bearer') return;
+  if (body.provider_type === 'oauth2' || body.connector_kind === 'mcp') {
+    throw bad('basic authentication requires an HTTP API key connector');
+  }
+  const { api_key_header_name: header, api_key_location: location } = body;
+  if (!isBlank(header) && (typeof header !== 'string' || header.toLowerCase() !== 'authorization')) {
+    throw bad('basic authentication requires api_key_header_name Authorization');
+  }
+  if (!isBlank(location) && location !== 'header') {
+    throw bad('basic authentication requires api_key_location header');
+  }
+  body.api_key_header_name = 'Authorization';
+  body.api_key_location = 'header';
+}
+
 export function planAppCreate(p) {
   if (!p.display_name) throw bad('display_name is required');
   const kind = p.connector_kind;
@@ -320,6 +341,7 @@ export function planAppCreate(p) {
   }
   const body = dropBlankClientSecret(pick(p, APP_CREATE_FIELDS));
   body.provider_type = providerType;
+  applyAPIKeyAuthStyle(body);
   return { method: 'POST', path: apiPath('/connect/applications'), body };
 }
 
@@ -331,6 +353,7 @@ export function planAppCreate(p) {
 export function planAppUpdate(p) {
   const applicationId = requireAppId(p);
   const body = dropBlankClientSecret(pick(p, APP_UPDATE_FIELDS));
+  applyAPIKeyAuthStyle(body);
   if (Object.keys(body).length === 0) throw bad('no updatable fields provided');
   return { method: 'PATCH', path: apiPath(`/connect/applications/${applicationId}`), body };
 }
@@ -2958,8 +2981,8 @@ Applications
   conn.callback       {}                                        # platform OAuth callback URL to register in the provider's OAuth app
 
 Applications (custom connector management)
-  conn.app_create     {display_name, connector_kind?, auth_type, slug?, ...} # create a custom connector application (slug optional — server-generated when omitted; connector_kind http (default)|mcp; auth_type api_key|oauth2 for http (alias provider_type) — mcp: no auth_type, provider_type defaults to api_key)
-  conn.app_update     {applicationId, ...optional}              # update your own custom connector (slug/provider_type immutable; OAuth id/secret/scopes updatable)
+  conn.app_create     {display_name, connector_kind?, auth_type, api_key_auth_style? (bearer|basic), slug?, ...} # create a custom connector application (slug optional — server-generated when omitted; connector_kind http (default)|mcp; auth_type api_key|oauth2 for http (alias provider_type) — mcp: no auth_type, provider_type defaults to api_key)
+  conn.app_update     {applicationId, api_key_auth_style? (bearer|basic), ...optional}                           # update your own custom connector (slug/provider_type immutable; OAuth id/secret/scopes updatable)
   conn.actiondef_list   {applicationId}                         # list an app's HTTP action definitions
   conn.actiondef_create {applicationId, name, method, url_template, description, headers?, encoding?, input_schema?}  # description REQUIRED
   conn.actiondef_update {applicationId, actionId, method?, url_template?, description?, headers?, encoding?, input_schema?}

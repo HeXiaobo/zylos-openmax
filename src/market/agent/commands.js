@@ -122,7 +122,10 @@ const FAILURE_REPLY = {
   [PERSONAL_NOT_CONFIRMED]: '市场没有确认只放进了你的个人货架，可能已经提交了（也可能进了组织审核）。请在「我的 › 我创建的」看一下，我先不重试。',
 };
 
-function failureReply(err) {
+function failureReply(err, orgTemplateUpdateConflict = false) {
+  if (orgTemplateUpdateConflict) {
+    return '这次没能交到组织：要么这个专家不是你创建的，要么组织里已有别人创建的同 ID 专家。你个人货架上的版本可能已经更新了，请在「我的 › 我创建的」里看一下。';
+  }
   if (err.code === 'BASE_VERSION_STALE') {
     const latest = err.extra?.latest_version ?? err.latest_version;
     return `已有更新的版本${latest ? `（${JSON.stringify(latest)}）` : ''}。我会先取回最新版，再重新修改和提交。`;
@@ -279,8 +282,10 @@ export async function runSubmitCommand(cmd, arg, opts, { config, dataDir, print,
       })
       : await submitTemplate({ http, orgId, manifest: local.manifest, templateId: opts.templateId, baseVersionId: opts.baseVersionId, changelog: opts.changelog, categoryId: opts.categoryId, icon: local.icon, scope, sleep });
   } catch (err) {
-    const say = failureReply(err);
-    const message = `${explainSubmitError(err)}${say && !opts.json ? `. Tell the owner, for example: 「${say}」` : ''}`;
+    const orgTemplateUpdateConflict = scope !== SCOPE_PERSONAL && opts.templateId != null && err.code === 'NOT_UPLOADER';
+    const say = failureReply(err, orgTemplateUpdateConflict);
+    const guidance = explainSubmitError(err, orgTemplateUpdateConflict);
+    const message = `${guidance}${say && !opts.json ? `. Tell the owner, for example: 「${say}」` : ''}`;
     const extra = { status: err.status ?? null, code: err.code ?? null, reason: err.reason ?? null, retry_after_s: err.retryAfterMs != null ? Math.ceil(err.retryAfterMs / 1000) : null };
     if (say) extra.owner_reply = say;
     if (err.code === 'BASE_VERSION_STALE') {

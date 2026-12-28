@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.46.103] - 2026-12-29
+
+### Added
+
+- Create, update, or import custom HTTP API key connectors with Basic authentication (#527).
+- **Component-declared agent-context preread (#532).** Before the inbound message is formatted for C4, the bridge asks a component that declared it over `~/zylos/components/<name>/context/context.sock` and renders the answer as `<agent-context-content>` above `<current-message>`. Only in a DM (judged from the fetched conversation record; no record → no preread), only for a human sender's message, and never for a message replayed by catch-up sync. Only when a component declares the type in its skill directory's `agent-context.json`; declaration and socket paths are realpath-confined to the component's own directory and ownership-checked. All prereads of one message share one time budget (`context_preread.timeout_ms`, default 4000 ms) and one byte budget; a DM's messages keep their order into C4 while one waits.
+
+### Fixed
+
+- Clarify what the Agent tells the owner when the organization refuses an update to an existing expert (#528).
+
 ## [2.46.102] - 2026-12-26
 
 ### Summary

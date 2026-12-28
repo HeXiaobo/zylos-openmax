@@ -294,7 +294,7 @@ test('T8: a receipt whose card conversation has no known kind is not forwarded; 
 });
 
 test('A: failure handling — stored counts as delivered; anything else drops the run, the 👀, no markRead, notice with the usual exemptions', () => {
-  const tail = BRIDGE.slice(BRIDGE.indexOf('const result = await forwardInbound(endpoint'), BRIDGE.indexOf('function shouldNoticeInboundFailure'));
+  const tail = BRIDGE.slice(BRIDGE.indexOf('result = await forwardInbound(endpoint'), BRIDGE.indexOf('function shouldNoticeInboundFailure'));
   assert.match(tail, /result\.outcome === 'sent' \|\| result\.outcome === 'stored'[\s\S]*markRead\(orgConfig[\s\S]*return;/);
   assert.match(tail, /activity\.dropRun\(run\.runId\);\n {4}removeReaction\(msg\.id, 'c4-failed'\);/);
   // A registered skill-usage turn is dropped only when Core surely never

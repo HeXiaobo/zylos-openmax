@@ -285,7 +285,10 @@ export function explainOther(err) {
 }
 
 // One message the Agent can relay to its owner for a refused or failed submission.
-export function explainSubmitError(err) {
+export function explainSubmitError(err, orgTemplateUpdateConflict = false) {
+  if (orgTemplateUpdateConflict) {
+    return 'the expert update could not be submitted to the organization: either the owner did not create the expert or someone else created an expert with the same ID on the organization shelf. The personal version may have been saved. Do not retry or change the ID. Ask the owner to check 「我的 › 我创建的」';
+  }
   const common = explainCommonError(err);
   if (common !== null) return common;
   const x = err.extra ?? {};

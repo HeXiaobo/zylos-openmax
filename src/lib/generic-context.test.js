@@ -197,12 +197,13 @@ test('every element the inbound envelope writes is a type that cannot be rendere
       wfRef: { 'workflow-id': 'wf-1', page: 'detail' }, answerDepth: 'deep',
       deliverySession: 'svc-wf-butler',
       agentContext: genericAgentContextItems(msgWith([PAGE])),
+      preread: [{ type: 'live-call', result: 'ok', text: '0:01 小张：早', label: '这通通话', idAttr: 'call-id', id: 'call_1' }],
       cardExpiryChange: { expiresAt: '2026-12-20T10:00:00Z' },
       quoteItems: [{ kind: 'chat-message', id: 'm-9', n: 1, text: '早', note: 'n' },
         { kind: 'chat-message', id: 'm-8', n: 2, recalled: true }],
     });
   const names = [...new Set([...out.matchAll(/<([a-z][a-z0-9-]*)[\s>/]/g)].map((m) => m[1]))];
-  for (const n of ['smart-mode', 'current-message', 'work-references', 'issue', 'project', 'card-expiry-changed', 'quotes', 'quote', 'excerpt', 'note', 'recalled']) assert.ok(names.includes(n), `${n} in ${names.join(' ')}`);
+  for (const n of ['smart-mode', 'agent-context-content', 'current-message', 'work-references', 'issue', 'project', 'card-expiry-changed', 'quotes', 'quote', 'excerpt', 'note', 'recalled']) assert.ok(names.includes(n), `${n} in ${names.join(' ')}`);
   for (const name of names) assert.equal(isRenderableType(name), false, name);
   // control: an app type is still rendered
   assert.equal(isRenderableType('page'), true);

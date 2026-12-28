@@ -2746,3 +2746,47 @@ test('conn.invoke big integer: without an integer schema the exact digits go as 
   assert.ok(executeRaw.includes(`"task_id":"${BIG}"`), `exact digits expected as a string: ${executeRaw}`);
   assert.ok(stdout.includes(BIG));
 });
+
+test('Basic API key create and update use the standard Authorization header', () => {
+  const auth = {
+    api_key_auth_style: 'basic',
+    api_key_location: 'header',
+    api_key_header_name: 'Authorization',
+  };
+  assert.deepEqual(planAppCreate({
+    display_name: 'Acme', auth_type: 'api_key', api_key_auth_style: 'basic',
+  }).body, { display_name: 'Acme', provider_type: 'api_key', ...auth });
+  assert.deepEqual(planAppUpdate({
+    applicationId: APP_UUID, api_key_auth_style: 'basic', api_key_header_name: 'authorization',
+  }).body, auth);
+  assert.deepEqual(planAppUpdate({
+    applicationId: APP_UUID, api_key_auth_style: 'bearer', api_key_location: 'query',
+  }).body, { api_key_auth_style: 'bearer', api_key_location: 'query' });
+});
+
+test('Basic API key planners reject invalid styles and conflicting headers or locations', () => {
+  const invalid = [
+    { api_key_auth_style: 'token_param' },
+    { api_key_auth_style: 'basic', api_key_header_name: 'X-Api-Key' },
+    { api_key_auth_style: 'basic', api_key_location: 'query' },
+  ];
+  for (const auth of invalid) {
+    assert.throws(() => planAppCreate({ display_name: 'Acme', auth_type: 'api_key', ...auth }), { status: 400 });
+    assert.throws(() => planAppUpdate({ applicationId: APP_UUID, ...auth }), { status: 400 });
+  }
+});
+
+test('runAppImport preserves Basic API key authentication', async () => {
+  const appBodies = [];
+  await runAppImport({
+    application: { slug: 'acme', display_name: 'Acme', auth_type: 'api_key', api_key_auth_style: 'basic' },
+    actions: [],
+  }, {
+    createApp: async (body) => { appBodies.push(body); return { id: APP_UUID }; },
+    createActionDef: async () => ({ id: 'a' }),
+  });
+  assert.deepEqual(appBodies, [{
+    slug: 'acme', display_name: 'Acme', provider_type: 'api_key',
+    api_key_auth_style: 'basic', api_key_location: 'header', api_key_header_name: 'Authorization',
+  }]);
+});

@@ -82,7 +82,7 @@ test('1337: comm-bridge builds the inbound endpoint with msg = the run\'s source
     'a redirected receipt names its card');
   const ep = bridge.slice(bridge.indexOf(decl[0]));
   assert.match(ep, /const endpoint = formatEndpoint\(\{[\s\S]*?\n {6}sourceMessageId,\n {4}\}\);/);
-  assert.match(bridge, /activity\.registerRun\(\{[\s\S]*?\n {8}sourceMessageId,\n {8}endpoint,/);
+  assert.match(bridge, /activity\.registerRun\(\{[\s\S]*?\n +sourceMessageId,\n +endpoint,/);
   // The edit notice registers no run; its endpoint gains only the kind (and a
   // platform topic's parent) on a multi-session Core.
   assert.match(bridge, /formatEndpoint\(\{ type: convType, \.\.\.sessionEndpoint, conversationId \}\)/);
