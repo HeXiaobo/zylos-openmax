@@ -45,7 +45,10 @@ import { formatWfContext } from './wf-context.js';
 import { formatAgentContext, contextAttrText } from './generic-context.js';
 import { formatAnswerDepth } from './answer-depth.js';
 import { verifiedExcerptText } from './quote-excerpt.js';
-import { formatForwardedChatHistory, chatHistoryBudget, indentBreaks } from './forwarded.js';
+import {
+  formatForwardedChatHistory, chatHistoryBudget, indentBreaks, C4_ARG_MAX_BYTES, ENVELOPE_MARGIN_BYTES,
+} from './forwarded.js';
+import { formatPrereadBlock, PREREAD_MAX_BYTES } from './context-preread.js';
 
 const TYPE_TAG = { dm: '[OPENMAX DM]', group: '[OPENMAX GROUP]' };
 const VALID_TYPES = new Set(['dm', 'group']);
@@ -374,6 +377,7 @@ export const UNAVAILABLE_ATTACHMENT = '[附件无法获取]';
  *                              senderMember: { kind:'human'|'agent', memberId } | undefined,
  *                              deliverySession: string | undefined,
  *                              agentContext: items from genericAgentContextItems,
+ *                              preread: results from context-preread.js prereadForMessage,
  *                              quoteItems: entries from quoteItemsOf }
  *                            `deliverySession` (set by the bridge only for a
  *                            rerouted System Member message, #372) renders
@@ -396,7 +400,7 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   const {
     groupName, quotedContent, smartHint, orgId, orgName, receipt, cardExpiryChange, systemSender,
     senderMember, preferredConnectors, preferredSkills, wfRef, answerDepth, quotedExcerpt, chatHistory, subConversation,
-    deliverySession, agentContext, quoteItems,
+    deliverySession, agentContext, preread, quoteItems,
   } = opts;
 
   const name = sender?.displayName || sender?.display_name || sender?.id || 'unknown';
@@ -534,6 +538,10 @@ export function formatInboundForC4(conv, sender, current, recent = [], opts = {}
   // authorization. Structural for the same reason as the elements above.
   const generic = formatAgentContext(agentContext);
   if (generic) header += `${generic}\n`;
+  // Component preread: the content behind an agent-context item, read
+  // by the bridge before this call. Rendered last (below), into the room the
+  // rest of the envelope and a merged forward leave; this is where it goes.
+  const prereadAt = header.length;
   // Answer depth: fast / deep picked in the input box for this one message;
   // medium (the default) renders nothing. See answer-depth.js.
   const depth = formatAnswerDepth(answerDepth);
@@ -651,6 +659,15 @@ When uncertain, prefer NOT to reply. Reply with exactly [SKIP] to stay silent.
     const before = parts.slice(0, historySlot).join('');
     const budget = chatHistoryBudget(Buffer.byteLength(line, 'utf8'));
     line = before + formatForwardedChatHistory(chatHistory, budget) + line.slice(before.length);
+  }
+  // The preread yields to a merged forward: what it cannot hold the reading
+  // tool still can, while a forward has no other way in. prereadAt lies in
+  // the header, before the forward's slot, so the splice above leaves it valid.
+  if (Array.isArray(preread) && preread.length > 0) {
+    const room = Math.min(PREREAD_MAX_BYTES,
+      C4_ARG_MAX_BYTES - 1 - ENVELOPE_MARGIN_BYTES - Buffer.byteLength(line, 'utf8'));
+    const block = room > 1 ? formatPrereadBlock(preread, room - 1) : '';
+    if (block) line = `${line.slice(0, prereadAt)}${block}\n${line.slice(prereadAt)}`;
   }
   return line;
 }

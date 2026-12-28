@@ -55,6 +55,10 @@ import {
 } from './lib/skill-usage-reporter.js';
 import { workflowRefOf } from './lib/wf-context.js';
 import { genericAgentContextItems } from './lib/message-context.js';
+import {
+  prereadForMessage, wantsPreread, prereadRoomEstimate, isDmRecord, createOrderLock,
+  DEFAULT_TIMEOUT_MS as PREREAD_DEFAULT_TIMEOUT_MS,
+} from './lib/context-preread.js';
 import { answerDepthOf } from './lib/answer-depth.js';
 import { quoteExcerptOf, quoteItemsOf, quotedMessageText } from './lib/quote-excerpt.js';
 import { chatHistoryOf, isChatHistory, FORWARDED_CONVERSATION } from './lib/forwarded.js';
@@ -885,6 +889,13 @@ async function shouldHandleMessage(msg, conv, orgConfig) {
 // Per-org inbound message handler
 // =============================================================================
 
+// Order of one DM's messages into C4 while one waits on its component preread
+// (context-preread.js createOrderLock).
+const inboundOrder = createOrderLock();
+// What a hold may take beyond the preread itself: formatting and the
+// c4-receive spawn.
+const PREREAD_FORWARD_MARGIN_MS = 1000;
+
 function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receiptWatch) {
   return async function handleIncomingMessage(payload) {
     const notification = payload?.payload || payload;
@@ -1498,75 +1509,128 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
         memberId: orgConfig.self?.member_id, selectedSkillIds,
       });
 
-    const body = formatInboundForC4(
-      { type: replyConvType, id: replyConvId, name: groupName },
-      { displayName: senderName, id: msg.sender_id || msg.message?.sender_id },
-      {
-        content: displayContent,
-        // <message-context> is the server-issued pair other verbs copy verbatim
-        // (channel.connect, issue origins), and the server checks that the
-        // message lives in the conversation (or links the two as given). So
-        // the pair always names a message in its own conversation: a receipt
-        // redirect carries the card's id with the card's conversation, and a
-        // message that started a topic keeps its own conversation (the root
-        // lives there, not in the topic it is answered in).
-        messageId: replyTarget.cardMessageId || msg.id,
-        conversationId: contextConversationId,
-        type: isImage ? 'image' : (isFile ? 'file' : 'text'),
-        mediaItems,
-      },
-      recent,
-      {
-        groupName, smartHint, quotedContent,
-        // A sub-conversation's lines render as <subconversation-context>, in
-        // <group-context>'s place.
-        subConversation: !!sub,
-        quotedExcerpt: quoteExcerptOf(msg, quotedMsgId),
-        // Every quote and note (multi-quote); [] for the one-quote shape.
-        quoteItems: quoteItemsOf(msg, quotedMsgId),
-        chatHistory: chatHistoryOf(msg),
-        orgId: orgConfig.org_id, orgName: orgConfig.org_name,
-        receipt: receiptFacts(msg),
-        cardExpiryChange: cardExpiryChangeFacts(msg),
-        preferredConnectors: connectorPreferenceOf(msg),
-        preferredSkills,
-        wfRef: workflowRefOf(msg),
-        agentContext: genericAgentContextItems(msg),
-        answerDepth: answerDepthOf(msg),
-        systemSender: isSystemSender(msg)
-          ? { memberId: msg.sender_id || msg.message?.sender_id }
-          : undefined,
-        senderMember: senderMemberFrom(msg),
-        deliverySession: delivery?.session,
-      },
-    );
+    // Component preread: the content behind a declared agent-context
+    // item, read before the envelope is built and passed in through opts.
+    // Only in a DM whose conversation record was really fetched (fail closed:
+    // the envelope treats an unknown type as dm), only from a human member,
+    // never on a sync replay. Only a message that is preread, or one that
+    // arrives while another of its DM is, takes the order lock (so it reaches
+    // C4 after the earlier one); every other message runs exactly as before.
+    // The longest wait is the preread limit plus the forward margin.
+    const prereadTimeoutMs = Number.isInteger(config.context_preread?.timeout_ms) && config.context_preread.timeout_ms > 0
+      ? config.context_preread.timeout_ms : PREREAD_DEFAULT_TIMEOUT_MS;
+    const senderFacts = senderMemberFrom(msg);
+    const prereadItems = genericAgentContextItems(msg);
+    const prereadFacts = {
+      isDm: isDmRecord(replyConv),
+      viaSync: notification._via === 'sync',
+      senderKind: senderFacts?.kind,
+      senderMemberId: senderFacts?.memberId,
+      conversationId: contextConversationId,
+      messageId: replyTarget.cardMessageId || msg.id,
+    };
+    const willPreread = wantsPreread(prereadItems, prereadFacts);
+    const releaseOrder = prereadFacts.isDm && (willPreread || inboundOrder.busy(replyConvId))
+      ? await inboundOrder.acquire(replyConvId, prereadTimeoutMs + PREREAD_FORWARD_MARGIN_MS)
+      : () => {};
+    // From here to the forward, the order lock (if taken) is released
+    // however this ends: forwarded, or a throw anywhere before it.
+    let result;
+    let run;
+    try {
+      let preread = [];
+      if (willPreread) {
+        try {
+          preread = await prereadForMessage(prereadItems, prereadFacts, {
+            timeoutMs: prereadTimeoutMs,
+            maxBytes: prereadRoomEstimate({
+              hasForward: !!chatHistoryOf(msg),
+              contentBytes: Buffer.byteLength(displayContent || '', 'utf8'),
+            }),
+          });
+        } catch (e) {
+          // prereadForMessage never rejects by design; keep the message moving if it does.
+          warn(`[${orgConfig.slug}] preread failed msg=${msg.id}:`, e.message);
+        }
+      }
+      if (preread.length) {
+        log(`[${orgConfig.slug}] preread msg=${msg.id} ${preread.map((r) => `${r.type}=${r.result}`).join(' ')}`);
+      }
 
-    // Agent activity: one run per DM, and per group message that
-    // @-mentions this agent; the C4 body gets the [OM-RUN …] marker so the
-    // collector can tie the runtime's steps back to it. Unregistered group
-    // input (smart mode, not @-ed) is noted for send.js's guard. An
-    // interaction receipt arrives in the read-only system DM but is answered
-    // in the card's conversation, so its run is shown there, anchored on the card.
-    // A rerouted message is handled in its delivery session, which does not
-    // reply in this conversation, so no run is opened for it (it would never end).
-    const run = !delivery && shouldRegisterRun({ enabled: activity.enabled, convType, decision })
-      ? activity.registerRun({
-        orgId: orgConfig.org_id,
-        conversationId: replyTarget.redirected ? replyConvId : msg.conversation_id,
-        contextConversationId,
-        sourceMessageId,
-        endpoint,
-      })
-      : null;
-    // The id is the one <message-context> names: attribution reads it back
-    // from the runtime log to know which smart-mode message a reply answered.
-    if (activity.enabled && !run && convType !== 'dm') {
-      activity.noteUnregisteredInput(endpoint, String(replyTarget.cardMessageId || msg.id));
+      const body = formatInboundForC4(
+        { type: replyConvType, id: replyConvId, name: groupName },
+        { displayName: senderName, id: msg.sender_id || msg.message?.sender_id },
+        {
+          content: displayContent,
+          // <message-context> is the server-issued pair other verbs copy verbatim
+          // (channel.connect, issue origins), and the server checks that the
+          // message lives in the conversation (or links the two as given). So
+          // the pair always names a message in its own conversation: a receipt
+          // redirect carries the card's id with the card's conversation, and a
+          // message that started a topic keeps its own conversation (the root
+          // lives there, not in the topic it is answered in).
+          messageId: replyTarget.cardMessageId || msg.id,
+          conversationId: contextConversationId,
+          type: isImage ? 'image' : (isFile ? 'file' : 'text'),
+          mediaItems,
+        },
+        recent,
+        {
+          groupName, smartHint, quotedContent,
+          // A sub-conversation's lines render as <subconversation-context>, in
+          // <group-context>'s place.
+          subConversation: !!sub,
+          quotedExcerpt: quoteExcerptOf(msg, quotedMsgId),
+          // Every quote and note (multi-quote); [] for the one-quote shape.
+          quoteItems: quoteItemsOf(msg, quotedMsgId),
+          chatHistory: chatHistoryOf(msg),
+          orgId: orgConfig.org_id, orgName: orgConfig.org_name,
+          receipt: receiptFacts(msg),
+          cardExpiryChange: cardExpiryChangeFacts(msg),
+          preferredConnectors: connectorPreferenceOf(msg),
+          preferredSkills,
+          wfRef: workflowRefOf(msg),
+          agentContext: genericAgentContextItems(msg),
+          preread,
+          answerDepth: answerDepthOf(msg),
+          systemSender: isSystemSender(msg)
+            ? { memberId: msg.sender_id || msg.message?.sender_id }
+            : undefined,
+          senderMember: senderMemberFrom(msg),
+          deliverySession: delivery?.session,
+        },
+      );
+
+      // Agent activity: one run per DM, and per group message that
+      // @-mentions this agent; the C4 body gets the [OM-RUN …] marker so the
+      // collector can tie the runtime's steps back to it. Unregistered group
+      // input (smart mode, not @-ed) is noted for send.js's guard. An
+      // interaction receipt arrives in the read-only system DM but is answered
+      // in the card's conversation, so its run is shown there, anchored on the card.
+      // A rerouted message is handled in its delivery session, which does not
+      // reply in this conversation, so no run is opened for it (it would never end).
+      run = !delivery && shouldRegisterRun({ enabled: activity.enabled, convType, decision })
+        ? activity.registerRun({
+          orgId: orgConfig.org_id,
+          conversationId: replyTarget.redirected ? replyConvId : msg.conversation_id,
+          contextConversationId,
+          sourceMessageId,
+          endpoint,
+        })
+        : null;
+      // The id is the one <message-context> names: attribution reads it back
+      // from the runtime log to know which smart-mode message a reply answered.
+      if (activity.enabled && !run && convType !== 'dm') {
+        activity.noteUnregisteredInput(endpoint, String(replyTarget.cardMessageId || msg.id));
+      }
+
+      registerConvOrg(msg.conversation_id, orgConfig.org_id, convRecordFields(conv));
+      if (replyConvId !== msg.conversation_id) registerConvOrg(replyConvId, orgConfig.org_id, convRecordFields(replyConv));
+      result = await forwardInbound(endpoint, run ? run.marker + body : body, inboundPriority(msg), caps, delivery?.session);
+    } finally {
+      // The next message of this DM may go now.
+      releaseOrder();
     }
-
-    registerConvOrg(msg.conversation_id, orgConfig.org_id, convRecordFields(conv));
-    if (replyConvId !== msg.conversation_id) registerConvOrg(replyConvId, orgConfig.org_id, convRecordFields(replyConv));
-    const result = await forwardInbound(endpoint, run ? run.marker + body : body, inboundPriority(msg), caps, delivery?.session);
     // Skills used (OPENM-1396): a turn Core surely never got (not_stored,
     // no_group, failed with c4-receive never started) is dropped; any other
     // outcome (sent, stored, or unsure: uncertain / unknown / failed) keeps

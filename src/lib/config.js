@@ -213,6 +213,11 @@ export const DEFAULT_CONFIG = {
   //     last line `ref: event=task.assigned …`) without a delivery item goes
   //     to svc-wf-butler when allowed. To be removed once the upstream delivery
   //     item ships.
+  //
+  // `context_preread.timeout_ms` (component-declared agent-context
+  // preread) follows the same rule; the default lives in
+  // src/lib/context-preread.js (DEFAULT_TIMEOUT_MS, 4000 ms; at most 10000),
+  // read per message: the total time one message may wait on its prereads.
 };
 
 let currentConfig = null;
