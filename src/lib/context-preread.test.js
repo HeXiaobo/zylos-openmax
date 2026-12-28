@@ -39,6 +39,9 @@ function serve(home, component, onRequest) {
   const sockPath = path.join(home, 'components', component, SOCKET_DIR, SOCKET_FILE);
   const requests = [];
   const server = net.createServer((c) => {
+    // The client closes the connection when it refuses an oversized reply
+    // (too_big); an EPIPE here is expected, not a test failure.
+    c.on('error', () => {});
     let buf = '';
     c.on('data', (d) => {
       buf += d;
