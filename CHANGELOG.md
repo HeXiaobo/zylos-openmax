@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Create, update, or import custom HTTP API key connectors with Basic authentication (#527).
+
 ### Fixed
 
 - Clarify what the Agent tells the owner when the organization refuses an update to an existing expert (#528).

@@ -286,6 +286,8 @@ Two invariants hold for every verb here (they mirror the rest of `conn.*`):
 ### conn.app_create
 Create a custom connector application.
 
+For HTTP API key connectors, `api_key_auth_style` (optional) is `bearer` or `basic`. The CLI sets `api_key_location: "header"` and `api_key_header_name: "Authorization"` for Basic. With Basic, the user enters their username and password on the connections page when connecting; never ask for them in chat.
+
 ```bash
 node src/cli/conn.js conn.app_create '{"slug":"acme","display_name":"Acme","auth_type":"api_key","api_key_location":"header","api_key_header_name":"X-Api-Key","category":"crm"}'
 ```
@@ -356,7 +358,8 @@ fields (`oauth_*` / `api_key_*`), `is_enabled`, `oauth_callback_url`,
 `created_at`, … (same item shape `conn.app_create` / `conn.app_update` return).
 
 ### conn.app_update
-Update your own custom connector application (ownership-gated).
+
+Update your own custom connector application (ownership-gated). See [conn.app_create](#connapp_create) for `api_key_auth_style`. While the connector has connections (including other members' personal ones), an update that changes `api_key_auth_style`, `api_key_location` or `api_key_header_name` is refused with HTTP 409. Each connection's owner deletes it on the connections page first; reconnect after the change.
 
 ```bash
 node src/cli/conn.js conn.app_update '{"applicationId":"cb4e4f15-...","display_name":"Acme CRM","category":"sales","is_enabled":false}'
@@ -439,7 +442,7 @@ import is visible (mirrors the cws-fe "actions JSON import" flow).
 node src/cli/conn.js conn.app_import '{"application":{"slug":"acme","display_name":"Acme","auth_type":"api_key","api_key_location":"header","api_key_header_name":"X-Api-Key"},"actions":[{"name":"list_repos","description":"List repositories","method":"GET","url_template":"{base_url}/user/repos"},{"name":"get_repo","description":"Get one repository","method":"GET","url_template":"{base_url}/repos/{id}"}]}'
 ```
 
-`application` (same fields as `conn.app_create`) is validated **before** any network
+`application` uses the fields in [conn.app_create](#connapp_create), including `api_key_auth_style`. It is validated **before** any network
 call; an invalid app body fails fast without creating anything. For
 `connector_kind: "mcp"` send **no** `actions` (omit or `[]`): an MCP connector's
 tools come from the MCP server, so any action is refused (`400`) before anything
