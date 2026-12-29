@@ -7,8 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.47.0] - 2026-12-29
+
+### Summary
+
+- **Before a DM message reaches the Agent, an installed component that declares it can read an `<agent-context>` type is asked once for that content, which is written into the message as an `<agent-context-content>` element, so the Agent answers from this message's own content (#532).**
+- **Custom HTTP API key connectors can use Basic authentication (#527).** Needs the server-side support in production.
+- **Agents recognize knowledge base page references (`kb://`) in chat and read the pages with their own permissions (#534).**
+- **A refused organization expert update now names both possible causes and asks the owner to check instead of retrying (#528).**
+
 ### Added
 
+- Preread component-declared agent-context content (#532). A component listed in `components.json` may ship `agent-context.json` in its skill directory declaring one agent-context type; for a DM message from a human member whose item matches the declaration, the plugin asks the component once over its unix socket (`~/zylos/components/<name>/context/context.sock`, owner and mode checked) and renders the cleaned reply, or a fixed-text status such as `timeout` or `unavailable`, as one `<agent-context-content>` element per type. Groups and catch-up replays are not preread. `context_preread.timeout_ms` (default 4000, at most 10000) is one budget for all prereads of a message; a DM's messages keep their order while one waits, other conversations never wait. Prereads share at most 32 KiB of the envelope.
 - Create, update, or import custom HTTP API key connectors with Basic authentication (#527).
 - Agents recognize knowledge base page references in chat and read the pages using their own permissions (#534).
 
