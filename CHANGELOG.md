@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Create, update, or import custom HTTP API key connectors with Basic authentication (#527).
+- Agents recognize knowledge base page references in chat and read the pages using their own permissions (#534).
 
 ### Fixed
 
