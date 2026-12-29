@@ -1,8 +1,9 @@
 const UUID_PATTERN = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const WORK_REFERENCE_RE = new RegExp(
-  `\\[([^\\]]+)\\]\\(((proj|issue):\\/\\/(${UUID_PATTERN}))\\)|\\b((proj|issue):\\/\\/(${UUID_PATTERN}))(?![\\w-])`,
+  String.raw`(?<!\\)\[(#(?:\\[\\\[\]]|[^\\\[\]\r\n])+)\]\((kb:\/\/(${UUID_PATTERN}))\)|\[([^\]]+)\]\(((proj|issue):\/\/(${UUID_PATTERN}))\)|\b((proj|issue|kb):\/\/(${UUID_PATTERN}))(?![\w-])`,
   'g',
 );
+const WORK_REFERENCE_KINDS = { proj: 'project', issue: 'issue', kb: 'kb-page' };
 
 export const MAX_WORK_REFERENCES = 10;
 
@@ -21,16 +22,18 @@ export function extractWorkReferences(text) {
   WORK_REFERENCE_RE.lastIndex = 0;
   let match = WORK_REFERENCE_RE.exec(text);
   while (match) {
-    const uri = match[2] || match[5];
-    const kind = match[3] || match[6];
-    const id = match[4] || match[7];
+    const [ , kbLabel, kbURI, kbID, legacyLabel, legacyURI, legacyScheme, legacyID, bareURI, bareScheme, bareID] = match;
+    const uri = kbURI || legacyURI || bareURI;
+    const kind = WORK_REFERENCE_KINDS[kbURI ? 'kb' : legacyScheme || bareScheme];
+    const id = kbID || legacyID || bareID;
+    const label = kbLabel ? kbLabel.slice(1).replace(/\\([\\\[\]])/g, '$1') : legacyLabel?.replace(/^#/, '') || '';
     if (!seen.has(uri)) {
       seen.add(uri);
       references.push({
-        kind: kind === 'proj' ? 'project' : 'issue',
+        kind,
         id,
         uri,
-        label: match[1]?.replace(/^#/, '') || '',
+        label,
       });
       if (references.length === MAX_WORK_REFERENCES) break;
     }
@@ -42,8 +45,8 @@ export function extractWorkReferences(text) {
 export function formatWorkReferenceContext(references) {
   if (!Array.isArray(references) || references.length === 0) return '';
   const items = references.slice(0, MAX_WORK_REFERENCES).map((reference) => {
-    const tag = reference.kind === 'project' ? 'project' : 'issue';
-    const label = reference.label
+    const tag = reference.kind === 'kb-page' ? 'kb-page' : reference.kind === 'project' ? 'project' : 'issue';
+    const label = (reference.label || tag === 'kb-page')
       ? ` label="${escapeXmlAttribute(reference.label)}"`
       : '';
     return `  <${tag} id="${escapeXmlAttribute(reference.id)}" uri="${escapeXmlAttribute(reference.uri)}"${label} />`;

@@ -90,3 +90,31 @@ test('formatInboundForC4 injects normalized references and preserves user text',
   assert.ok(output.includes(`<issue id="${ISSUE_ID}"`));
   assert.ok(output.includes(`Stephanie said: ${text}`));
 });
+
+test('formats knowledge base page references with the unescaped title snapshot', () => {
+  const text = String.raw`Review [#Map \[v2\] \\ & "notes"](kb://${PROJECT_ID})`;
+  const uri = `kb://${PROJECT_ID}`;
+  const references = extractWorkReferences(text);
+  assert.deepEqual(references, [{
+    kind: 'kb-page',
+    id: PROJECT_ID,
+    uri,
+    label: 'Map [v2] \\ & "notes"',
+  }]);
+  assert.ok(formatWorkReferenceContext(references).includes(
+    `<kb-page id="${PROJECT_ID}" uri="${uri}" label="Map [v2] \\ &amp; &quot;notes&quot;" />`,
+  ));
+});
+
+test('accepts bare page references and rejects noncanonical page IDs', () => {
+  const references = extractWorkReferences(`kb://${PROJECT_ID} kb://${ISSUE_ID}-extra kb://bad`);
+  assert.deepEqual(references, [{
+    kind: 'kb-page',
+    id: PROJECT_ID,
+    uri: `kb://${PROJECT_ID}`,
+    label: '',
+  }]);
+  assert.ok(formatWorkReferenceContext(references).includes(
+    `<kb-page id="${PROJECT_ID}" uri="kb://${PROJECT_ID}" label="" />`,
+  ));
+});

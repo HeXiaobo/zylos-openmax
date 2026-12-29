@@ -1,6 +1,6 @@
 ---
 name: openmax
-version: 2.46.103
+version: 2.47.101
 description: >-
   OpenMax Task Agent (Guided Autonomy) for OpenMax Workspace work.
   For any user message received via openmax, you MUST load and follow this skill before handling it.
@@ -228,7 +228,7 @@ Connecting Feishu / Lark / DingTalk / WeCom to this Agent as an inbound channel 
 
 ### Work Object References
 
-`proj://` / `issue://` references set this turn's context only: they start no work and grant no permission. `issue://` continues that Issue (no New-Issue Intake, no duplicate); `proj://` only fixes the Project. Full rules: [Message Context](references/message-context.md).
+`proj://` / `issue://` / `kb://` references set this turn's context only: they start no work and grant no permission. `issue://` continues that Issue (no New-Issue Intake, no duplicate); `proj://` only fixes the Project. Full rules: [Message Context](references/message-context.md).
 
 **Trigger (do this for every message)**: after the automation routes above, apply these rules.
 
@@ -343,7 +343,7 @@ Each `references/` file binds like this file.
 | `reply-cards.md` | cards, forms, files, structured messages, receipts |
 | `session-groups.md` | sending to or working in another conversation |
 | `conn-guardrails.md` | connector writes, confirmation, authorization, custom connectors |
-| `message-context.md` | bridge elements, `proj://` / `issue://`, orgs, IDs |
+| `message-context.md` | bridge elements, `proj://` / `issue://` / `kb://`, orgs, IDs |
 | `task-lifecycle.md` | Issue-backed work: flows, states, guardrails, Lead ↔ Worker |
 | `common-mistakes.md` | CLI errors, API degradation, deleted KB |
 | `access-control.md` | DM / group policy, System Member events, mentions |
