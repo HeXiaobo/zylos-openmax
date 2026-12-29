@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.47.101] - 2026-12-30
+
+合入官方 2.47.0（#534、#535）。官方 2.47.0 的 Summary 四条：其中 #532、#527、#528 已在 2.46.103 带入，本次真正新增的是 #534。
+
+### Summary
+
+- **Before a DM message reaches the Agent, an installed component that declares it can read an `<agent-context>` type is asked once for that content, which is written into the message as an `<agent-context-content>` element, so the Agent answers from this message's own content (#532).**（已在 2.46.103 带入）
+- **Custom HTTP API key connectors can use Basic authentication (#527).** Needs the server-side support in production.（已在 2.46.103 带入）
+- **Agents recognize knowledge base page references (`kb://`) in chat and read the pages with their own permissions (#534).**（本次新增）
+- **A refused organization expert update now names both possible causes and asks the owner to check instead of retrying (#528).**（已在 2.46.103 带入）
+
+### Added
+
+- Agents recognize knowledge base page references in chat and read the pages using their own permissions (#534).
+
 ## [2.46.103] - 2026-12-29
 
 ### Added

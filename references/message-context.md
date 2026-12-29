@@ -4,11 +4,11 @@ Moved verbatim from SKILL.md (#868). A quoted section name ("…") refers to thi
 
 ## Purpose
 
-What the bridge-written elements above `<current-message>` (and `<quotes>` inside it) mean, how `proj://` / `issue://` references work, and the efficiency shortcuts: context anchoring, quoted excerpts, multi-org routing, parameter resolution, the local directory and context passing.
+What the bridge-written elements above `<current-message>` (and `<quotes>` inside it) mean, how `proj://` / `issue://` / `kb://` references work, and the efficiency shortcuts: context anchoring, quoted excerpts, multi-org routing, parameter resolution, the local directory and context passing.
 
 ## When to load this document
 
-- A message carries `<connector-preference>`, `<skill-preference>`, `<wf-context>`, `<agent-context>`, `<answer-depth>`, `<sender-context>`, `<delivery-context>`, `<work-references>` / `proj://` / `issue://`, `<replying-to>`, `<quotes>` or `<org-context>`.
+- A message carries `<connector-preference>`, `<skill-preference>`, `<wf-context>`, `<agent-context>`, `<answer-depth>`, `<sender-context>`, `<delivery-context>`, `<work-references>` / `proj://` / `issue://` / `kb://`, `<replying-to>`, `<quotes>` or `<org-context>`.
 - You are unsure which work context a message belongs to, which org to act in, or where an ID should come from.
 - You pass context to another Agent or read an upstream Task's output.
 
@@ -62,6 +62,8 @@ The `proj://<uuid>` and `issue://<uuid>` in a message are canonical references t
 - When the referenced Issue belongs to the wrong Project and the user explicitly asks to handle the work in another Project, create a new Issue in that target Project instead of moving or mutating the original. Set the target Owner and Lead explicitly, and put the original Issue link plus all necessary background and acceptance criteria in the new description. The original Owner decides the original Issue's state. A link does not grant the target Agent access to the original Project.
 - `proj://` only confirms the Project context. It is not itself a task: classify the rest of the message by the Trigger below; if the human asks for an Issue, the Project is already explicit and there is no need to ask again about the owning Project. (「proj://X 总结一下进度」 gets a direct answer without a card.)
 - When multiple references make the goal unclear, or a referenced object conflicts with the request content, confirm with the user first.
+
+A knowledge base page reference uses `kb://<uuid>`. The bridge adds a `<kb-page id="…" uri="…" label="…" />` item to `<work-references>`. The label is the title snapshot from the message and is empty when the reference has no title. Use the page ID and your own Agent Principal to call `kb.page_get {pageId, includeBody?}` when you need current details or content. If the knowledge base service returns a 404 with an error code, say the page does not exist or you cannot read it. Do not infer its contents from the title snapshot. When you mention a specific page in a reply, use the current title returned by `kb.page_get` and write `[#title](kb://<uuid>)`, escaping `[`, `]`, and `\` in the title with a backslash. When you share the link after creating or updating a page, use its `read_url` as described in [KB Operations](kb-operations.md).
 
 ## Efficiency Shortcuts
 
