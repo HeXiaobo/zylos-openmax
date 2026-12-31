@@ -28,6 +28,8 @@ import path from 'path';
 import { parseEndpoint } from '../message.js';
 import { createRunStore, markStatusOnly } from './run-store.js';
 import { createEmitter } from './emitter.js';
+import { createRunCapability } from './run-capability.js';
+import { createRunReporter } from './run-reporter.js';
 import { createAttribution } from './attribution.js';
 import { createCollector, readRuntimeName } from './collector.js';
 import { createSessionEvents } from './session-events.js';
@@ -172,12 +174,16 @@ function fmtCounts(obj) {
 const DISABLED = Object.freeze({
   enabled: false,
   registerRun: () => null,
+  shouldRegister: () => false,
   confirmRun: () => {},
   dropRun: () => {},
+  failDelivery: () => {},
   noteUnregisteredInput: () => {},
   noteNotMentioned: () => {},
   bindOrgWs: () => {},
   onWsOpen: () => {},
+  onWsClose: () => {},
+  finishIgnored: () => {},
   onServerError: () => false,
   start: () => {},
   stop: () => {},
@@ -203,6 +209,7 @@ export function createActivity({
   // owner once per plugin version when activity is explicitly enabled.
   onGroupsReadDenied,
   stepSource,
+  runApi,
 } = {}) {
   const setting = resolveActivitySetting({ env, config });
   if (setting === 'off') {
@@ -219,6 +226,7 @@ export function createActivity({
   const stats = newStats();
   const throttle = createThrottledLogger({ warn, now });
   const gates = {};
+  const capabilityExpiresAt = runApi ? { ...store.readActive()?.capability_expires_at } : {};
   const unregistered = {};
   // conv → [{ id, at }] smart-mode inputs (server message id, bridge arrival)
   // not yet known answered — recorded whether or not a run is open, so the
@@ -255,7 +263,7 @@ export function createActivity({
     }
     for (const conv of Object.keys(unregistered)) if (!byConv[conv]) delete unregistered[conv];
     for (const conv of Object.keys(unregEvicted)) if (!byConv[conv]) delete unregEvicted[conv];
-    const body = { v: 1, by_conversation: byConv, gate: { ...gates }, unregistered: { ...unregistered } };
+    const body = { v: 1, by_conversation: byConv, gate: { ...gates }, capability_expires_at: { ...capabilityExpiresAt }, unregistered: { ...unregistered } };
     const sig = JSON.stringify(body);
     if (sig === lastActive) return;
     try {
@@ -271,8 +279,10 @@ export function createActivity({
       store.writeRun(run);
     } catch (err) {
       throttle.warn('run_file_write', `cannot write run ${run.run_id}: ${err.message}`);
+      return false;
     }
     syncActive();
+    return true;
   }
 
   function replyForm(run) {
@@ -288,6 +298,7 @@ export function createActivity({
     const runId = newRunId((id) => !!attribution.getRun(id) || fs.existsSync(store.runPath(id)));
     return {
       v: 1,
+      ...(capabilityExpiresAt[orgId] > now() ? { reporting_mode: 'events' } : {}),
       run_id: runId,
       org_id: orgId,
       conversation_id: conversationId,
@@ -360,13 +371,42 @@ export function createActivity({
     return skip;
   }
 
-  const emitter = createEmitter({
+  const legacyEmitter = createEmitter({
     now,
     stats,
     throttle,
     persist: persistRun,
     onGateChange: (orgId, gate) => { gates[orgId] = gate; syncActive(); },
   });
+  const capability = runApi && createRunCapability({
+    api: runApi,
+    warn,
+    now,
+    onExpiry: (orgId, expires) => {
+      if (expires) capabilityExpiresAt[orgId] = expires;
+      else delete capabilityExpiresAt[orgId];
+      syncActive();
+    },
+    onUnsupported: (orgId) => reporter.stopOrg(orgId),
+  });
+  const reporter = runApi && createRunReporter({
+    api: runApi,
+    runs: () => attribution.runs.values(),
+    persist: persistRun,
+    now,
+    warn,
+    onUnsupported: (orgId) => { void capability.refresh(orgId); },
+    redeclare: (orgId) => capability.redeclare(orgId),
+  });
+  const emitter = { ...legacyEmitter };
+  for (const method of ['track', 'untrack', 'hold', 'unsent', 'touch', 'discard', 'emitNow', 'setState', 'pushEvent', 'finish']) {
+    emitter[method] = (run, ...args) => (reporter && run.reporting_mode === 'events' ? reporter : legacyEmitter)[method](run, ...args);
+  }
+  emitter.tick = () => {
+    legacyEmitter.tick();
+    reporter?.tick();
+  };
+
   const onRunClosed = (run) => {
     const form = replyForm(run);
     stats.run_reply_form[form] = (stats.run_reply_form[form] || 0) + 1;
@@ -532,7 +572,7 @@ export function createActivity({
       const live = attribution.getRun(id);
       if (live && live.state !== 'closed') continue;
       const run = live || store.readRun(id);
-      if (!run) continue;
+      if (!run || run.outbox?.length || run.backend_run_pending || run._resolving) continue;
       const end = run.ended_at || run.created_at || 0;
       if (t - end >= RUN_FILE_RETENTION_MS) {
         store.removeRun(id);
@@ -546,6 +586,14 @@ export function createActivity({
     for (const id of store.listRunIds()) {
       const run = store.readRun(id);
       if (!run || run.run_id !== id) continue;
+      if (run.reporting_mode === 'events' && run.continues && !run.client_run_key && run.state !== 'closed') {
+        reporter?.discard(run);
+        run.state = 'closed';
+        run.ended_at = t;
+        run.discarded = true;
+        store.writeRun(run);
+      }
+      if (run.backend_run_pending && run.state === 'created') run.backend_lookup_only = true;
       if (run.state === 'closed') {
         attribution.addRun(run);
         continue;
@@ -554,6 +602,10 @@ export function createActivity({
         run.state = 'closed';
         run.ended_at = t;
         run.reason = null;
+        if (run.reporting_mode === 'events') {
+          if (run.backend_run_id) reporter?.finish(run, 'done');
+          else reporter?.discard(run);
+        }
         for (const ev of run.events || []) {
           if (ev.kind === 'tool' && ev.ended_at == null) {
             ev.ended_at = Math.max(t, Number(ev.at) || 0);
@@ -581,7 +633,12 @@ export function createActivity({
     collector,
     tasks,
 
-    registerRun({ orgId, conversationId, contextConversationId, sourceMessageId, endpoint }) {
+    shouldRegister({ orgId, convType, decision, mayHaveRun }) {
+      return (mayHaveRun && capabilityExpiresAt[orgId] > now())
+        || shouldRegisterRun({ enabled: true, convType, decision });
+    },
+
+    registerRun({ orgId, conversationId, contextConversationId, sourceMessageId, endpoint, trigger }) {
       try {
         const run = newRun({ orgId, conversationId, contextConversationId, sourceMessageId, endpoint });
         const runId = run.run_id;
@@ -593,6 +650,7 @@ export function createActivity({
         }
         attribution.addRun(run);
         store.writeRun(run);
+        if (run.reporting_mode === 'events' && trigger) reporter.prepareResolution(run, trigger);
         stats.runs_registered += 1;
         startHot();
         return { runId, marker: formatMarker(runId) };
@@ -613,6 +671,7 @@ export function createActivity({
       } catch {}
       if (source === 'events') attribution.bindRun(run, out?.sessionGroup);
       run.state = 'queued';
+      if (run.reporting_mode === 'events') reporter.confirmDelivery(run, true);
       if (attribution.degraded) markStatusOnly(run, 'attribution_degraded');
       emitter.track(run);
       emitter.setState(run, 'queued');
@@ -622,9 +681,25 @@ export function createActivity({
       if (!collector) void attribution.poll();
     },
 
+    failDelivery(runId) {
+      const run = attribution.getRun(runId);
+      if (!run || run.reporting_mode !== 'events') {
+        this.dropRun(runId);
+        return;
+      }
+      reporter.confirmDelivery(run, false);
+      run.state = 'closed';
+      run.ended_at = now();
+      reporter.finish(run, 'failed', 'delivery_failed');
+    },
+
     /** C4 did not take the message: forget the run, send nothing. */
     dropRun(runId) {
       const run = attribution.getRun(runId);
+      if (run) {
+        run._dropped = true;
+        reporter?.cancelResolution(run);
+      }
       if (run) emitter.untrack(run);
       attribution.removeRun(runId);
       store.removeRun(runId);
@@ -650,11 +725,28 @@ export function createActivity({
       syncActive();
     },
 
+    finishIgnored({ orgId, mayHaveRun, trigger, reason }) {
+      if (!(capabilityExpiresAt[orgId] > now()) || !mayHaveRun) return;
+      try {
+        const run = newRun({ orgId, conversationId: trigger.conversation_id });
+        run.backend_lookup_only = true;
+        run.state = 'closed';
+        run.ended_at = now();
+        attribution.addRun(run);
+        reporter.finish(run, reason ? 'failed' : 'done', reason);
+        reporter.prepareResolution(run, trigger);
+      } catch (error) {
+        throttle.warn('ignored_run', error.message);
+      }
+    },
+
     bindOrgWs(orgId, ws) {
       emitter.bindOrgWs(orgId, ws);
     },
 
     onWsOpen(orgId) {
+      capability?.open(orgId);
+      reporter?.open(orgId);
       emitter.onWsOpen(orgId);
       // Runs left open by a previous openmax process end now, once this org
       // can hear it. Only the plugin restarted (not the agent runtime), so
@@ -666,13 +758,24 @@ export function createActivity({
           // has steps to end, send that probe first so the terminal frame can
           // carry them (the previous process already sent these steps here).
           const binding = emitter.bindings.get(orgId);
-          if (binding?.probePending && hasOpenToolStep(run)) {
+          if (run.reporting_mode !== 'events' && binding?.probePending && hasOpenToolStep(run)) {
             emitter.setState(run, 'thinking');
             emitter.emitNow(run);
           }
-          attribution.closeLeftoverRun(run);
+          if (run.reporting_mode === 'events' && run.state === 'created') {
+            run.state = 'closed';
+            run.ended_at = now();
+            reporter.finish(run, 'failed', 'delivery_failed');
+          } else {
+            attribution.closeLeftoverRun(run);
+          }
         }
       }
+    },
+
+    onWsClose(orgId) {
+      capability?.close(orgId);
+      reporter?.close(orgId);
     },
 
     onServerError(orgId, payload) {
@@ -695,6 +798,8 @@ export function createActivity({
 
     stop() {
       started = false;
+      capability?.stop();
+      reporter?.stop();
       for (const n of Object.values(ACTIVITY_TASKS)) tasks.stop(n);
     },
 

@@ -89,6 +89,7 @@ import { lookupConvOrg, registerConvOrg, convRecordFields } from '../src/lib/con
 import { RUNTIME_DIR } from '../src/lib/session.js';
 import {
   planReplyMetadata, attachRunToCardRequest, classifySendError, sha256, semanticBodyHash,
+  attachBackendRunId,
 } from '../src/lib/activity/reply.js';
 import { planFirstReply, postRecordingFirstReply } from '../src/lib/activity/skills-used.js';
 import { buildTextBody, buildMediaBody } from '../src/lib/outbound-body.js';
@@ -156,6 +157,7 @@ async function sendText(ep, text) {
       ...bodies[i],
       ...(agentRun ? { agent_run: agentRun } : {}),
     };
+    attachBackendRunId(body, plan?.backendRunId);
     let res;
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -226,6 +228,7 @@ async function sendMediaMessage(ep, { kind, localPath, caption, mentions }) {
     ...semantic,
     ...(agentRun ? { agent_run: agentRun } : {}),
   };
+  attachBackendRunId(body, plan?.backendRunId);
   let res;
   try {
     res = await post(apiPath(`/conversations/${convId}/messages`), body);
@@ -291,6 +294,7 @@ async function sendAttachedMessage(ep, message, files) {
     client_msg_id: plan?.clientMsgId || semantic.client_msg_id,
     ...(plan?.firstAgentRun ? { agent_run: plan.firstAgentRun } : {}),
   };
+  attachBackendRunId(body, plan?.backendRunId);
   let result;
   try {
     result = await post(apiPath(`/conversations/${convId}/messages`), body);

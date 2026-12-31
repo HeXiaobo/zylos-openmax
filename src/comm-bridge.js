@@ -120,7 +120,9 @@ import {
   createDiagnosticsHandler,
 } from './lib/diagnostics.js';
 import { isSelfAddressed, isSelfMentioned } from './lib/self-mention.js';
-import { createActivity, shouldRegisterRun } from './lib/activity/index.js';
+import { createActivity } from './lib/activity/index.js';
+import { createRunApi } from './lib/activity/run-api.js';
+import { describeRunTrigger } from './lib/activity/run-trigger.js';
 import { createGroupEventsReader } from './lib/activity/group-events.js';
 import { groupsReadNotice } from './lib/groups-read-notice.js';
 import { alignSkillManifest } from './market/skill-manifest.js';
@@ -242,6 +244,7 @@ let config = loadConfig();
 let groupEventsReader = null;
 const activity = createActivity({
   config, log, warn, tasks,
+  runApi: createRunApi({ postForOrg, putForOrg, apiPath }),
   readGroupEvents: (group, query) => (groupEventsReader ??= createGroupEventsReader({
     dashboard: dashboardClient, port: () => getDashboardPort(),
   }))(group, query),
@@ -990,8 +993,17 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
         contentResult, probe, isSync, syncSeq, conversationId: notifConv, sweepSkips,
       });
       const probeStatus = probe?.error?.status ?? '?';
+      const finishUnreadable = () => activity.finishIgnored({
+        orgId: orgConfig.org_id,
+        ...describeRunTrigger({
+          message: notification, conversationId: notifConv, messageId: notifId,
+          // Without content, a group notification cannot rule out a mention.
+          selfMemberId: orgConfig.self?.member_id, contentUnavailable: true,
+        }),
+      });
 
       if (route.action === 'skip') {
+        finishUnreadable();
         // Confirmed: the agent can no longer read this conversation. Skip this
         // message (logged once — the seq is consumed, so it is not re-pulled)
         // and let the sweep advance past it. Realtime has no seq: just drop it,
@@ -1026,6 +1038,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
         : null;
 
       if (failure?.giveUp) {
+        finishUnreadable();
         inboxLedger.skip(failSeq);
         warn(`[${orgConfig.slug}] ALARM gave up on msg=${notifId} conv=${notifConv} seq=${failSeq} after ${failure.failures} consecutive ` +
           (countUnreadable ? 'HTTP 403 fetch(es) (conversation still readable)' : 'EMPTY-BODY fetch(es)') +
@@ -1221,7 +1234,13 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     }
 
     const decision = await shouldHandleMessage(msg, conv || {}, orgConfig);
+    const runTrigger = describeRunTrigger({
+      message: msg, conversationId: msg.conversation_id, messageId: msg.id,
+      convType: earlyConvType, selfMemberId: orgConfig.self?.member_id, mentionIds: extractMentions(msg),
+    });
+    const finishIgnored = (reason) => activity.finishIgnored({ orgId: orgConfig.org_id, ...runTrigger, reason });
     if (!decision.handle) {
+      finishIgnored();
       log(`drop [${orgConfig.slug}] msg=${msg.id}: ${decision.reason}`);
       // Send a polite refusal only when it actually helps the sender. Two
       // skips:
@@ -1253,6 +1272,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     // isOrgLLMSuspended is fail-open (returns false on any billing-query error),
     // so a plan-state hiccup can never black-hole a user's messages.
     if (await isOrgLLMSuspended(orgConfig)) {
+      finishIgnored();
       log(`overdue [${orgConfig.slug}] msg=${msg.id}: org LLM suspended for arrears, not forwarding`);
       const senderType = String(msg.sender_type || msg.message?.sender_type || '').toUpperCase();
       const isSyncReplay = notification._via === 'sync';
@@ -1384,6 +1404,7 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
     if (caps.sessionGroup) {
       sessionEndpoint = conversationEndpointOf(replyConv, replyConvId);
       if (!sessionEndpoint) {
+        finishIgnored();
         warn(`no session group [${orgConfig.slug}] msg=${msg.id} conv=${replyConvId} type=${replyConv?.type || lookupConvRecord(replyConvId)?.type || 'unknown'}: not forwarding to C4`);
         removeReaction(msg.id, 'no-session-group');
         if (replyTarget.redirected) {
@@ -1609,11 +1630,12 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       // in the card's conversation, so its run is shown there, anchored on the card.
       // A rerouted message is handled in its delivery session, which does not
       // reply in this conversation, so no run is opened for it (it would never end).
-      run = !delivery && shouldRegisterRun({ enabled: activity.enabled, convType, decision })
+      run = !delivery && activity.shouldRegister({ orgId: orgConfig.org_id, convType, decision, ...runTrigger })
         ? activity.registerRun({
           orgId: orgConfig.org_id,
           conversationId: replyTarget.redirected ? replyConvId : msg.conversation_id,
           contextConversationId,
+          trigger: runTrigger.trigger,
           sourceMessageId,
           endpoint,
         })
@@ -1648,11 +1670,13 @@ function makeOrgMessageHandler(orgConfig, sessionRef, inboxLedger, wsRef, receip
       // Stored but reported as an error: Core has the message, so it is handled
       // like a success (nothing shown, nothing resent).
       if (run) activity.confirmRun(run.runId, result.stdout);
+      else finishIgnored();
       log(`fwd [${orgConfig.slug}] ${convType} ${msg.conversation_id} msg=${msg.id} seq=${msg.seq}${result.sessionGroup ? ` group=${result.sessionGroup}` : ''}${delivery && result.sessionGroup === delivery.session ? ` (${delivery.via})` : ''}${result.outcome === 'stored' ? ' (stored, reported failed)' : ''}`);
       markRead(orgConfig, msg.conversation_id, msg.seq);
       return;
     }
-    if (run) activity.dropRun(run.runId);
+    if (run) activity.failDelivery(run.runId);
+    else finishIgnored('delivery_failed');
     removeReaction(msg.id, 'c4-failed');
     warn(`c4-receive ${result.outcome} [${orgConfig.slug}] msg=${msg.id} conv=${msg.conversation_id}`);
     if (result.notice && shouldNoticeInboundFailure(msg, notification)) {
@@ -2218,6 +2242,7 @@ function makeOrgFrameDispatcher(orgConfig, onMessage, receiptWatch) {
       // Other agents' activity relayed to us (relay only targets humans, but
       // an older relay may not filter): never surfaced, never logged.
       case 'agent_activity':
+      case 'agent_event':
       // Delivery-watermark frame ({conversation_id, ack_until_seq}). cws-comm
       // pushes one per message in busy conversations; we don't surface delivery
       // state, so ignore it like the other non-surfaced state frames rather
@@ -3002,6 +3027,7 @@ function startOrgWs(orgConfig, wsBaseUrl) {
     onMessage: onFrame,
 
     onClose: (code, reason, willReconnect) => {
+      activity.onWsClose(orgConfig.org_id);
       log(`[${orgConfig.slug}] closed code=${code} reason="${reason || ''}" reconnect=${willReconnect}`);
       // Reconnect catch-up replays messages, not reactions (see dm-seen-watch.js).
       dmSeenWatch.onObservationLost(orgConfig.org_id);
