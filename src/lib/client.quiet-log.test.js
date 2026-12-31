@@ -137,3 +137,12 @@ test('postForOrg forwards extraHeaders to the request', async () => {
   await postForOrg('org-1', '/api/v1/connect/connections/c/credential', undefined, { extraHeaders: { 'X-Connect-Client-Capabilities': 'request_signing.v1' } });
   assert.equal(seen['X-Connect-Client-Capabilities'], 'request_signing.v1');
 });
+
+test('rate-limit errors expose Retry-After delay and HTTP-date hints', async (t) => {
+  const now = Date.UTC(2026, 0, 1);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  for (const retryAfter of ['7', new Date(now + 7000).toUTCString()]) {
+    globalThis.fetch = async () => new Response('{}', { status: 429, headers: { 'Retry-After': retryAfter } });
+    await assert.rejects(postForOrg('org-1', '/api/v1/agent-events', {}), { status: 429, retryAfterMs: 7000 });
+  }
+});

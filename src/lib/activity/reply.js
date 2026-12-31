@@ -95,7 +95,7 @@ function sourceIdOf(sourceMessageId) {
  *   source message.
  */
 export function selectRun({ store, active, convId, sourceMessageId = null, now = Date.now() }) {
-  const runs = liveRuns(store, active, convId, now).filter((r) => active?.gate?.[r.org_id] === 'open');
+  const runs = liveRuns(store, active, convId, now).filter((r) => r.reporting_mode === 'events' || active?.gate?.[r.org_id] === 'open');
   if (runs.length === 0) return { run: null };
   const src = sourceIdOf(sourceMessageId);
   if (src) {
@@ -182,6 +182,7 @@ export function planReplyMetadata({ convId, sourceMessageId = null, kind, bodyHa
     return {
       runId: run.run_id,
       // Owning the claim but over budget: this reply goes out without agent_run.
+      backendRunId: run.backend_run_conversation_id === convId ? run.backend_run_id : undefined,
       firstAgentRun: full || (owned ? null : ref),
       laterAgentRun: ref,
       clientMsgId,
@@ -261,10 +262,18 @@ export function attachRunMetadata({ convId, sourceMessageId = null, kind, body, 
       }
     }
     if (plan.firstAgentRun) body.agent_run = plan.firstAgentRun;
+    // The interaction-request API has no metadata field.
+    if (kind !== 'card') attachBackendRunId(body, plan.backendRunId);
     return plan;
   } catch {
     try { store.bumpSendStat('agent_run_error'); } catch {}
     return null;
+  }
+}
+
+export function attachBackendRunId(body, runId) {
+  if (runId && !Object.hasOwn(body.metadata ?? {}, 'run_id')) {
+    body.metadata = { ...body.metadata, run_id: runId };
   }
 }
 
@@ -282,6 +291,11 @@ export function attachRunMetadata({ convId, sourceMessageId = null, kind, body, 
  */
 export function semanticBodyHash(body, { attachmentDigests } = {}) {
   const { client_msg_id: _k, agent_run: _a, ...rest } = body || {};
+  if (rest.metadata && Object.hasOwn(rest.metadata, 'run_id')) {
+    const { run_id: _runId, ...metadata } = rest.metadata;
+    if (Object.keys(metadata).length) rest.metadata = metadata;
+    else delete rest.metadata;
+  }
   if (Array.isArray(attachmentDigests) && Array.isArray(rest.content?.attachments)) {
     rest.content = {
       ...rest.content,
