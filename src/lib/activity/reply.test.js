@@ -549,3 +549,35 @@ test('1337 rule 1: two unclaimed runs of the same message, none focused → the 
   assert.ok(Array.isArray(p.firstAgentRun.steps));
   assert.equal(s.store.claimExists('r_0000000a'), false);
 });
+
+
+test('event replies can select a run behind a closed legacy gate and retry with the same client ID', () => {
+  const runId = 'r_0000000a';
+  const { store } = setup({ gate: 'closed', runs: [{ run_id: runId, reporting_mode: 'events' }] });
+  const first = textBody({ client_msg_id: 'first', metadata: { source: 'custom' } });
+  const attach = (body) => attachRunMetadata({
+    convId: CONV, kind: 'text', body, bodyHash: () => semanticBodyHash(body), now: T0 + 5000, store,
+  });
+  attach(first).settle('uncertain');
+  assert.deepEqual(first.metadata, { source: 'custom' });
+  store.writeRun({ ...store.readRun(runId), backend_run_id: 'backend', backend_run_conversation_id: CONV });
+  const retry = textBody({ client_msg_id: 'new', metadata: { source: 'custom' } });
+  attach(retry);
+  assert.equal(retry.client_msg_id, 'first');
+  assert.deepEqual(retry.metadata, { source: 'custom', run_id: 'backend' });
+  assert.equal(semanticBodyHash(first), semanticBodyHash(retry));
+  assert.equal(semanticBodyHash(textBody()), semanticBodyHash(textBody({ metadata: { run_id: 'backend' } })));
+});
+
+test('a mismatched backend conversation omits the generated ID and retains caller metadata', () => {
+  const runId = 'r_0000000a';
+  const { store } = setup({ gate: 'closed', runs: [{
+    run_id: runId, reporting_mode: 'events', backend_run_id: 'backend', backend_run_conversation_id: 'somewhere-else',
+  }] });
+  const body = textBody({ metadata: { source: 'custom' } });
+  const reply = attachRunMetadata({
+    convId: CONV, kind: 'text', body, bodyHash: () => semanticBodyHash(body), now: T0 + 5000, store,
+  });
+  assert.equal(reply.runId, runId);
+  assert.deepEqual(body.metadata, { source: 'custom' });
+});

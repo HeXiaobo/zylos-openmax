@@ -293,10 +293,10 @@ test('T8: a receipt whose card conversation has no known kind is not forwarded; 
   assert.match(BRIDGE, /return conv \? endpointOfRecord\(conv\) : endpointOf\(lookupConvRecord\(conversationId\)\);/);
 });
 
-test('A: failure handling — stored counts as delivered; anything else drops the run, the 👀, no markRead, notice with the usual exemptions', () => {
+test('A: failure handling — stored counts as delivered; anything else settles a failed run, drops the 👀, no markRead, notice with the usual exemptions', () => {
   const tail = BRIDGE.slice(BRIDGE.indexOf('result = await forwardInbound(endpoint'), BRIDGE.indexOf('function shouldNoticeInboundFailure'));
   assert.match(tail, /result\.outcome === 'sent' \|\| result\.outcome === 'stored'[\s\S]*markRead\(orgConfig[\s\S]*return;/);
-  assert.match(tail, /activity\.dropRun\(run\.runId\);\n {4}removeReaction\(msg\.id, 'c4-failed'\);/);
+  assert.match(tail, /activity\.failDelivery\(run\.runId\);\n {4}else finishIgnored\('delivery_failed'\);\n {4}removeReaction\(msg\.id, 'c4-failed'\);/);
   // A registered skill-usage turn is dropped only when Core surely never
   // stored it; otherwise the turn's session group is noted for the reporter.
   assert.match(tail, /if \(skillTurn\) \{\n {6}if \(forwardDropsSkillTurn\(result\.outcome, result\)\) dropSkillTurn\(sourceMessageId\);\n {6}else \{\n {8}const group = skillTurnSessionGroup\(result, CHANNEL\);\n {8}if \(group\) noteSkillTurnSessionGroup\(sourceMessageId, group\);/);
@@ -342,4 +342,18 @@ test('unknown kind: the bridge checks the kind BEFORE the inbox seq is recorded 
   assert.match(block, /forceReconnect\('conversation-record-unavailable'\)/);
   assert.match(block, /return \{ contentFetchFailed: true, transient: true \};/);
   assert.match(handler, /const record = await fetchConversationRecord\(\(\) => fetchConversation\(orgConfig\.org_id, notifConv\)\);/);
+});
+
+test('the bridge routes ignored inbound messages to terminal reporting after deduplication', () => {
+  for (const pattern of [
+    /if \(route\.action === 'skip'\) \{\s*finishUnreadable\(\);/,
+    /if \(failure\?\.giveUp\) \{\s*finishUnreadable\(\);/,
+    /if \(!decision\.handle\) \{\s*finishIgnored\(\);/,
+    /if \(await isOrgLLMSuspended\(orgConfig\)\) \{\s*finishIgnored\(\);/,
+    /if \(!sessionEndpoint\) \{\s*finishIgnored\(\);/,
+    /if \(run\) activity\.confirmRun\(run\.runId, result\.stdout\);\s*else finishIgnored\(\);/,
+    /if \(run\) activity\.failDelivery\(run\.runId\);\s*else finishIgnored\('delivery_failed'\);/,
+  ]) assert.match(BRIDGE, pattern);
+  assert.ok(BRIDGE.indexOf('recordSeqOrReleaseId({ inboxLedger, dedupe, notifId, inboxSeq })')
+    < BRIDGE.indexOf('const finishIgnored = (reason)'));
 });

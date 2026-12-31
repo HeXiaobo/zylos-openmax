@@ -361,6 +361,12 @@ async function doRequest(baseUrl, method, path, { body, query, extraHeaders, org
     const err = new Error(String(message));
     err.status = res.status;
     err.body = data;
+    const retryAfter = res.headers?.get('retry-after');
+    if (retryAfter) {
+      const seconds = Number(retryAfter);
+      const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+      if (Number.isFinite(delay)) err.retryAfterMs = Math.max(0, delay);
+    }
     throw err;
   }
   return data;

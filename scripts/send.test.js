@@ -875,3 +875,41 @@ test('a [CARD] display card is recorded too; a card to an unregistered message r
   assert.equal(r.code, 0, r.stderr);
   assert.equal(replyOf('7300000000000001403'), null);
 });
+
+test('platform run ID is carried on every text chunk, structured sends, and packet attachments', async (t) => {
+  const conversation = 'conv-platform-run';
+  writeMergedRuns(conversation);
+  const runFile = path.join(RUNS_DIR, 'r_000013a0.json');
+  const run = JSON.parse(fs.readFileSync(runFile, 'utf8'));
+  fs.writeFileSync(runFile, JSON.stringify({
+    ...run,
+    reporting_mode: 'events',
+    backend_run_id: 'backend-run',
+    backend_run_conversation_id: conversation,
+  }));
+  const activeFile = path.join(RUNS_DIR, 'active.json');
+  const active = JSON.parse(fs.readFileSync(activeFile, 'utf8'));
+  fs.writeFileSync(activeFile, JSON.stringify({ ...active, gate: {} }));
+  const endpoint = `${conversation}|msg:${SRC_A}`;
+  const { server, port, posts } = await startScriptedServer();
+  t.after(() => server.close());
+  const split = await runSend(port, endpoint, `${'a'.repeat(4500)}\n\n${'b'.repeat(4500)}`);
+  assert.equal(split.code, 0, split.stderr);
+  assert.ok(posts.length > 1);
+  assert.ok(posts.every(({ body }) => body.metadata?.run_id === 'backend-run'));
+  const structured = await runSend(port, endpoint, '[STRUCTURED]{"content":"reply","metadata":{"custom":true}}');
+  assert.equal(structured.code, 0, structured.stderr);
+  assert.deepEqual(posts.at(-1).body.metadata, { custom: true, run_id: 'backend-run' });
+  const supplied = await runSend(port, endpoint, '[STRUCTURED]{"content":"reply","metadata":{"run_id":"caller-run"}}');
+  assert.equal(supplied.code, 0, supplied.stderr);
+  assert.equal(posts.at(-1).body.metadata.run_id, 'caller-run');
+
+  const upload = await startUploadServer();
+  t.after(() => upload.server.close());
+  const file = fixture('file', 'run-reply.txt');
+  const attached = await runSend(upload.port, null, null, {
+    ...outboundPacket, endpoint_id: endpoint, attachments: [file],
+  });
+  assert.equal(attached.code, 0, attached.stderr);
+  assert.deepEqual(upload.messages[0].metadata, { run_id: 'backend-run' });
+});

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.47.102] - 2027-01-01
+
+合入官方 27b81938（#541，官方尚未发版）。
+
+### Added
+
+- On supported platforms, agents report progress reliably so it can be recovered after a refresh or disconnect. Other platforms continue to receive existing activity updates. (#541)
+
+fork 里执行过程展示默认关，没有明确打开（OPENMAX_ACTIVITY 或 activity.enabled=true）时这项也不工作。
+
 ## [2.47.101] - 2026-12-30
 
 合入官方 2.47.0（#534、#535）。官方 2.47.0 的 Summary 四条：其中 #532、#527、#528 已在 2.46.103 带入，本次真正新增的是 #534。

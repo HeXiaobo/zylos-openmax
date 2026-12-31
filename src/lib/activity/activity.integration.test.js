@@ -8,6 +8,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate as settle } from 'node:timers/promises';
 import { createActivity } from './index.js';
 import { CONTINUATION_HOLD_MS } from './constants.js';
 import { encodeProjectDir } from './collector.js';
@@ -20,7 +21,7 @@ import {
 const ORG = 'org-1';
 const CONV = '019f0000-aaaa-7bbb-8ccc-00000000000a';
 
-function setup({ activityConfig = {} } = {}) {
+function setup({ activityConfig = {}, runApi } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'om-act-int-'));
   const zylos = path.join(home, 'zylos');
   fs.mkdirSync(path.join(zylos, '.zylos'), { recursive: true });
@@ -44,6 +45,7 @@ function setup({ activityConfig = {} } = {}) {
   const activity = createActivity({
     config: { activity: { enabled: true, ...activityConfig } }, env: {}, now: clock.now, runsDir, homeDir: home, zylosDir: zylos,
     warn: (...a) => warns.push(a),
+    runApi,
   });
   activity.bindOrgWs(ORG, ws);
   activity.onWsOpen(ORG);
@@ -564,6 +566,85 @@ test('1089-① shown live past the hold, then the turn ends unanswered → its l
   assert.match(activity.statsLine(), /runs_discarded=0/);
   assert.deepEqual(warns, []);
   activity.stop();
+});
+
+test('event continuations stay hidden until the hold expires', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const endsDuringHold of [true, false]) {
+    const requests = [];
+    const events = [];
+    const { activity, clock, append, runsDir } = setup({
+      runApi: {
+        declare: async () => {},
+        async resolve(_org, request) {
+          requests.push(request);
+          return request.trigger_message_id ? 'parent' : 'continuation';
+        },
+        async report(_org, batch) {
+          events.push(...batch);
+          return { acked: Object.fromEntries(batch.map(({ run_id, run_seq }) => [run_id, run_seq])) };
+        },
+      },
+    });
+    t.after(() => {
+      activity.stop();
+      fs.rmSync(path.dirname(runsDir), { recursive: true, force: true });
+    });
+    const advanceReports = async () => {
+      t.mock.timers.tick(1);
+      await settle();
+      t.mock.timers.tick(300);
+      await settle();
+    };
+    await settle();
+    const reg = activity.registerRun({
+      orgId: ORG, conversationId: CONV, endpoint: CONV,
+      trigger: { conversation_id: CONV, trigger_message_id: '42' },
+    });
+    activity.confirmRun(reg.runId, '{"ok":true,"id":42}\n');
+    await activity.collector.discover();
+    clock.advance(200);
+    append({ type: 'user', message: { role: 'user', content: omMsg(reg.marker) } });
+    activity.pollNow();
+    const store = createRunStore({ dir: runsDir });
+    planReplyMetadata({ convId: CONV, kind: 'text', bodyHash: 'reply', newKey: () => 'reply-key', now: clock.now(), store }).settle('ok');
+    clock.advance(700);
+    activity.pollNow();
+    assert.equal(store.readRun(reg.runId).state, 'closed');
+    await advanceReports();
+    assert.equal(requests.length, 1);
+    assert.ok(events.some(({ event }) => event.type === 'RUN_FINISHED'));
+    events.length = 0;
+
+    append({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'follow-up', name: 'Read', input: { file_path: '/data/file' } }] } });
+    activity.pollNow();
+    const continuationId = store.listRunIds().find((id) => id !== reg.runId);
+    assert.equal(store.readRun(continuationId).continues, reg.runId);
+    await advanceReports();
+    assert.equal(requests.length, 1, 'the hold prevents creating a platform continuation');
+    assert.equal(events.length, 0);
+    if (endsDuringHold) {
+      append({ type: 'system', subtype: 'turn_duration', durationMs: 5000 });
+      activity.pollNow();
+    }
+    clock.advance(CONTINUATION_HOLD_MS + 1);
+    activity.emitter.tick();
+    await advanceReports();
+    if (endsDuringHold) {
+      assert.equal(store.readRun(continuationId).discarded, true);
+      assert.equal(requests.length, 1, 'discarding a held continuation never requests a platform run');
+      assert.equal(events.length, 0);
+    } else {
+      assert.equal(requests.length, 2);
+      assert.equal(requests[1].conversation_id, CONV);
+      assert.match(requests[1].client_run_key, /^[0-9a-f-]{36}$/);
+      assert.deepEqual(events[0], {
+        run_id: 'continuation', run_seq: 1,
+        event: { type: 'RUN_STARTED', runId: 'continuation', threadId: CONV },
+      });
+    }
+    activity.stop();
+  }
 });
 
 test('OPENM-1545 config.json activity.continuation_hold_seconds reaches the hold: held until it expires, then shown live', async () => {
